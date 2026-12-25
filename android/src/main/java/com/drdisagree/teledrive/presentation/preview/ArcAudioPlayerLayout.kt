@@ -665,11 +665,11 @@ internal fun ArcAudioPlayerLayout(
                     ArcSheetRow(
                         tokens = tokens,
                         icon = null,
-                        label = "Lyrics sync offset",
+                        label = "Lyrics sync offset (all songs)",
                         onClick = { showSyncOffset = !showSyncOffset },
                         trailing = {
                             Text(
-                                text = lyricsSyncOffsetLabel(state.lyricsSyncOffsetMs),
+                                text = lyricsSyncOffsetLabel(state.lyricsGlobalOffsetMs),
                                 fontSize = 14.sp,
                                 color = sheetSecondary
                             )
@@ -686,20 +686,20 @@ internal fun ArcAudioPlayerLayout(
                             TextButton(onClick = {
                                 actions.onSetLyricsSyncOffsetMs(
                                     clampLyricsSyncOffsetMs(
-                                        state.lyricsSyncOffsetMs - 500L
+                                        state.lyricsGlobalOffsetMs - 500L
                                     )
                                 )
                             }) { Text("-0.5s", color = sheetContent) }
                             TextButton(onClick = {
                                 actions.onSetLyricsSyncOffsetMs(
                                     clampLyricsSyncOffsetMs(
-                                        state.lyricsSyncOffsetMs -
+                                        state.lyricsGlobalOffsetMs -
                                             LYRICS_SYNC_OFFSET_STEP_MS
                                     )
                                 )
                             }) { Text("-0.1s", color = sheetContent) }
                             Text(
-                                text = lyricsSyncOffsetLabel(state.lyricsSyncOffsetMs),
+                                text = lyricsSyncOffsetLabel(state.lyricsGlobalOffsetMs),
                                 fontSize = 16.sp,
                                 color = sheetContent,
                                 modifier = Modifier.weight(1f)
@@ -707,7 +707,7 @@ internal fun ArcAudioPlayerLayout(
                             TextButton(onClick = {
                                 actions.onSetLyricsSyncOffsetMs(
                                     clampLyricsSyncOffsetMs(
-                                        state.lyricsSyncOffsetMs +
+                                        state.lyricsGlobalOffsetMs +
                                             LYRICS_SYNC_OFFSET_STEP_MS
                                     )
                                 )
@@ -715,12 +715,12 @@ internal fun ArcAudioPlayerLayout(
                             TextButton(onClick = {
                                 actions.onSetLyricsSyncOffsetMs(
                                     clampLyricsSyncOffsetMs(
-                                        state.lyricsSyncOffsetMs + 500L
+                                        state.lyricsGlobalOffsetMs + 500L
                                     )
                                 )
                             }) { Text("+0.5s", color = sheetContent) }
                         }
-                        if (state.lyricsSyncOffsetMs != 0L) {
+                        if (state.lyricsGlobalOffsetMs != 0L) {
                             TextButton(
                                 onClick = { actions.onSetLyricsSyncOffsetMs(0L) },
                                 modifier = Modifier

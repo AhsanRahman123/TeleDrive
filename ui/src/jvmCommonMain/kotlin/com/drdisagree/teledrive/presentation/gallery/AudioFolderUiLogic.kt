@@ -15,9 +15,6 @@ fun <T> audioSubfolderGridRows(children: List<T>): List<List<T>> =
 /** Audio folder cards carry no "N Album" badge. */
 fun audioFolderCardKindLabel(): String? = null
 
-/** Albums cards keep their badge exactly as before (locked ground). */
-fun albumCardKindLabel(): String = "Album"
-
 /**
  * Play all / Shuffle are enabled whenever the folder truly has songs,
  * direct or in subfolders — never disabled over real contents.
@@ -38,14 +35,7 @@ fun audioFolderShowsEmpty(
 ): Boolean =
     loaded && directSongs == 0 && subfolderCount == 0 && subtreeSongs == 0
 
-/**
- * Separation contract the UI renders by: Albums folder rows are
- * photos/videos only (no audio in a mixed folder); Audio folder rows
- * are songs only (no photos/videos). The query/restore cause belongs
- * to the logic slice; this pins what presentation may show.
- */
-fun albumFolderRowVisible(isPhotoOrVideo: Boolean, isAudio: Boolean): Boolean =
-    isPhotoOrVideo && !isAudio
-
-fun audioFolderRowVisible(isPhotoOrVideo: Boolean, isAudio: Boolean): Boolean =
-    isAudio && !isPhotoOrVideo
+// Separation (Albums photos/videos only, Audio songs only) is
+// enforced by the GalleryViewModel query categories and pinned by
+// GalleryRouteSeparationTest / QueueScopeTruthTest on the real
+// sequence builders — not by test-only row predicates (H8).

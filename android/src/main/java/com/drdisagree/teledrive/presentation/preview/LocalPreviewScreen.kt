@@ -133,6 +133,8 @@ fun LocalPreviewScreen(
     }
     val localLyricsState by localLyrics.lyricsState.collectAsStateWithLifecycle()
     val localLyricsPicker by localLyrics.pickerState.collectAsStateWithLifecycle()
+    val localPerSongOffsetMs by localLyrics.perSongOffsetMs
+        .collectAsStateWithLifecycle()
     // vc231: this route had no message surface at all — its "Link
     // copied" / "Open with…" failure confirmations were Toasts. It now
     // owns the same swipe-dismissable snackbar host as PreviewScreen.
@@ -344,7 +346,8 @@ fun LocalPreviewScreen(
                             }
                         },
                         lyricsVisible = localPrefs.showLyrics,
-                        lyricsSyncOffsetMs = localPrefs.lyricsSyncOffsetMs,
+                        lyricsSyncOffsetMs = localPrefs.lyricsSyncOffsetMs + localPerSongOffsetMs,
+                        lyricsGlobalOffsetMs = localPrefs.lyricsSyncOffsetMs,
                         lyricsState = localLyricsState,
                         lyricsSourceOptions = localLyricsPicker.sourceOptions,
                         onLyricsSourcePick = { label ->
@@ -429,7 +432,8 @@ fun LocalPreviewScreen(
                     },
                     // vc203 (report 82 note 15): the same persisted
                     // lyrics sync offset reaches this route too.
-                    lyricsSyncOffsetMs = localPrefs.lyricsSyncOffsetMs,
+                    lyricsSyncOffsetMs = localPrefs.lyricsSyncOffsetMs + localPerSongOffsetMs,
+                    lyricsGlobalOffsetMs = localPrefs.lyricsSyncOffsetMs,
                     onLyricsSyncOffsetChange = { offsetMs ->
                         localScope.launch {
                             settingsRepository.update {

@@ -1164,9 +1164,9 @@ private fun MetrolistLyrics(
                 secondaryColor = scheme.onSurfaceVariant,
                 onClose = { showSourcePicker = false },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                timingOffsetMs = state.lyricsSyncOffsetMs,
+                timingOffsetMs = actions.lyricsPickerState.perSongOffsetMs,
                 onTimingOffsetChange = {
-                    actions.onSetLyricsSyncOffsetMs(it)
+                    actions.lyricsPickerActions.onSetPerSongOffsetMs(it)
                 }
             )
             return@Column

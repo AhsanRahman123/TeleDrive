@@ -65,16 +65,28 @@ internal fun LyricsCandidateAssessment.toOption(sourceLabel: String): LyricsCand
     val cleaned = content ?: LyricsContent(emptyList(), synced = false)
     return LyricsCandidateOption(
         sourceLabel = sourceLabel,
-        trackName = candidate.trackName,
-        artistName = candidate.artistName,
-        durationSeconds = candidate.durationSeconds,
+        // Bug-hunt H3: unverified identity is unknown, never the
+        // query echoed as the matched recording.
+        trackName = candidate.trackName.takeIf { candidate.identityVerified }
+            ?: "",
+        artistName = candidate.artistName.takeIf { candidate.identityVerified }
+            ?: "",
+        durationSeconds = candidate.durationSeconds
+            .takeIf { candidate.identityVerified },
         synced = cleaned.synced,
         previewLines = cleaned.lines.take(2).map { it.text },
         content = cleaned,
         // vc265: a demoted-to-plain candidate applies/caches as plain;
         // its drifting synced text is not stored to resurrect later.
         syncedText = if (demotedToPlain) null else candidate.syncedLyrics,
-        plainText = candidate.plainLyrics,
+        // Demoted plain text itself is stored, so applying/caching
+        // it can never resurrect the unproven timings or store an
+        // empty entry that delete-and-refetches every play.
+        plainText = if (demotedToPlain) {
+            cleaned.plainText
+        } else {
+            candidate.plainLyrics
+        },
         credit = candidate.credit,
         fingerprint = fingerprint ?: lyricsFingerprint(cleaned),
         acceptable = acceptable,

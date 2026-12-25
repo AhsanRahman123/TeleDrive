@@ -78,12 +78,15 @@ class LyricsSyncVc265Test {
         assertTrue(assessment.demotedToPlain)
         assertFalse(assessment.content!!.synced)
         assertFalse(assessment.syncedProven)
-        // Synced-only with unknown query duration: acceptable last
-        // resort, never proven.
+        // Synced-only with unknown query duration: plain-demoted
+        // (bug-hunt H3 — unproven synced is never served as sync),
+        // acceptable as honest plain text, never proven.
         val syncedOnly = LyricsCandidateScorer.assess(
             candidate(duration = 180.0), query
         )
         assertTrue(syncedOnly.acceptable)
+        assertTrue(syncedOnly.demotedToPlain)
+        assertFalse(syncedOnly.content!!.synced)
         assertFalse(syncedOnly.syncedProven)
     }
 
@@ -244,6 +247,56 @@ class LyricsSyncVc265Test {
         assertEquals("Third", outcome.sourceLabel)
         assertFalse(outcome.content.synced)
     }
+
+    @Test
+    fun limusicUnverifiedSyncedDemotedToPlainHonestMetadataNoCacheLoop() =
+        runBlocking {
+            // Bug-hunt H3: Limusic's name fallback echoes the query
+            // as its identity. That proves nothing: the word-timed
+            // text must be plain-demoted, matched metadata must be
+            // unknown (null), and the cached plain entry must
+            // revalidate next play instead of delete-and-refetch.
+            val query = LyricsQuery("Song", "Artist", 180)
+            val limusic = object : OnlineLyricsSource {
+                override val label = "Limusic"
+                override suspend fun search(q: LyricsQuery) = listOf(
+                    OnlineLyricsCandidate(
+                        trackName = q.track,
+                        artistName = q.artist,
+                        durationSeconds = q.durationSeconds?.toDouble(),
+                        syncedLyrics = lrc("Limusic"),
+                        identityVerified = false
+                    )
+                )
+            }
+            var searches = 0
+            val counting = object : OnlineLyricsSource {
+                override val label = "Limusic"
+                override suspend fun search(q: LyricsQuery) =
+                    limusic.search(q).also { searches++ }
+            }
+            val lookup = OnlineLyricsLookup(
+                InMemoryOnlineLyricsCache(), listOf(counting)
+            )
+            val outcome = lookup.lookup(
+                query, sourceOrder = listOf("Limusic")
+            ) as OnlineLyricsOutcome.Found
+            assertFalse("unproven sync served as plain", outcome.content.synced)
+            assertTrue(outcome.demotedToPlain)
+            assertFalse(outcome.syncedProven)
+            assertNull("matched track unknown, not echoed", outcome.matchedTrack)
+            assertNull(outcome.matchedArtist)
+            assertNull(outcome.matchedDurationSeconds)
+            assertTrue(outcome.content.lines.isNotEmpty())
+            // Second play: cache serves the demoted plain entry, no
+            // refetch, no delete-every-play loop.
+            val cached = lookup.lookup(
+                query, sourceOrder = listOf("Limusic")
+            ) as OnlineLyricsOutcome.Found
+            assertEquals(1, searches)
+            assertFalse(cached.content.synced)
+            assertNull(cached.matchedTrack)
+        }
 
     @Test
     fun variantMismatchDetection() {

@@ -9,27 +9,13 @@ package com.drdisagree.teledrive.presentation.preview
  */
 
 // ---- Mini bar ----
-
-/** Mini-bar transport, in order. vc263 shipped without NEXT. */
-enum class MiniControl { PREVIOUS, PLAY_PAUSE, NEXT, CLOSE }
-
-fun miniBarControls(): List<MiniControl> = listOf(
-    MiniControl.PREVIOUS,
-    MiniControl.PLAY_PAUSE,
-    MiniControl.NEXT,
-    MiniControl.CLOSE
-)
+// Transport order (previous/play/next/close — vc263 shipped without
+// NEXT) and the round seek thumb are wired in MainActivity's
+// MiniPlayerBar / MiniSeekRow and pinned by their instrumented
+// testTags, not by test-only predicates (bug-hunt H8).
 
 /** The mini title reads in full over two lines, never one truncated line. */
 const val MINI_TITLE_MAX_LINES = 2
-
-/**
- * A normal seek thumb is roughly round. vc263's Material default rendered
- * as a tall line crossing above and below the track; the mini bar now
- * draws its own round thumb and this predicate pins that shape.
- */
-fun miniSeekThumbIsNormal(widthDp: Float, heightDp: Float): Boolean =
-    widthDp >= 16f && heightDp <= widthDp * 1.25f
 
 // ---- Two independent floating switches ----
 
@@ -38,16 +24,20 @@ enum class ParkedSurface { FLOATING_VIDEO, MINI_BAR, HIDDEN_PLAYING }
 
 /**
  * The two switches are independent and plainly named in Settings:
- * "Video floating window" and "Audio mini bar".
+ * "Video floating window" and "Audio mini bar" (bug-hunt H7).
  *
  *  - Audio parked: the audio switch alone decides bar vs hidden.
- *  - Video parked: floating window on = floating window (whatever the
- *    audio switch says); off = it continues as a bar, and the audio
- *    switch can still hide that bar.
- *  - Hidden is hide-while-playing, never stop: playback continues and
- *    the return path (notification / reopening the file) stays.
- *
- * Changing one switch therefore never changes the other surface.
+ *    The video switch never touches it.
+ *  - Video parked: the video switch alone decides floating window
+ *    vs the video's own bar (its Settings subtitle promises exactly
+ *    that). The audio switch never hides or resurrects a video
+ *    surface, in any of the four combinations.
+ *  - Hidden (audio only) is hide-while-playing, never stop:
+ *    playback continues and the return path (notification /
+ *    reopening the song) stays; the switch subtitle says so.
+ *  - Both surfaces also need Background playback on to exist at
+ *    all (nothing parks without it); every switch subtitle states
+ *    that instead of gating silently.
  */
 fun parkedSurface(
     isAudio: Boolean,
@@ -57,14 +47,33 @@ fun parkedSurface(
     isAudio -> if (audioMiniBarOn) ParkedSurface.MINI_BAR
         else ParkedSurface.HIDDEN_PLAYING
     videoFloatingOn -> ParkedSurface.FLOATING_VIDEO
-    audioMiniBarOn -> ParkedSurface.MINI_BAR
-    else -> ParkedSurface.HIDDEN_PLAYING
+    else -> ParkedSurface.MINI_BAR
 }
 
-fun parkedSurfaceKeepsPlaying(surface: ParkedSurface): Boolean = true
+/**
+ * Bug-hunt H6: the viewer claims the full-player surface (hiding
+ * mini/floating) ONLY for audio/video pages. Claiming over a
+ * photo/PDF/text/HTML page hid the only visible control surface
+ * while a parked song/video kept playing behind the viewer, with
+ * no return pill. Expanding the parked playback itself claims at
+ * once even before its category loads — it is media by definition,
+ * and the floating window must hide over the Opening frame.
+ * Unknown category (still resolving, not the parked file): no
+ * claim yet; the claim lands when the category proves media.
+ */
+fun viewerClaimAllowed(
+    category: com.drdisagree.teledrive.domain.model.FileCategory?,
+    isParkedOwnFile: Boolean
+): Boolean = isParkedOwnFile ||
+    category == com.drdisagree.teledrive.domain.model.FileCategory.AUDIO ||
+    category == com.drdisagree.teledrive.domain.model.FileCategory.VIDEO
 
-/** Every parked surface keeps an obvious way back to the full player. */
-fun parkedSurfaceHasReturnPath(surface: ParkedSurface): Boolean = true
+/** In-zip twin: only audio/video entries claim; image/text/PDF keep
+ * the parked surface visible as the return path. */
+fun archiveViewerClaimAllowed(preview: ArchiveEntryPreview): Boolean =
+    preview is ArchiveEntryPreview.Audio ||
+        preview is ArchiveEntryPreview.Video ||
+        preview is ArchiveEntryPreview.VideoPlaceholder
 
 // ---- Edge arrows vs swipe (Pranto, 2026-12-25 08:18) ----
 
@@ -84,20 +93,12 @@ fun archiveAudioSideArrowsVisible(
     controlsVisible: Boolean
 ): Boolean = !isAudioEntry && controlsVisible
 
-enum class SwipeDirection { NEXT, PREVIOUS }
-
-enum class GestureKind { HORIZONTAL_SWIPE, LYRICS_VERTICAL_SCROLL, SEEK_DRAG }
-
-/**
- * Swipe-to-change is preserved on every audio view in both directions:
- * removing the arrows removes no gesture. The pager owns horizontal
- * swipes; lyrics scrolling is vertical and the seek bar consumes its
- * own drag, so neither conflicts with a page swipe.
- */
-internal fun swipeToChangeEnabled(view: AltView, direction: SwipeDirection): Boolean = true
-
-fun gestureChangesSong(kind: GestureKind): Boolean =
-    kind == GestureKind.HORIZONTAL_SWIPE
+// Swipe-to-change is preserved on every audio view in both
+// directions: removing the arrows removes no gesture. The pager
+// owns horizontal swipes (pagerUserScrollEnabled /
+// archivePagerUserScrollEnabled are the production gates the tests
+// pin); lyrics scrolling is vertical and the seek bar consumes its
+// own drag, so neither conflicts with a page swipe.
 
 // ---- Lyrics rendering ----
 
@@ -123,14 +124,12 @@ const val LYRICS_FOCUS_FRACTION = 0.37f
 fun lyricsScrollOffsetPx(viewportHeightPx: Int): Int =
     -(viewportHeightPx * LYRICS_FOCUS_FRACTION).toInt()
 
-/**
- * Every lyric line renders at ONE weight. vc263 made only the current
- * line SemiBold, so each line change re-wrapped the incoming/outgoing
- * lines at a different height — the visible ghosting/overlap. Current
- * vs past/future is told by colour and alpha only, so line height is
- * invariant across line changes.
- */
-fun lyricsLineFontWeight(isCurrent: Boolean): String = "SemiBold"
+// Every lyric line renders at ONE weight (SemiBold, wired in the
+// lyrics renderers): vc263 made only the current line SemiBold, so
+// each line change re-wrapped the incoming/outgoing lines at a
+// different height — the visible ghosting/overlap. Current vs
+// past/future is told by colour and alpha only, so line height is
+// invariant across line changes.
 
 /** Group alpha: current full strength, past/future greyed as a group. */
 fun lyricsLineAlpha(isCurrent: Boolean): Float = if (isCurrent) 1f else 0.45f
@@ -180,17 +179,6 @@ fun lyricsBadgeLabel(badge: LyricsSourceBadge): String = when (badge) {
 
 fun queueRowIsCurrent(index: Int, currentIndex: Int): Boolean =
     index == currentIndex
-
-/** Queue highlight, header, artwork and lyrics name the same song. */
-fun queueIdentityMatches(
-    queueCurrentIndex: Int,
-    headerIndex: Int,
-    artworkIndex: Int,
-    lyricsIndex: Int
-): Boolean =
-    queueCurrentIndex == headerIndex &&
-        queueCurrentIndex == artworkIndex &&
-        queueCurrentIndex == lyricsIndex
 
 /** "Now Playing" pill: only while the current row is scrolled away. */
 fun queueNowPlayingPillVisible(

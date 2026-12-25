@@ -1204,8 +1204,8 @@ class PreviewViewModel(
             ?: emptySet()
         lyricsCurrentSource = option.sourceLabel
         lyricsCurrentFingerprint = option.fingerprint
-        lyricsMatchedTrack = option.trackName
-        lyricsMatchedArtist = option.artistName
+        lyricsMatchedTrack = option.trackName.takeIf { it.isNotBlank() }
+        lyricsMatchedArtist = option.artistName.takeIf { it.isNotBlank() }
         lyricsMatchedDurationSeconds = option.durationSeconds
         lyricsDurationGapSeconds = option.durationGapSeconds
         publishLyricsState(
@@ -1213,8 +1213,8 @@ class PreviewViewModel(
                 content = option.content,
                 origin = LyricsOrigin.ONLINE,
                 sourceLabel = "Lyrics from ${option.sourceLabel}",
-                matchedTrack = option.trackName,
-                matchedArtist = option.artistName,
+                matchedTrack = option.trackName.takeIf { it.isNotBlank() },
+                matchedArtist = option.artistName.takeIf { it.isNotBlank() },
                 matchedDurationSeconds = option.durationSeconds,
                 durationGapSeconds = option.durationGapSeconds
             )
@@ -1237,8 +1237,8 @@ class PreviewViewModel(
                     rejectedFingerprints = (rejected - option.fingerprint).toList(),
                     previous = previous,
                     version = LYRICS_CHOICE_VERSION,
-                    matchedTrack = option.trackName,
-                    matchedArtist = option.artistName,
+                    matchedTrack = option.trackName.takeIf { it.isNotBlank() },
+                    matchedArtist = option.artistName.takeIf { it.isNotBlank() },
                     matchedDurationSeconds = option.durationSeconds,
                     queryDurationSeconds = lyricsBaseQuery?.durationSeconds,
                     identityVerified = option.identityVerified,
@@ -1420,14 +1420,16 @@ class PreviewViewModel(
         _lyricsPerSongOffsetMs.value = clamped
         val songKey = lyricsSongKeyValue ?: return
         val record = lyricsChoiceRecord
+        // Bug-hunt H2/M1: nudging timing must never lock the
+        // current (possibly unproven/wrong-cut) lyrics in forever.
+        // The record keeps its version and manualOverride exactly;
+        // an automatic pick is remembered WITHOUT manualOverride
+        // and at version 0 unless its sync was proven, so
+        // revalidation can still demote it next play. The offset
+        // itself survives on the record either way.
         val updated = if (record != null) {
-            record.copy(
-                version = LYRICS_CHOICE_VERSION,
-                perSongOffsetMs = clamped
-            )
+            record.copy(perSongOffsetMs = clamped)
         } else {
-            // Automatic lyrics showing: remember them with the offset
-            // so the shift is still there next play.
             val snapshot = currentLyricsSnapshot()
             LyricsChoiceRecord(
                 songKey = songKey,
@@ -1438,17 +1440,22 @@ class PreviewViewModel(
                 syncedText = snapshot.syncedText,
                 plainText = snapshot.plainText,
                 credit = snapshot.credit,
-                version = LYRICS_CHOICE_VERSION,
+                version = if (lyricsSyncedProven) {
+                    LYRICS_CHOICE_VERSION
+                } else {
+                    0
+                },
                 matchedTrack = snapshot.matchedTrack,
                 matchedArtist = snapshot.matchedArtist,
                 matchedDurationSeconds = snapshot.matchedDurationSeconds,
                 queryDurationSeconds = snapshot.queryDurationSeconds,
+                identityVerified = snapshot.matchedTrack != null,
                 perSongOffsetMs = clamped,
-                manualOverride = true
+                manualOverride = false
             )
         }
-        lyricsJob?.cancel()
-        lyricsJob = viewModelScope.launch { saveLyricsChoice(updated) }
+        // Never cancel an in-flight lyrics load for a timing nudge.
+        viewModelScope.launch { saveLyricsChoice(updated) }
         refreshLyricsPicker()
     }
 

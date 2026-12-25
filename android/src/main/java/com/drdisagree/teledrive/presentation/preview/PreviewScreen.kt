@@ -310,6 +310,11 @@ fun PreviewScreen(
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
     val showLyrics by viewModel.showLyrics.collectAsStateWithLifecycle()
     val lyricsSyncOffsetMs by viewModel.lyricsSyncOffsetMs.collectAsStateWithLifecycle()
+    // Bug-hunt H2: players highlight/tap-seek with the EFFECTIVE
+    // offset (global + per-song); the global alone goes to the
+    // More-sheet stepper so it never double-counts the per-song part.
+    val lyricsEffectiveOffsetMs by viewModel.lyricsEffectiveOffsetMs
+        .collectAsStateWithLifecycle()
     val lyricsTextScale by viewModel.lyricsTextScale.collectAsStateWithLifecycle()
     val queueAutoplay by viewModel.queueAutoplay.collectAsStateWithLifecycle()
     val adaptColorsToArtwork by viewModel.adaptColorsToArtwork.collectAsStateWithLifecycle()
@@ -357,7 +362,18 @@ fun PreviewScreen(
     var claimedFileId by remember { mutableStateOf<String?>(null) }
     val latestClaimedFileId by rememberUpdatedState(claimedFileId)
     SideEffect {
-        if (claimedFileId == null) {
+        // Bug-hunt H6: claim only for audio/video. Opening a
+        // photo/PDF/text over a parked song/video keeps the
+        // mini/floating surface visible as the return path.
+        // Expanding the parked playback itself claims at once.
+        if (claimedFileId == null &&
+            viewerClaimAllowed(
+                category = targetCategory,
+                isParkedOwnFile =
+                    backgroundController.parked?.fileId ==
+                        viewModel.routeFileId
+            )
+        ) {
             claimedFileId = viewModel.routeFileId
             backgroundController.noteFullPlayerClaimed(viewModel.routeFileId)
         }
@@ -515,7 +531,14 @@ fun PreviewScreen(
         // While the in-zip overlay is open it owns the claim (its
         // entry id, below); the pager claim resumes on dismiss.
         val targetId = pagerTargetFile?.id
-        if (!archivePreviewOpen && targetId != null && claimedFileId != targetId) {
+        if (!archivePreviewOpen && targetId != null &&
+            claimedFileId != targetId &&
+            viewerClaimAllowed(
+                category = pagerTargetFile.category,
+                isParkedOwnFile =
+                    backgroundController.parked?.fileId == targetId
+            )
+        ) {
             claimedFileId = targetId
             backgroundController.noteFullPlayerClaimed(targetId)
         }
@@ -647,7 +670,9 @@ fun PreviewScreen(
                         }
                     },
                     // Toggle OFF foreground advance: no FGS start.
-                    backgroundToggleOn = backgroundPlayback
+                    backgroundToggleOn = backgroundPlayback,
+                    // Bug-hunt H1: live Autoplay read at track end.
+                    queueAutoplay = { viewModel.queueAutoplay.value }
                 )
             },
             // Pre-resolve the predicted next track while this one
@@ -679,7 +704,8 @@ fun PreviewScreen(
                 // notification/session action is offered whenever an
                 // audio queue handler is live.
                 advanceFiles.isNotEmpty()
-            }
+            },
+            queueAutoplay = { viewModel.queueAutoplay.value }
         )
     }
     DisposableEffect(advanceHandler) {
@@ -1025,7 +1051,13 @@ fun PreviewScreen(
                             backgroundController.requestAdvance(
                                 AdvanceDirection.FINISHED
                             ) != AdvanceRequestResult.NO_HANDLER
-                        if (!handled) {
+                        // Bug-hunt H1: Autoplay OFF also stops the
+                        // pager fallback for audio (video paging is
+                        // not the queue switch's business).
+                        val autoplayStopsHere =
+                            file.category == FileCategory.AUDIO &&
+                                !queueAutoplay
+                        if (!handled && !autoplayStopsHere) {
                             val target = nextQueueTarget(
                                 position = page,
                                 count = state.files.size,
@@ -1081,7 +1113,8 @@ fun PreviewScreen(
                     onLoadLyrics = viewModel::loadLyrics,
                     lyricsVisible = showLyrics,
                     onLyricsVisibleChange = viewModel::setShowLyrics,
-                    lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                    lyricsSyncOffsetMs = lyricsEffectiveOffsetMs,
+                    lyricsGlobalOffsetMs = lyricsSyncOffsetMs,
                     onLyricsSyncOffsetChange = viewModel::setLyricsSyncOffsetMs,
                     lyricsTextScale = lyricsTextScale,
                     onLyricsTextScaleChange = viewModel::setLyricsTextScale,
@@ -1245,7 +1278,9 @@ fun PreviewScreen(
                     state.archivePreviewFileId, preview.entryIndex, preview.name
                 )
                 SideEffect {
-                    if (claimedFileId != entryClaimId) {
+                    if (claimedFileId != entryClaimId &&
+                        archiveViewerClaimAllowed(preview)
+                    ) {
                         claimedFileId = entryClaimId
                         backgroundController.noteFullPlayerClaimed(entryClaimId)
                     }
@@ -1314,7 +1349,8 @@ fun PreviewScreen(
                     onFloatingWindowChange = viewModel::setFloatingWindow,
                     lyricsVisible = showLyrics,
                     onLyricsVisibleChange = viewModel::setShowLyrics,
-                    lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                    lyricsSyncOffsetMs = lyricsEffectiveOffsetMs,
+                    lyricsGlobalOffsetMs = lyricsSyncOffsetMs,
                     onLyricsSyncOffsetChange = viewModel::setLyricsSyncOffsetMs,
                     lyricsTextScale = lyricsTextScale,
                     onLyricsTextScaleChange = viewModel::setLyricsTextScale,
@@ -1881,6 +1917,7 @@ private fun PreviewPage(
     lyricsVisible: Boolean = true,
     onLyricsVisibleChange: (Boolean) -> Unit = {},
     lyricsSyncOffsetMs: Long = 0L,
+    lyricsGlobalOffsetMs: Long = lyricsSyncOffsetMs,
     onLyricsSyncOffsetChange: (Long) -> Unit = {},
     lyricsTextScale: Float = 1.0f,
     onLyricsTextScaleChange: (Float) -> Unit = {},
@@ -2105,6 +2142,7 @@ private fun PreviewPage(
                     lyricsState = lyricsState,
                     lyricsVisible = lyricsVisible,
                     lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                    lyricsGlobalOffsetMs = lyricsGlobalOffsetMs,
                     lyricsTextScale = lyricsTextScale,
                     onLyricsTextScaleChange = onLyricsTextScaleChange,
                     queueAutoplay = queueAutoplay,
@@ -2170,6 +2208,7 @@ private fun PreviewPage(
                     lyricsVisible = lyricsVisible,
                     onLyricsVisibleChange = onLyricsVisibleChange,
                     lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                    lyricsGlobalOffsetMs = lyricsGlobalOffsetMs,
                     onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
                     lyricsTextScale = lyricsTextScale,
                     onLyricsTextScaleChange = onLyricsTextScaleChange,
@@ -2541,6 +2580,7 @@ internal fun ArchiveEntryPreviewOverlay(
     lyricsVisible: Boolean = true,
     onLyricsVisibleChange: (Boolean) -> Unit = {},
     lyricsSyncOffsetMs: Long = 0L,
+    lyricsGlobalOffsetMs: Long = lyricsSyncOffsetMs,
     onLyricsSyncOffsetChange: (Long) -> Unit = {},
     lyricsTextScale: Float = 1.0f,
     onLyricsTextScaleChange: (Float) -> Unit = {},
@@ -2808,6 +2848,12 @@ internal fun ArchiveEntryPreviewOverlay(
                                 onPageSelected(target)
                             }
                         }
+                        // Bug-hunt H1: track-end honours queue
+                        // Autoplay; manual Next (stepToNextEntry)
+                        // always works. Repeat-one loops in-player.
+                        val finishedEntry: () -> Unit = {
+                            if (queueAutoplay) stepToNextEntry()
+                        }
                         val stepToPreviousEntry: () -> Unit = {
                             overlaySession.previousFileTarget(
                                 current = pagerPosition,
@@ -2854,7 +2900,7 @@ internal fun ArchiveEntryPreviewOverlay(
                                 queueItems = queueItems,
                                 currentQueueIndex = pagerPosition,
                                 onSelectQueueItem = selectArchiveEntry,
-                                onPlaybackFinished = stepToNextEntry,
+                                onPlaybackFinished = finishedEntry,
                                 allowBackgroundPlayback = allowBackgroundPlayback,
                                 onBackgroundPlaybackChange = onBackgroundPlaybackChange,
                                 onBack = onDismiss,
@@ -2875,6 +2921,7 @@ internal fun ArchiveEntryPreviewOverlay(
                                 lyricsState = lyricsState,
                                 lyricsVisible = lyricsVisible,
                                 lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                                lyricsGlobalOffsetMs = lyricsGlobalOffsetMs,
                             lyricsTextScale = lyricsTextScale,
                             onLyricsTextScaleChange =
                                 onLyricsTextScaleChange,
@@ -2902,7 +2949,7 @@ internal fun ArchiveEntryPreviewOverlay(
                             queueItems = queueItems,
                             currentQueueIndex = pagerPosition,
                             onSelectQueueItem = selectArchiveEntry,
-                            onPlaybackFinished = stepToNextEntry,
+                            onPlaybackFinished = finishedEntry,
                             controlsVisible = overlayControlsVisible,
                             onControlsVisibilityChanged = { overlayControlsVisible = it },
                             allowBackgroundPlayback = allowBackgroundPlayback,
@@ -2930,6 +2977,7 @@ internal fun ArchiveEntryPreviewOverlay(
                             lyricsVisible = lyricsVisible,
                             onLyricsVisibleChange = onLyricsVisibleChange,
                             lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                            lyricsGlobalOffsetMs = lyricsGlobalOffsetMs,
                             onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
                             lyricsSourceOptions = lyricsSourceOptions,
                             onLyricsSourcePick = onLyricsSourcePick,

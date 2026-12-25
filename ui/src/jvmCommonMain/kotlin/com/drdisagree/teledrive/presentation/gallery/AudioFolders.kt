@@ -286,16 +286,20 @@ fun audioFolderSequence(
     sortDirection: SortDirection,
     nameQuery: String?,
     shuffle: Boolean,
-    subtree: Boolean
+    subtree: Boolean,
+    // Bug-hunt H4: hidden/archived contents show ONLY when the
+    // explicitly opened folder itself is hidden/archived (a dot
+    // folder opened on purpose). A normal folder's queue excludes
+    // hidden/archived songs exactly as its listing always did.
+    showHidden: Boolean = false,
+    showArchived: Boolean = false
 ): PreviewSequence = PreviewSequence(
     folderId = folderId,
     filterByFolder = true,
     nameQuery = nameQuery?.takeIf { it.isNotBlank() },
     categories = listOf(FileCategory.AUDIO),
-    // vc265: explicitly opened folder — queue includes its hidden
-    // (dot-folder) songs, matching the listing.
-    showHidden = true,
-    showArchived = true,
+    showHidden = showHidden,
+    showArchived = showArchived,
     sortField = sortField,
     sortDirection = sortDirection,
     shuffleQueue = shuffle,

@@ -196,6 +196,7 @@ fun MediaPlayer(
     onLyricsVisibleChange: (Boolean) -> Unit = {},
     /** vc203 (report 82 note 15): the persisted lyrics sync offset + writer. */
     lyricsSyncOffsetMs: Long = 0L,
+    lyricsGlobalOffsetMs: Long = lyricsSyncOffsetMs,
     lyricsTextScale: Float = 1.0f,
     onLyricsTextScaleChange: (Float) -> Unit = {},
     queueAutoplay: Boolean = true,
@@ -1845,6 +1846,7 @@ fun MediaPlayer(
                 lyricsVisible = lyricsVisible,
                 onLyricsVisibleChange = onLyricsVisibleChange,
                 lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                lyricsGlobalOffsetMs = lyricsGlobalOffsetMs,
                 lyricsTextScale = lyricsTextScale,
                 onLyricsTextScaleChange = onLyricsTextScaleChange,
                 queueAutoplay = queueAutoplay,

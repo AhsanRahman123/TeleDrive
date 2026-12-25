@@ -276,9 +276,11 @@ fun PlayerControls(
      * (the same UserPreferences value on every player route). */
     lyricsVisible: Boolean = true,
     onLyricsVisibleChange: (Boolean) -> Unit = {},
-    /** vc203 (report 82 note 15): the persisted lyrics sync offset + writer
-     * (the same UserPreferences value on every player route). */
+    /** EFFECTIVE offset (global + per-song, bug-hunt H2): highlight
+     * position and tap-line seek. The More sheet shows/writes the
+     * GLOBAL value below; the picker stepper writes per-song. */
     lyricsSyncOffsetMs: Long = 0L,
+    lyricsGlobalOffsetMs: Long = lyricsSyncOffsetMs,
     onLyricsSyncOffsetChange: (Long) -> Unit = {},
     /** vc265: Aa lyrics text size + queue Autoplay. */
     lyricsTextScale: Float = 1.0f,
@@ -1343,8 +1345,8 @@ fun PlayerControls(
                     item {
                     MoreRow(
                         icon = Icons.Filled.Lyrics,
-                        label = "Lyrics sync offset",
-                        value = lyricsSyncOffsetLabel(lyricsSyncOffsetMs),
+                        label = "Lyrics sync offset (all songs)",
+                        value = lyricsSyncOffsetLabel(lyricsGlobalOffsetMs),
                         onClick = {
                             showMore = false
                             showLyricsSyncOffset = true
@@ -1923,8 +1925,6 @@ fun PlayerControls(
                 pickerState = lyricsPickerState,
                 pickerActions = lyricsPickerActions,
                 pickerOpenSignal = lyricsPickerSignal,
-                lyricsSyncOffsetMs = lyricsSyncOffsetMs,
-                onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
                 lyricsTextScale = lyricsTextScale,
                 onLyricsTextScaleChange = onLyricsTextScaleChange,
                 onPickSource = { sourceLabel ->
@@ -1962,7 +1962,7 @@ fun PlayerControls(
     if (showLyricsSyncOffset) {
         // vc203 (report 82 note 15): lyrics sync offset - shift the
         // lyrics earlier or later in 0.1s steps when a file's timings
-        // are off. Persisted via UserPreferences.lyricsSyncOffsetMs,
+        // are off. Persisted via UserPreferences.lyricsGlobalOffsetMs,
         // applied to the lyrics section's list — the only lyrics
         // surface since vc205 removed the stage's inline region.
         ModalBottomSheet(onDismissRequest = { showLyricsSyncOffset = false }, containerColor = tokens.sheetContainer) {
@@ -1971,13 +1971,14 @@ fun PlayerControls(
                     .padding(bottom = 12.dp)
             ) {
                 Text(
-                    "Lyrics sync offset",
+                    "Lyrics sync offset (all songs)",
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
                 )
                 Text(
-                    "Shift the lyrics if they run ahead of or behind the singing. " +
-                        "Positive shows each line earlier.",
+                    "Shift the lyrics for every song if they run ahead of or " +
+                        "behind the singing. Positive shows each line earlier. " +
+                        "For one song only, use Timing offset in Lyrics source.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = playerSecondaryColor(tokens, playerTheme),
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
@@ -1989,36 +1990,36 @@ fun PlayerControls(
                 ) {
                     TextButton(onClick = {
                         onLyricsSyncOffsetChange(
-                            clampLyricsSyncOffsetMs(lyricsSyncOffsetMs - 500L)
+                            clampLyricsSyncOffsetMs(lyricsGlobalOffsetMs - 500L)
                         )
                         onInteraction()
                     }) { Text("-0.5s") }
                     TextButton(onClick = {
                         onLyricsSyncOffsetChange(
-                            clampLyricsSyncOffsetMs(lyricsSyncOffsetMs - LYRICS_SYNC_OFFSET_STEP_MS)
+                            clampLyricsSyncOffsetMs(lyricsGlobalOffsetMs - LYRICS_SYNC_OFFSET_STEP_MS)
                         )
                         onInteraction()
                     }) { Text("-0.1s") }
                     Text(
-                        text = lyricsSyncOffsetLabel(lyricsSyncOffsetMs),
+                        text = lyricsSyncOffsetLabel(lyricsGlobalOffsetMs),
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f),
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                     TextButton(onClick = {
                         onLyricsSyncOffsetChange(
-                            clampLyricsSyncOffsetMs(lyricsSyncOffsetMs + LYRICS_SYNC_OFFSET_STEP_MS)
+                            clampLyricsSyncOffsetMs(lyricsGlobalOffsetMs + LYRICS_SYNC_OFFSET_STEP_MS)
                         )
                         onInteraction()
                     }) { Text("+0.1s") }
                     TextButton(onClick = {
                         onLyricsSyncOffsetChange(
-                            clampLyricsSyncOffsetMs(lyricsSyncOffsetMs + 500L)
+                            clampLyricsSyncOffsetMs(lyricsGlobalOffsetMs + 500L)
                         )
                         onInteraction()
                     }) { Text("+0.5s") }
                 }
-                if (lyricsSyncOffsetMs != 0L) {
+                if (lyricsGlobalOffsetMs != 0L) {
                     TextButton(
                         onClick = {
                             onLyricsSyncOffsetChange(0L)
@@ -3466,8 +3467,6 @@ private fun LyricsSheetContent(
     pickerState: LyricsPickerUiState = LyricsPickerUiState(),
     pickerActions: LyricsPickerActions = LyricsPickerActions(),
     pickerOpenSignal: Int = 0,
-    lyricsSyncOffsetMs: Long = 0L,
-    onLyricsSyncOffsetChange: ((Long) -> Unit)? = null,
     lyricsTextScale: Float = 1.0f,
     onLyricsTextScaleChange: ((Float) -> Unit)? = null
 ) {
@@ -3506,8 +3505,8 @@ private fun LyricsSheetContent(
                 secondaryColor = lyricsSecondary,
                 onClose = { showSourcePicker = false },
                 modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
-                timingOffsetMs = lyricsSyncOffsetMs,
-                onTimingOffsetChange = onLyricsSyncOffsetChange
+                timingOffsetMs = pickerState.perSongOffsetMs,
+                onTimingOffsetChange = pickerActions.onSetPerSongOffsetMs
             )
         } else {
             // vc258: ALWAYS-visible explicit source entry, every state

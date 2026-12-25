@@ -157,7 +157,16 @@ class QueueAdvanceHandler(
     /** Warms the predicted next file's content cache; no playback. */
     val preResolveNext: (suspend () -> Unit)? = null,
     val hasNext: () -> Boolean = { false },
-    val hasPrevious: () -> Boolean = { false }
+    val hasPrevious: () -> Boolean = { false },
+    /**
+     * Bug-hunt H1: the queue Autoplay switch, read live at track
+     * end (the handler outlives the screen while parked, so a
+     * captured Boolean would go stale). OFF stops at the end of
+     * the current song — FINISHED never advances — while manual
+     * Next/Previous keep working and repeat-one still loops in
+     * the player (it never reports ENDED).
+     */
+    val queueAutoplay: () -> Boolean = { true }
 )
 
 /**
@@ -745,6 +754,18 @@ class BackgroundPlaybackController(
         if (direction == AdvanceDirection.FINISHED && !identity.third) {
             return AdvanceRequestResult.IGNORED
         }
+        // Bug-hunt H1: queue Autoplay OFF honoured at track end.
+        // The latch below still arms via the FINISHED branch when
+        // autoplay is on; here the end is simply not an advance —
+        // executeQueueAdvance's own gate pauses cleanly if a page
+        // listener reaches it by another path. Manual Next/Prev
+        // are never gated.
+        if (direction == AdvanceDirection.FINISHED &&
+            !handler.queueAutoplay()
+        ) {
+            finishedLatch = identity.second to identity.first
+            return AdvanceRequestResult.IGNORED
+        }
         // vc265 exactly-once per ENDED episode: the controller
         // watcher and a still-composed page listener can both report
         // the same end. After a NO_TARGET/FAILED/NOT_AUDIO outcome
@@ -830,6 +851,9 @@ class BackgroundPlaybackController(
      */
     fun preResolvePredictedNext() {
         val handler = advanceHandler ?: return
+        // Autoplay OFF: the next track will not start by itself, so
+        // warming it is wasted network (bug-hunt H1).
+        if (!handler.queueAutoplay()) return
         val preResolve = handler.preResolveNext ?: return
         if (currentAudioIdentity() == null) return
         preResolveJob?.cancel()

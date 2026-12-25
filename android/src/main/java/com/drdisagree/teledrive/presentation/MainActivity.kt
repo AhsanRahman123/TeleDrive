@@ -85,6 +85,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -370,13 +371,14 @@ class MainActivity : FragmentActivity() {
                     } else {
                         null
                     }
-                    // vc265: two independent switches. The audio mini
-                    // bar switch hides the bar (audio, and video when
-                    // its floating window is off) while playback keeps
-                    // going; turning it back on shows the bar again
-                    // immediately, mid-song, because this recomposes
-                    // from the preference. The video switch above is
-                    // untouched by it, and vice versa.
+                    // Bug-hunt H7: two independent switches. The
+                    // audio switch decides only the audio bar; the
+                    // video switch decides only floating window vs
+                    // the video's own bar. Neither hides or
+                    // resurrects the other's surface, in any of the
+                    // four combinations (parkedSurface). Both need
+                    // Background playback on to park at all — the
+                    // Settings subtitles say so explicitly.
                     val parkedSurfaceNow = parkedPlayback?.let { parked ->
                         parkedSurface(
                             isAudio = parked.isAudio,
@@ -715,8 +717,7 @@ internal fun MiniPlayerBar(
                         } else {
                             Modifier.clickable { onOpen(parked.fileId) }
                         }
-                    )
-                    .padding(vertical = 4.dp),
+                    ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // vc265: the actual item, not a generic music note —
@@ -729,7 +730,16 @@ internal fun MiniPlayerBar(
                 // browsing poll (500 ms) and is static while paused —
                 // speed rules keep the expressive shape cheap.
                 Box(
-                    modifier = Modifier.size(48.dp),
+                    // Guardian visual: the box is the cover's own
+                    // size — Metrolist's 52dp cover was clipped by
+                    // construction inside a 48dp box.
+                    modifier = Modifier.size(
+                        when {
+                            metrolistMini -> 52.dp
+                            ytmRsMini -> 48.dp
+                            else -> 48.dp
+                        }
+                    ),
                     contentAlignment = Alignment.Center
                 ) {
                   Box(
@@ -832,6 +842,11 @@ internal fun MiniPlayerBar(
                         )
                     }
                   }
+                  // Guardian visual: ONE ring only. Metrolist draws
+                  // its own inside the cover; YTM-RS has a square
+                  // cover + top-edge progress. The outer ring is
+                  // the default style's alone.
+                  if (!metrolistMini && !ytmRsMini) {
                   val ringColor = MaterialTheme.colorScheme.primary
                   val ringTrack =
                       MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
@@ -870,21 +885,30 @@ internal fun MiniPlayerBar(
                           )
                       )
                   }
+                  }
                 }
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .padding(horizontal = 12.dp)
                 ) {
+                    // Guardian visual: two title lines + label must
+                    // fit the fixed 56dp row without clipping or
+                    // touching the transport buttons (the title
+                    // column is weighted, buttons keep their size).
                     Text(
                         text = parked.title,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            lineHeight = 18.sp
+                        ),
                         maxLines = MINI_TITLE_MAX_LINES,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = if (parked.isAudio) "Audio" else "Video",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            lineHeight = 14.sp
+                        ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
                     )

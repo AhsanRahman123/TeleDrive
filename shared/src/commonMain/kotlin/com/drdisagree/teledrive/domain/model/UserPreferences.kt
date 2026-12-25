@@ -138,8 +138,9 @@ data class UserPreferences(
     val lyricsTextScale: Float = 1.0f,
     /** vc265: queue Autoplay toggle. ON = the queue advances to the
      * next song on its own; OFF = playback stops at the end of the
-     * current song. SEAM: the background-advance engine must honour
-     * this at track end (named for the logic slice). */
+     * current song (manual Next still works, repeat-one still
+     * loops). Honoured in BackgroundPlaybackController.requestAdvance
+     * + executeQueueAdvance (bug-hunt H1). */
     val queueAutoplay: Boolean = true,
     /** vc265: cover-driven accent + background wash ("Adapt colors
      * to artwork"). OFF keeps the theme accent for every song. */

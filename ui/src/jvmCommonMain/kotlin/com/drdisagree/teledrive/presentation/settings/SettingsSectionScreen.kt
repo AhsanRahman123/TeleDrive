@@ -1734,6 +1734,11 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
         add {
             SettingsSwitchRow(
                 title = stringResource(Res.string.settings_background_playback),
+                // Bug-hunt H7: the gate is explicit, never silent —
+                // both parked surfaces below need this on.
+                subtitle = "Keep playing when you leave the player. " +
+                    "The video floating window and audio mini bar " +
+                    "below only appear while this is on",
                 checked = prefs.backgroundPlayback,
                 onChange = { value ->
                     viewModel.update { it.copy(backgroundPlayback = value) }
@@ -1748,7 +1753,9 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                 title = "Video floating window",
                 subtitle = "Back from a video keeps it playing in a " +
                     "small window you can pinch and drag. Off: it " +
-                    "continues as a bar above the bottom menu",
+                    "continues as a bar above the bottom menu. " +
+                    "Needs Background playback on; the audio mini " +
+                    "bar switch never changes this",
                 checked = prefs.floatingWindow,
                 onChange = { value ->
                     viewModel.update { it.copy(floatingWindow = value) }
@@ -1766,7 +1773,9 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                 subtitle = "The small player bar above the bottom menu " +
                     "while a song plays in the background. Off: the " +
                     "song keeps playing with no bar; use the " +
-                    "notification or open the song again to return",
+                    "notification or open the song again to return. " +
+                    "Needs Background playback on; the video floating " +
+                    "window switch never changes this",
                 checked = prefs.audioMiniBar,
                 onChange = { value ->
                     viewModel.update { it.copy(audioMiniBar = value) }

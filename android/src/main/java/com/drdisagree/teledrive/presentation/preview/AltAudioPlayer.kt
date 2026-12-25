@@ -112,7 +112,10 @@ internal data class AltPlayerState(
     /** vc265: Aa lyrics text-size scale + queue Autoplay toggle. */
     val lyricsTextScale: Float = 1.0f,
     val queueAutoplay: Boolean = true,
+    /** EFFECTIVE offset (global + per-song): highlight + tap-seek. */
     val lyricsSyncOffsetMs: Long,
+    /** GLOBAL offset alone: the More-sheet stepper shows/writes this. */
+    val lyricsGlobalOffsetMs: Long = lyricsSyncOffsetMs,
     val lyricsVisibleEnabled: Boolean,
     /** vc235 item 10: parity fields (defaults keep old constructions). */
     val audioTracks: List<PlayerTrack> = emptyList(),
@@ -216,6 +219,7 @@ internal fun AltAudioPlayer(
     lyricsState: LyricsState? = null,
     lyricsVisible: Boolean = true,
     lyricsSyncOffsetMs: Long = 0L,
+    lyricsGlobalOffsetMs: Long = lyricsSyncOffsetMs,
     lyricsTextScale: Float = 1.0f,
     onLyricsTextScaleChange: (Float) -> Unit = {},
     queueAutoplay: Boolean = true,
@@ -729,6 +733,7 @@ internal fun AltAudioPlayer(
         lyricsTextScale = lyricsTextScale,
         queueAutoplay = queueAutoplay,
         lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+        lyricsGlobalOffsetMs = lyricsGlobalOffsetMs,
         lyricsVisibleEnabled = lyricsVisible,
         audioTracks = tracks?.playerTracks(
             androidx.media3.common.C.TRACK_TYPE_AUDIO, "Track"

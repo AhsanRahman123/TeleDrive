@@ -279,6 +279,8 @@ internal suspend fun executeQueueAdvance(
     // handler is re-registered when it flips). Governs only the
     // FGS/notification start on transfer — see noteAdvanceTransferred.
     backgroundToggleOn: Boolean = true,
+    // Bug-hunt H1: queue Autoplay, read live by the handler lambda.
+    queueAutoplay: () -> Boolean = { true },
     candidate: () -> Int = {
         if (files.size > 1) Random.nextInt(files.size - 1) else 0
     }
@@ -300,6 +302,19 @@ internal suspend fun executeQueueAdvance(
     // advance over the timer.
     if (direction == AdvanceDirection.FINISHED && session.endOfVideoTimer) {
         session.endOfVideoTimer = false
+        PlaybackResumeStore.clear(context, current.id)
+        player.pause()
+        return AdvanceOutcome.NO_TARGET
+    }
+
+    // Bug-hunt H1: queue Autoplay OFF — stop at the end of this
+    // song. Manual Next/Previous never reach this gate, and
+    // repeat-one loops inside the player without reporting ENDED,
+    // so it keeps looping. Repeat-all does not override the
+    // switch: wrapping to the next song is exactly the autoplay
+    // the user turned off. Pausing clears playWhenReady so the
+    // FGS policy retires instead of lingering on an ended player.
+    if (direction == AdvanceDirection.FINISHED && !queueAutoplay()) {
         PlaybackResumeStore.clear(context, current.id)
         player.pause()
         return AdvanceOutcome.NO_TARGET

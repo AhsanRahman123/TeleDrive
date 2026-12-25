@@ -30,15 +30,6 @@ internal fun metrolistActionRowLabels(): List<String> =
     listOf("Queue", "Sleep timer", "Shuffle", "Lyrics", "Repeat", "More")
 
 /**
- * One connected-row slot's width: the row sits inside 16dp side
- * padding with 4dp gaps between its six slots.
- */
-internal fun metrolistActionSlotWidthDp(screenWidthDp: Float): Float {
-    val rowWidth = screenWidthDp - 32f
-    return (rowWidth - 4f * 5) / 6f
-}
-
-/**
  * Queue filter chips. Metrolist's All/Familiar/Popular/Discover
  * read a streaming catalogue his files do not have; these filter
  * by queue position instead of inventing familiarity data.
@@ -179,32 +170,6 @@ internal fun metrolistLineSweepFraction(
 internal fun metrolistMiniRingFraction(positionMs: Long, durationMs: Long): Float {
     if (durationMs <= 0L || positionMs <= 0L) return 0f
     return (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
-}
-
-/**
- * Mini-pill title width at a screen width: 12dp bar margins, 8dp
- * pill padding each side, 52dp ring cover, 10dp gap, three 48dp
- * touch targets (prev/play/next — the Metrolist pill has no close
- * button; stopping is long-press on the pill, as in Metrolist's
- * swipe-away mini player, and the notification stop stays).
- * What remains is title.
- */
-internal fun metrolistMiniTitleWidthDp(screenWidthDp: Float): Float =
-    screenWidthDp - 24f - 16f - 52f - 10f - 3f * 48f
-
-/**
- * Frame budget (ytm-rs section 4): no redraws while paused or
- * hidden, ~60fps only while a lyric word is filling, ~30fps for
- * the moving player. 0 means draw-on-demand only.
- */
-internal fun metrolistFrameIntervalMs(
-    isPlaying: Boolean,
-    visible: Boolean,
-    lyricsFilling: Boolean
-): Long = when {
-    !isPlaying || !visible -> 0L
-    lyricsFilling -> 16L
-    else -> 33L
 }
 
 /** Landscape gets cover pane + controls pane; portrait stacks. */

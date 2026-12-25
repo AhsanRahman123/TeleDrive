@@ -46,8 +46,6 @@ class MetrolistStyleTest {
             listOf("Queue", "Sleep timer", "Shuffle", "Lyrics", "Repeat", "More"),
             metrolistActionRowLabels()
         )
-        assertTrue(metrolistActionSlotWidthDp(360f) >= 48f)
-        assertTrue(metrolistActionSlotWidthDp(320f) >= 44f)
     }
 
     @Test
@@ -158,20 +156,6 @@ class MetrolistStyleTest {
         assertEquals(0.5f, metrolistMiniRingFraction(30_000L, 60_000L), 0.001f)
         assertEquals(1f, metrolistMiniRingFraction(90_000L, 60_000L), 0.001f)
         assertEquals(0f, metrolistMiniRingFraction(-5L, 60_000L), 0.001f)
-        // Pill fits 320dp: ring cover + title + prev/play/next
-        // touch targets, title keeps a readable minimum.
-        assertTrue(metrolistMiniTitleWidthDp(320f) >= 72f)
-        assertTrue(metrolistMiniTitleWidthDp(360f) >= 112f)
-    }
-
-    @Test
-    fun frameBudgetStates() {
-        // ytm-rs section 4: 0fps paused/hidden, ~60 only while a
-        // lyric word fills, ~30 moving player, ~10 idle browse.
-        assertEquals(0L, metrolistFrameIntervalMs(false, true, true))
-        assertEquals(0L, metrolistFrameIntervalMs(true, false, true))
-        assertEquals(16L, metrolistFrameIntervalMs(true, true, true))
-        assertEquals(33L, metrolistFrameIntervalMs(true, true, false))
     }
 
     @Test

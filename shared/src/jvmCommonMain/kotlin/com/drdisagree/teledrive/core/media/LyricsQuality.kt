@@ -407,13 +407,15 @@ object LyricsCandidateScorer {
         // - beyond that, plain text is served instead of drifting
         //   synced text when the candidate carries plain text
         //   (plain-over-drifting); synced-only is rejected.
-        // - unknown duration (either side, or unverified identity)
-        //   is unproven: acceptable only as a demoted fallback,
+        // - unknown duration (either side, or unverified identity
+        //   like Limusic's name fallback echoing the query) is
+        //   UNPROVEN: bug-hunt H3 — unproven synced is never served
+        //   as sync. It is plain-demoted (the candidate's plain
+        //   text, or the synced lines stripped of their timings),
         //   ranked below every known-duration candidate, and the
         //   lookup walk holds it while later sources are checked
-        //   for a proven candidate. When the QUERY duration is
-        //   unknown and plain text exists, plain wins outright —
-        //   there is no evidence the timestamps fit this file.
+        //   for a proven candidate. Honest plain text over
+        //   timestamps that may belong to another cut.
         val variantMismatch = candidate.identityVerified &&
             lyricsVariantMismatch(query.track, candidate.trackName)
         val syncedContent = content?.takeIf { it.synced }
@@ -423,15 +425,28 @@ object LyricsCandidateScorer {
             } else {
                 LrcLibMatch.MAX_DURATION_GAP_SECONDS
             }
-            val proven = durationGap != null && durationGap <= gate
             val drifting = durationGap != null && durationGap > gate
-            val queryDurationUnknown = query.durationSeconds == null
-            if (drifting || (queryDurationUnknown && !proven)) {
+            val unproven = durationGap == null
+            if (drifting || unproven) {
                 val plainRaw = candidate.plainLyrics
                     ?.takeIf { it.isNotBlank() }
                     ?.let { LyricsContent.fromText(it) }
                     ?.takeIf { !it.synced }
                     ?.copy(credit = candidate.credit)
+                    // Unproven synced-only: derive plain text from
+                    // the synced lines themselves (timings and word
+                    // timings stripped, never shown as sync).
+                    ?: if (unproven) {
+                        LyricsContent(
+                            lines = syncedContent.lines.map { line ->
+                                LyricLine(timeMs = null, text = line.text)
+                            },
+                            synced = false,
+                            credit = candidate.credit
+                        )
+                    } else {
+                        null
+                    }
                 val plainQuality = plainRaw?.let { LyricsJunkFilter.assess(it) }
                 val plainCleaned = plainQuality?.cleanedContent
                 if (plainCleaned != null && plainQuality?.usable == true &&
@@ -443,9 +458,6 @@ object LyricsCandidateScorer {
                 } else if (drifting) {
                     reasons += if (variantMismatch) "variant" else "duration"
                 }
-                // Query-duration-unknown synced-only stays acceptable
-                // as the last-resort fallback (demoted in ranking and
-                // held across sources), never as proven sync.
             }
         }
         val syncedProven = content?.synced == true &&

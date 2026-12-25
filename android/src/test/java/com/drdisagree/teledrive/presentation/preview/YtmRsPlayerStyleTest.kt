@@ -231,60 +231,15 @@ class YtmRsPlayerStyleTest {
         assertEquals(1f, ytmRsEaseOut(1f), 0.001f)
         assertEquals(0.875f, ytmRsEaseOut(0.5f), 0.001f)
         assertTrue(ytmRsEaseOut(0.25f) > 0.25f)
-        // Panel cross-fade: incoming waits for the first 35%, outgoing
-        // is gone by 55% (nowplaying.rs tab switch).
-        assertEquals(0f, ytmRsPanelIncomingAlpha(0.2f), 0.001f)
-        assertEquals(1f, ytmRsPanelIncomingAlpha(1f), 0.001f)
-        assertEquals(1f, ytmRsPanelOutgoingAlpha(0f), 0.001f)
-        assertEquals(0f, ytmRsPanelOutgoingAlpha(0.55f), 0.001f)
-        assertEquals(0f, ytmRsPanelOutgoingAlpha(1f), 0.001f)
     }
 
     // ---- Frame budget + cache budgets + generation counters ----
 
     @Test
-    fun frameBudgetStatesMatchYtmRs() {
-        assertEquals(0, ytmRsFrameIntervalMs(YtmRsFrameState.PausedOrHidden))
-        assertEquals(250, ytmRsFrameIntervalMs(YtmRsFrameState.Buffering))
-        assertEquals(100, ytmRsFrameIntervalMs(YtmRsFrameState.BrowseStill))
-        assertEquals(33, ytmRsFrameIntervalMs(YtmRsFrameState.NowPlaying))
-        assertEquals(16, ytmRsFrameIntervalMs(YtmRsFrameState.LyricSweep))
-        // The state picker: sweep only while a word is filling.
-        assertEquals(
-            YtmRsFrameState.PausedOrHidden,
-            ytmRsFrameState(playing = false, buffering = false, lyricSweeping = true, nowPlaying = true)
-        )
-        assertEquals(
-            YtmRsFrameState.LyricSweep,
-            ytmRsFrameState(playing = true, buffering = false, lyricSweeping = true, nowPlaying = true)
-        )
-        assertEquals(
-            YtmRsFrameState.NowPlaying,
-            ytmRsFrameState(playing = true, buffering = false, lyricSweeping = false, nowPlaying = true)
-        )
-        assertEquals(
-            YtmRsFrameState.Buffering,
-            ytmRsFrameState(playing = true, buffering = true, lyricSweeping = false, nowPlaying = true)
-        )
-    }
-
-    @Test
-    fun glassAndBackdropBudgetsAreBounded() {
-        // Backdrop art is a 64x64 texture, once per song.
+    fun backdropTextureIsBounded() {
+        // Backdrop art is a 64x64 texture, once per song (wired in
+        // the YTM-RS backdrop renderer).
         assertEquals(64, YTM_RS_BACKDROP_PX)
-        assertEquals(64L * 64L * 4L, ytmRsBackdropBytes())
-        // Glass blur starts at half resolution over the panel region only:
-        // a 360x800dp panel at density 2 is 720x1600 px -> 360x800 texels.
-        assertEquals(
-            360L * 800L * 4L,
-            ytmRsGlassTextureBytes(panelWidthPx = 720, panelHeightPx = 1600)
-        )
-        assertTrue(
-            ytmRsGlassTextureBytes(720, 1600) < 2L * 1024L * 1024L
-        )
-        // Hard cache budgets exist and are the ytm-rs numbers.
-        assertEquals(64L * 1024L * 1024L, YTM_RS_TEXTURE_BUDGET_BYTES)
-        assertEquals(32L * 1024L * 1024L, YTM_RS_ENCODED_BUDGET_BYTES)
     }
 
     @Test

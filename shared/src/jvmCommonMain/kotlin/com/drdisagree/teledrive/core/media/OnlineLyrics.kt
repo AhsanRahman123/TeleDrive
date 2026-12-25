@@ -1009,9 +1009,11 @@ class LyricsOvhSource(
         val body = fetcher.get(url) ?: return emptyList()
         val lyrics = LyricsOvhParser.parseResponse(body) ?: return emptyList()
         return listOf(
+            // Bug-hunt H3: the source named no song — identity is
+            // unknown, never the query echoed back as a match.
             OnlineLyricsCandidate(
-                trackName = query.track,
-                artistName = query.artist,
+                trackName = "",
+                artistName = "",
                 plainLyrics = lyrics,
                 identityVerified = false
             )
@@ -1243,10 +1245,15 @@ class LimusicSource(
             ?: return emptyList()
         val synced = LimusicLyricsParser.parseAnswer(body) ?: return emptyList()
         return listOf(
+            // Bug-hunt H3: name-fallback identity is unknown — the
+            // service named no recording and no duration. Echoing
+            // the query fabricated a matched label and let unproven
+            // word timings pose as this file's sync; assess() now
+            // plain-demotes them.
             OnlineLyricsCandidate(
-                trackName = query.track,
-                artistName = query.artist,
-                durationSeconds = duration.toDouble(),
+                trackName = "",
+                artistName = "",
+                durationSeconds = null,
                 syncedLyrics = synced,
                 identityVerified = false
             )
@@ -2278,14 +2285,23 @@ class OnlineLyricsLookup(
             val content = assessment.content ?: continue
             val entry = CachedOnlineLyrics(
                 sourceLabel = source.label,
-                // Demoted-to-plain caches as plain: the drifting
-                // synced text must not resurrect from cache.
+                // Demoted-to-plain caches as plain: the drifting /
+                // unproven synced text must not resurrect from
+                // cache, and the demoted plain text itself is what
+                // is stored (bug-hunt H3: storing neither text made
+                // every play delete-and-refetch the same entry).
                 syncedText = if (assessment.demotedToPlain) null
                     else match.syncedLyrics,
-                plainText = match.plainLyrics,
-                matchedTrack = match.trackName,
-                matchedArtist = match.artistName,
-                matchedDurationSeconds = match.durationSeconds,
+                plainText = if (assessment.demotedToPlain) {
+                    content.plainText
+                } else {
+                    match.plainLyrics
+                },
+                // Honest provenance: unverified identity is unknown.
+                matchedTrack = match.trackName.takeIf { match.identityVerified },
+                matchedArtist = match.artistName.takeIf { match.identityVerified },
+                matchedDurationSeconds = match.durationSeconds
+                    .takeIf { match.identityVerified },
                 queryDurationSeconds = cleanQuery.durationSeconds,
                 identityVerified = match.identityVerified,
                 credit = match.credit
@@ -2293,9 +2309,10 @@ class OnlineLyricsLookup(
             val found = OnlineLyricsOutcome.Found(
                 content, source.label,
                 fingerprint = lyricsFingerprint(content),
-                matchedTrack = match.trackName,
-                matchedArtist = match.artistName,
-                matchedDurationSeconds = match.durationSeconds,
+                matchedTrack = match.trackName.takeIf { match.identityVerified },
+                matchedArtist = match.artistName.takeIf { match.identityVerified },
+                matchedDurationSeconds = match.durationSeconds
+                    .takeIf { match.identityVerified },
                 queryDurationSeconds = cleanQuery.durationSeconds,
                 durationGapSeconds = assessment.durationGapSeconds,
                 syncedProven = assessment.syncedProven,
@@ -2415,10 +2432,15 @@ class OnlineLyricsLookup(
                 sourceLabel = source.label,
                 syncedText = if (manualAssessment.demotedToPlain) null
                     else match.syncedLyrics,
-                plainText = match.plainLyrics,
-                matchedTrack = match.trackName,
-                matchedArtist = match.artistName,
-                matchedDurationSeconds = match.durationSeconds,
+                plainText = if (manualAssessment.demotedToPlain) {
+                    content.plainText
+                } else {
+                    match.plainLyrics
+                },
+                matchedTrack = match.trackName.takeIf { match.identityVerified },
+                matchedArtist = match.artistName.takeIf { match.identityVerified },
+                matchedDurationSeconds = match.durationSeconds
+                    .takeIf { match.identityVerified },
                 queryDurationSeconds = cleanQuery.durationSeconds,
                 identityVerified = match.identityVerified,
                 credit = match.credit
@@ -2428,9 +2450,10 @@ class OnlineLyricsLookup(
         return OnlineLyricsOutcome.Found(
             content, source.label,
             fingerprint = lyricsFingerprint(content),
-            matchedTrack = match.trackName,
-            matchedArtist = match.artistName,
-            matchedDurationSeconds = match.durationSeconds,
+            matchedTrack = match.trackName.takeIf { match.identityVerified },
+            matchedArtist = match.artistName.takeIf { match.identityVerified },
+            matchedDurationSeconds = match.durationSeconds
+                .takeIf { match.identityVerified },
             queryDurationSeconds = cleanQuery.durationSeconds,
             durationGapSeconds = manualAssessment.durationGapSeconds,
             syncedProven = manualAssessment.syncedProven,
@@ -2479,9 +2502,10 @@ class OnlineLyricsLookup(
                 sourceLabel = option.sourceLabel,
                 syncedText = option.syncedText,
                 plainText = option.plainText,
-                matchedTrack = option.trackName,
-                matchedArtist = option.artistName,
-                matchedDurationSeconds = option.durationSeconds,
+                matchedTrack = option.trackName.takeIf { option.identityVerified },
+                matchedArtist = option.artistName.takeIf { option.identityVerified },
+                matchedDurationSeconds = option.durationSeconds
+                    .takeIf { option.identityVerified },
                 queryDurationSeconds = cleanQuery.durationSeconds,
                 identityVerified = option.identityVerified,
                 credit = option.credit

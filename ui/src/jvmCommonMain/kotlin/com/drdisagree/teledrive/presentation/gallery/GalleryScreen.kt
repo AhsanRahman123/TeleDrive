@@ -61,6 +61,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
@@ -1804,9 +1805,20 @@ fun GalleryScreen(
                             enabled = audioFolderPlayEnabled(
                                 directCount,
                                 node?.subtreeCount ?: directCount
+                            ),
+                            // Guardian visual: half-width pills at
+                            // 360dp — default button padding ate
+                            // the label.
+                            contentPadding = PaddingValues(
+                                horizontal = 12.dp
                             )
                         ) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                            Icon(
+                                Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 stringResource(
                                     if (subtreeOnly) {
@@ -1836,9 +1848,17 @@ fun GalleryScreen(
                             enabled = audioFolderPlayEnabled(
                                 directCount,
                                 node?.subtreeCount ?: directCount
+                            ),
+                            contentPadding = PaddingValues(
+                                horizontal = 12.dp
                             )
                         ) {
-                            Icon(Icons.Filled.Shuffle, contentDescription = null)
+                            Icon(
+                                Icons.Filled.Shuffle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 stringResource(
                                     if (subtreeOnly) {

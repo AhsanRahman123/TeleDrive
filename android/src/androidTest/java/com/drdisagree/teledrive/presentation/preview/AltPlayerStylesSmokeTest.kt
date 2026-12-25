@@ -14,7 +14,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
@@ -400,29 +402,46 @@ class AltPlayerStylesSmokeTest {
         synced = true
     )
 
-    /** Accent-coloured span count in the composed active line — only the
-     * shared LyricsLines sweep rendering carries spans. */
-    private fun sungWordCount(accent: Color): Int {
-        // vc265: sweep is draw-phase clip (no spans); the sung count
-        // is exposed as semantics stateDescription.
-        val nodes = composeRule.onAllNodes(
-            androidx.compose.ui.test.SemanticsMatcher
-                .keyIsDefined(
-                    androidx.compose.ui.semantics.SemanticsProperties
-                        .StateDescription
-                )
-        ).fetchSemanticsNodes()
-        for (node in nodes) {
-            val desc = node.config.getOrElse(
-                androidx.compose.ui.semantics.SemanticsProperties
-                    .StateDescription
-            ) { "" }
-            val match = Regex("lyrics sweep sung ([0-9]+) of")
-                .find(desc) ?: continue
-            return match.groupValues[1].toInt()
-        }
-        return -1
+
+    /**
+     * Bug-hunt H8: rendered-output proof of the sweep. Captures the
+     * active lyric line's pixels; the lit copy is clipped in the
+     * draw phase, so advancing position must change real pixels in
+     * the line region. (The old check read a stateDescription the
+     * production code wrote about itself — it could pass while the
+     * clip painted nothing.)
+     */
+    private fun lyricLinePixels(): IntArray {
+        val bitmap = composeRule.onAllNodesWithText("Alpha beta gamma delta")
+            .fetchSemanticsNodes().first().let {
+                composeRule.onAllNodesWithText("Alpha beta gamma delta")[0]
+                    .captureToImage().asAndroidBitmap()
+            }
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        return pixels
     }
+
+    private fun changedPixels(a: IntArray, b: IntArray): Int {
+        var changed = 0
+        for (i in 0 until minOf(a.size, b.size)) {
+            val dr = kotlin.math.abs(
+                android.graphics.Color.red(a[i]) -
+                    android.graphics.Color.red(b[i])
+            )
+            val dg = kotlin.math.abs(
+                android.graphics.Color.green(a[i]) -
+                    android.graphics.Color.green(b[i])
+            )
+            val db = kotlin.math.abs(
+                android.graphics.Color.blue(a[i]) -
+                    android.graphics.Color.blue(b[i])
+            )
+            if (dr > 24 || dg > 24 || db > 24) changed++
+        }
+        return changed
+    }
+
 
     @Test
     fun wordSweepAdvancesInClassicLyricsView() {
@@ -443,14 +462,18 @@ class AltPlayerStylesSmokeTest {
         }
         composeRule.onNodeWithTag(ALT_LYRICS_BUTTON_TAG).performClick()
         composeRule.waitForIdle()
-        assertEquals("at 500 ms exactly one word is sung", 1, sungWordCount(accent))
+        val earlyPixels = lyricLinePixels()
         current = state(
             positionMs = 2_500L,
             lyricsState = LyricsState.Found(wordContent()),
             lyricsPositionMs = 2_500L
         )
         composeRule.waitForIdle()
-        assertEquals("at 2500 ms three words are sung", 3, sungWordCount(accent))
+        val laterPixels = lyricLinePixels()
+        assertTrue(
+            "sweep paints more lit pixels at 2500 ms than 500 ms",
+            changedPixels(earlyPixels, laterPixels) > 50
+        )
     }
 
     @Test
@@ -472,14 +495,18 @@ class AltPlayerStylesSmokeTest {
         }
         composeRule.onNodeWithTag(ALT_LYRICS_BUTTON_TAG).performClick()
         composeRule.waitForIdle()
-        assertEquals("at 500 ms exactly one word is sung", 1, sungWordCount(accent))
+        val earlyPixels = lyricLinePixels()
         current = state(
             positionMs = 2_500L,
             lyricsState = LyricsState.Found(wordContent()),
             lyricsPositionMs = 2_500L
         )
         composeRule.waitForIdle()
-        assertEquals("at 2500 ms three words are sung", 3, sungWordCount(accent))
+        val laterPixels = lyricLinePixels()
+        assertTrue(
+            "sweep paints more lit pixels at 2500 ms than 500 ms",
+            changedPixels(earlyPixels, laterPixels) > 50
+        )
     }
 
     // ---- vc218 D2/D3: bottom rows clear the nav-bar inset at 720×1600 ----

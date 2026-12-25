@@ -414,6 +414,20 @@ class GalleryViewModel(
         if (isAudioFolderView) audioFolderId else albumFolderId
     private val isFolderScopedView: Boolean = isAlbumView || isAudioFolderView
 
+    /**
+     * Bug-hunt H4: the explicitly opened folder itself. Hidden /
+     * archived contents are shown ONLY when this folder is itself
+     * hidden / archived (a dot folder opened on purpose, the
+     * false-empty cause) — never blanket in every album/audio
+     * folder, which leaked hidden/archived material into normal
+     * listings and queues. Normal Albums/Audio listings are
+     * unchanged; separation (Albums photos/videos, Audio songs)
+     * is untouched. Same rule FilesViewModel already uses.
+     */
+    private val scopedFolder: Flow<DriveFolder?> =
+        scopedFolderId?.let { fileRepository.observeFolder(it) }
+            ?: flowOf(null)
+
     private val tab = MutableStateFlow(
         when {
             isAlbumView -> GalleryTab.ALL
@@ -524,8 +538,9 @@ class GalleryViewModel(
         tab,
         sort,
         debouncedQuery,
-        filterOptions
-    ) { currentTab, (field, direction), query, currentFilters ->
+        filterOptions,
+        scopedFolder
+    ) { currentTab, (field, direction), query, currentFilters, folder ->
         // vc263: inside an audio folder the listing is that folder's direct
         // songs only; favourite/offline/advanced filters live in All view.
         // vc265: a non-blank query in an audio context is a Files-style
@@ -564,12 +579,12 @@ class GalleryViewModel(
             maxSizeBytes = f.maxSizeMb.toSizeBytes(),
             modifiedAfter = f.modifiedAfterDate.toStartOfDayMillis(),
             modifiedBefore = f.modifiedBeforeDate.toEndOfDayMillis(),
-            // vc265: explicitly opening a folder (album or audio) shows
-            // its real contents even if the folder is dot/hidden or
-            // archived; root listings keep hiding hidden material, and
+            // Bug-hunt H4: only the opened folder's OWN hidden /
+            // archived state unhides its contents; a normal album
+            // or audio folder listing is exactly as before, and
             // global audio search keeps Files-search hidden rules.
-            showHidden = isFolderScopedView && !audioSearch,
-            showArchived = isFolderScopedView && !audioSearch,
+            showHidden = folder?.isHidden == true && !audioSearch,
+            showArchived = folder?.isArchived == true && !audioSearch,
             sortField = field,
             sortDirection = direction
         )
@@ -706,6 +721,9 @@ class GalleryViewModel(
         // vc265: with search text, Play all/Shuffle play the global
         // search results (the listing on screen); without it, this
         // folder only, hidden contents included (explicit opening).
+        val openedFolder = audioFolderId?.let {
+            fileRepository.getFolder(it)
+        }
         val ids = fileRepository.fileIds(
             FileQuerySpec(
                 folderId = if (query != null) null else audioFolderId,
@@ -713,8 +731,11 @@ class GalleryViewModel(
                 folderSubtree = subtree && query == null,
                 categories = listOf(FileCategory.AUDIO),
                 nameQuery = query,
-                showHidden = query == null,
-                showArchived = query == null,
+                // Bug-hunt H4: scoped to the opened folder itself.
+                showHidden = query == null &&
+                    openedFolder?.isHidden == true,
+                showArchived = query == null &&
+                    openedFolder?.isArchived == true,
                 sortField = field,
                 sortDirection = direction
             )
@@ -730,13 +751,16 @@ class GalleryViewModel(
                 sortDirection = direction,
                 nameQuery = null,
                 shuffle = shuffle,
-                subtree = subtree
+                subtree = subtree,
+                showHidden = openedFolder?.isHidden == true,
+                showArchived = openedFolder?.isArchived == true
             )
         }
     }
 
-    val previewSequence: StateFlow<PreviewSequence> = combine(tab, sort, filters) {
-            current, (field, dir), currentFilters ->
+    val previewSequence: StateFlow<PreviewSequence> = combine(
+        tab, sort, filters, scopedFolder
+    ) { current, (field, dir), currentFilters, folder ->
         if (isAudioFolderView) {
             // vc265: tap-song queue follows the listing on screen —
             // global search results while searching, this folder's
@@ -751,7 +775,9 @@ class GalleryViewModel(
                     sortDirection = dir,
                     nameQuery = null,
                     shuffle = false,
-                    subtree = false
+                    subtree = false,
+                    showHidden = folder?.isHidden == true,
+                    showArchived = folder?.isArchived == true
                 )
             }
         }
@@ -780,8 +806,10 @@ class GalleryViewModel(
             maxSizeBytes = currentFilters.maxSizeMb.toSizeBytes(),
             modifiedAfter = currentFilters.modifiedAfterDate.toStartOfDayMillis(),
             modifiedBefore = currentFilters.modifiedBeforeDate.toEndOfDayMillis(),
-            showHidden = isAlbumView,
-            showArchived = isAlbumView,
+            // Bug-hunt H4: album queue follows the opened album's
+            // own hidden/archived state only.
+            showHidden = folder?.isHidden == true,
+            showArchived = folder?.isArchived == true,
             sortField = field,
             sortDirection = dir
         )

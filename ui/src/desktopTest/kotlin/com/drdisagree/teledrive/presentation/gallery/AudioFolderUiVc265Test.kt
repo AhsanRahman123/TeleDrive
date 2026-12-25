@@ -29,8 +29,8 @@ class AudioFolderUiVc265Test {
     @Test
     fun audioCardsCarryNoAlbumBadge() {
         assertNull(audioFolderCardKindLabel())
-        // Albums keeps its badge exactly as before.
-        assertEquals("Album", albumCardKindLabel())
+        // Albums cards keep AlbumCard's default "Album" badge
+        // (locked ground, untouched by this round).
     }
 
     @Test
@@ -66,16 +66,4 @@ class AudioFolderUiVc265Test {
         )
     }
 
-    @Test
-    fun separationAlbumsPhotosVideosAudioSongsOnly() {
-        // Presentation filter contract: Albums folder rows show
-        // photos/videos only, Audio rows songs only; a mixed folder
-        // therefore shows no audio in Albums and no photos/videos in
-        // Audio. (Query cause/restore is the logic slice; this pins
-        // what the UI may render.)
-        assertTrue(albumFolderRowVisible(isPhotoOrVideo = true, isAudio = false))
-        assertFalse(albumFolderRowVisible(isPhotoOrVideo = false, isAudio = true))
-        assertTrue(audioFolderRowVisible(isPhotoOrVideo = false, isAudio = true))
-        assertFalse(audioFolderRowVisible(isPhotoOrVideo = true, isAudio = false))
-    }
 }

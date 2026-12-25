@@ -335,10 +335,13 @@ internal fun LyricsSourcePicker(
                     onClose()
                 }
             }
-            // vc265: timing offset for this song. Positive moves the
-            // lyrics earlier against the vocal; the same sign
-            // convention the More-sheet stepper uses.
-            if (onTimingOffsetChange != null) {
+            // Bug-hunt H2: timing offset for THIS song only (the
+            // More sheet's stepper is the all-songs one). Positive
+            // moves the lyrics earlier against the vocal; same sign
+            // convention. Shown only when lyrics are showing —
+            // there is nothing to shift otherwise, and a stepper
+            // with no song behind it would be a dead control.
+            if (onTimingOffsetChange != null && picker.hasCurrentLyrics) {
                 item {
                     Row(
                         modifier = Modifier
@@ -348,13 +351,13 @@ internal fun LyricsSourcePicker(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Timing offset",
+                                text = "Timing offset (this song)",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = contentColor,
                                 maxLines = 1
                             )
                             Text(
-                                text = "Positive shows lyrics earlier",
+                                text = "Only this song. Positive shows lyrics earlier",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = secondaryColor,
                                 maxLines = 1
@@ -445,9 +448,12 @@ private fun CandidateRow(
             .padding(horizontal = 24.dp, vertical = 10.dp)
     ) {
         Text(
+            // Bug-hunt H3: unverified identity reads as unknown,
+            // never as the file's own name echoed back.
             text = listOf(option.trackName, option.artistName)
                 .filter { it.isNotBlank() }
-                .joinToString(" — "),
+                .joinToString(" — ")
+                .ifBlank { "Unknown match" },
             style = MaterialTheme.typography.bodyLarge,
             color = contentColor,
             maxLines = 1,
@@ -519,6 +525,7 @@ internal fun LyricsBadgeChip(
         style = MaterialTheme.typography.labelSmall,
         color = secondaryColor,
         maxLines = 1,
+        softWrap = false,
         modifier = Modifier
             .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
             .background(secondaryColor.copy(alpha = 0.14f))

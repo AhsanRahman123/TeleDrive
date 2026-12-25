@@ -30,6 +30,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -461,31 +464,46 @@ class Vc218VerifyTest {
         tokens = playerTokens(PlayerTheme.DARK, true)
     )
 
-    /** Accent-coloured word count in the composed active-line AnnotatedString.
-     *  The player views also show the current line as a plain cover line,
-     *  so the node picked is the one whose AnnotatedString carries spans
-     *  (only the LyricsLines sweep rendering has spans). */
-    private fun sungWordCount(accent: Color): Int {
-        // vc265: sweep is draw-phase clip (no spans); the sung count
-        // is exposed as semantics stateDescription.
-        val nodes = composeRule.onAllNodes(
-            androidx.compose.ui.test.SemanticsMatcher
-                .keyIsDefined(
-                    androidx.compose.ui.semantics.SemanticsProperties
-                        .StateDescription
-                )
-        ).fetchSemanticsNodes()
-        for (node in nodes) {
-            val desc = node.config.getOrElse(
-                androidx.compose.ui.semantics.SemanticsProperties
-                    .StateDescription
-            ) { "" }
-            val match = Regex("lyrics sweep sung ([0-9]+) of")
-                .find(desc) ?: continue
-            return match.groupValues[1].toInt()
-        }
-        return -1
+
+    /**
+     * Bug-hunt H8: rendered-output proof of the sweep. Captures the
+     * active lyric line's pixels; the lit copy is clipped in the
+     * draw phase, so advancing position must change real pixels in
+     * the line region. (The old check read a stateDescription the
+     * production code wrote about itself — it could pass while the
+     * clip painted nothing.)
+     */
+    private fun lyricLinePixels(): IntArray {
+        val bitmap = composeRule.onAllNodesWithText("Alpha beta gamma delta")
+            .fetchSemanticsNodes().first().let {
+                composeRule.onAllNodesWithText("Alpha beta gamma delta")[0]
+                    .captureToImage().asAndroidBitmap()
+            }
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        return pixels
     }
+
+    private fun changedPixels(a: IntArray, b: IntArray): Int {
+        var changed = 0
+        for (i in 0 until minOf(a.size, b.size)) {
+            val dr = kotlin.math.abs(
+                android.graphics.Color.red(a[i]) -
+                    android.graphics.Color.red(b[i])
+            )
+            val dg = kotlin.math.abs(
+                android.graphics.Color.green(a[i]) -
+                    android.graphics.Color.green(b[i])
+            )
+            val db = kotlin.math.abs(
+                android.graphics.Color.blue(a[i]) -
+                    android.graphics.Color.blue(b[i])
+            )
+            if (dr > 24 || dg > 24 || db > 24) changed++
+        }
+        return changed
+    }
+
 
     /** The lyrics LIST is present only in the Lyrics view: it shows the
      *  non-current "second line" too, unlike the cover lyric slot. */
@@ -545,16 +563,18 @@ class Vc218VerifyTest {
         composeRule.waitForIdle()
         openLyricsView()
         assertTrue("$styleName: lyrics view must open (word-timed line visible)", lyricsLineExists())
-        val early = sungWordCount(accent)
+        val earlyPixels = lyricLinePixels()
         saveScreenshot("vc218-check4-$styleName-pos500.png")
         state = altState(2_500L, content)
         composeRule.waitForIdle()
-        val later = sungWordCount(accent)
+        val laterPixels = lyricLinePixels()
         saveScreenshot("vc218-check4-$styleName-pos2500.png")
-        Log.i(TAG, "check4 $styleName: sungWords@500ms=$early sungWords@2500ms=$later accent=$accent")
-        assertTrue("$styleName: at 500 ms exactly 1 word must be sung-styled, got $early", early == 1)
-        assertTrue("$styleName: at 2500 ms exactly 3 words must be sung-styled, got $later", later == 3)
-        assertTrue("$styleName: sweep must advance", later > early)
+        val changed = changedPixels(earlyPixels, laterPixels)
+        Log.i(TAG, "check4 $styleName: sweepChangedPixels=$changed accent=$accent")
+        assertTrue(
+            "$styleName: sweep must paint more lit pixels at 2500 ms, changed=$changed",
+            changed > 50
+        )
     }
 
     @Test

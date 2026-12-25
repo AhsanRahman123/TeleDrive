@@ -113,65 +113,6 @@ fun ytmRsEaseOut(t: Float): Float {
     return 1f - inv * inv * inv
 }
 
-/** theme.rs ease_in_out: cubic S-curve. */
-fun ytmRsEaseInOut(t: Float): Float {
-    val x = t.coerceIn(0f, 1f)
-    return if (x < 0.5f) {
-        4f * x * x * x
-    } else {
-        val inv = -2f * x + 2f
-        1f - inv * inv * inv / 2f
-    }
-}
-
-/**
- * Panel tab cross-fade, incoming side (nowplaying.rs): the new panel
- * fades in over the last 65% of the switch, eased out.
- * `ease_out((w - 0.35) / 0.65)`.
- */
-fun ytmRsPanelIncomingAlpha(progress: Float): Float =
-    ytmRsEaseOut(((progress - 0.35f) / 0.65f).coerceIn(0f, 1f))
-
-/**
- * Panel tab cross-fade, outgoing side (nowplaying.rs): the old panel
- * fades out over the first 55% of the switch with a smoothstep,
- * `x*x*(3-2x)` where x falls 1 -> 0 across that span.
- */
-fun ytmRsPanelOutgoingAlpha(progress: Float): Float {
-    val x = ((0.55f - progress) / 0.55f).coerceIn(0f, 1f)
-    return x * x * (3f - 2f * x)
-}
-
-/** Incoming panel rises 18dp into place as it fades in. */
-const val YTM_RS_PANEL_RISE_DP = 18f
-
-// ---- Frame budget (ui/mod.rs repaint-on-demand states) ----
-
-enum class YtmRsFrameState {
-    PausedOrHidden, Buffering, BrowseStill, NowPlaying, LyricSweep
-}
-
-/** Repaint interval per state; 0 = draw nothing until an event. */
-fun ytmRsFrameIntervalMs(state: YtmRsFrameState): Int = when (state) {
-    YtmRsFrameState.PausedOrHidden -> 0
-    YtmRsFrameState.Buffering -> 250
-    YtmRsFrameState.BrowseStill -> 100
-    YtmRsFrameState.NowPlaying -> 33
-    YtmRsFrameState.LyricSweep -> 16
-}
-
-fun ytmRsFrameState(
-    playing: Boolean,
-    buffering: Boolean,
-    lyricSweeping: Boolean,
-    nowPlaying: Boolean
-): YtmRsFrameState = when {
-    !playing && !buffering -> YtmRsFrameState.PausedOrHidden
-    buffering -> YtmRsFrameState.Buffering
-    lyricSweeping -> YtmRsFrameState.LyricSweep
-    nowPlaying -> YtmRsFrameState.NowPlaying
-    else -> YtmRsFrameState.BrowseStill
-}
 
 // ---- Lyric clock (lyric_prefs.rs Clock, adapted) ----
 
@@ -282,25 +223,6 @@ fun ytmRsSweepRamp(p: Float): Pair<Float, Float> {
 /** Backdrop art: one 64x64 blurred texture per song. */
 const val YTM_RS_BACKDROP_PX = 64
 
-fun ytmRsBackdropBytes(): Long =
-    YTM_RS_BACKDROP_PX.toLong() * YTM_RS_BACKDROP_PX.toLong() * 4L
-
-/**
- * Frosted-glass texture bytes for one panel: dual-Kawase starting at
- * half resolution, only the panel's visible region. A full-screen
- * panel at phone size stays under 2 MB.
- */
-fun ytmRsGlassTextureBytes(panelWidthPx: Int, panelHeightPx: Int): Long {
-    val w = max(1, panelWidthPx / 2)
-    val h = max(1, panelHeightPx / 2)
-    return w.toLong() * h.toLong() * 4L
-}
-
-/** Hard texture budget with LRU eviction (images.rs). */
-const val YTM_RS_TEXTURE_BUDGET_BYTES = 64L * 1024L * 1024L
-
-/** Hard encoded-image byte budget (images.rs). */
-const val YTM_RS_ENCODED_BUDGET_BYTES = 32L * 1024L * 1024L
 
 // ---- Generation counters (audio.rs: stale loads/seeks dropped) ----
 

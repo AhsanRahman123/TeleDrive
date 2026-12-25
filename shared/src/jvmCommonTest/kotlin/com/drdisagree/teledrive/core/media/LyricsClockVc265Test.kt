@@ -9,55 +9,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** vc265 speed standard: latency-corrected never-backwards clock,
- * generation counters, budgeted lyrics cache. Clean-room. */
+/** vc265 speed standard: generation counters + budgeted lyrics
+ * cache. (The dead shared LyricsClock was removed, bug-hunt H8.) */
 class LyricsClockVc265Test {
-
-    @Test
-    fun latencySubtractedAndExtrapolationCapped() {
-        val clock = LyricsClock()
-        clock.sample(positionMs = 10_000, sampledAtMs = 0, isPlaying = true, outputLatencyMs = 120)
-        assertEquals(9_880L, clock.positionAt(0))
-        assertEquals(9_980L, clock.positionAt(100))
-        // Extrapolation caps at 250 ms past the sample.
-        assertEquals(10_130L, clock.positionAt(10_000))
-    }
-
-    @Test
-    fun neverRunsBackwardsOnSmallCorrection() {
-        val clock = LyricsClock()
-        clock.sample(10_000, 0, isPlaying = true)
-        assertEquals(10_200L, clock.positionAt(200))
-        // Next sample says truth is slightly behind prediction.
-        clock.sample(10_150, 200, isPlaying = true)
-        val shown = clock.positionAt(200)
-        assertTrue("clock must not run backwards: $shown", shown >= 10_200L)
-        assertTrue(clock.positionAt(300) >= shown)
-    }
-
-    @Test
-    fun largeErrorSnapsAndPauseFreezes() {
-        val clock = LyricsClock()
-        clock.sample(10_000, 0, isPlaying = true)
-        clock.positionAt(100)
-        clock.sample(60_000, 100, isPlaying = true)
-        assertEquals(60_000L, clock.positionAt(100))
-        clock.sample(60_100, 200, isPlaying = false)
-        assertEquals(clock.positionAt(200), clock.positionAt(5_000))
-        clock.reset()
-        assertEquals(0L, clock.positionAt(5_000))
-    }
-
-    @Test
-    fun presentationLeadCappedAndSpeedScaled() {
-        val clock = LyricsClock()
-        // Lead 200 capped to 120, speed 1.5 -> +180 ahead.
-        clock.sample(
-            10_000, 0, isPlaying = true,
-            presentationLeadMs = 200, playbackSpeed = 1.5f
-        )
-        assertEquals(10_180L, clock.positionAt(0))
-    }
 
     @Test
     fun generationCounterDropsStale() {

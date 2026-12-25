@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -959,8 +960,8 @@ internal fun AltMoreSheet(
                 actions.onSetLyricsVisible(!state.lyricsVisibleEnabled)
             }
             AltMoreRow(
-                "Lyrics sync offset",
-                lyricsSyncOffsetLabel(state.lyricsSyncOffsetMs)
+                "Lyrics sync offset (all songs)",
+                lyricsSyncOffsetLabel(state.lyricsGlobalOffsetMs)
             ) { showSyncOffset = !showSyncOffset }
             // vc258: lyrics source from More, every state.
             AltMoreRow(
@@ -978,35 +979,35 @@ internal fun AltMoreSheet(
                 ) {
                     TextButton(onClick = {
                         actions.onSetLyricsSyncOffsetMs(
-                            clampLyricsSyncOffsetMs(state.lyricsSyncOffsetMs - 500L)
+                            clampLyricsSyncOffsetMs(state.lyricsGlobalOffsetMs - 500L)
                         )
                     }) { Text("-0.5s") }
                     TextButton(onClick = {
                         actions.onSetLyricsSyncOffsetMs(
                             clampLyricsSyncOffsetMs(
-                                state.lyricsSyncOffsetMs - LYRICS_SYNC_OFFSET_STEP_MS
+                                state.lyricsGlobalOffsetMs - LYRICS_SYNC_OFFSET_STEP_MS
                             )
                         )
                     }) { Text("-0.1s") }
                     Text(
-                        text = lyricsSyncOffsetLabel(state.lyricsSyncOffsetMs),
+                        text = lyricsSyncOffsetLabel(state.lyricsGlobalOffsetMs),
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(onClick = {
                         actions.onSetLyricsSyncOffsetMs(
                             clampLyricsSyncOffsetMs(
-                                state.lyricsSyncOffsetMs + LYRICS_SYNC_OFFSET_STEP_MS
+                                state.lyricsGlobalOffsetMs + LYRICS_SYNC_OFFSET_STEP_MS
                             )
                         )
                     }) { Text("+0.1s") }
                     TextButton(onClick = {
                         actions.onSetLyricsSyncOffsetMs(
-                            clampLyricsSyncOffsetMs(state.lyricsSyncOffsetMs + 500L)
+                            clampLyricsSyncOffsetMs(state.lyricsGlobalOffsetMs + 500L)
                         )
                     }) { Text("+0.5s") }
                 }
-                if (state.lyricsSyncOffsetMs != 0L) {
+                if (state.lyricsGlobalOffsetMs != 0L) {
                     TextButton(
                         onClick = { actions.onSetLyricsSyncOffsetMs(0L) },
                         modifier = Modifier.fillMaxWidth()
@@ -1190,8 +1191,10 @@ internal fun AltLyricsBody(
                 secondaryColor = secondaryColor,
                 onClose = { showSourcePicker = false },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                timingOffsetMs = state.lyricsSyncOffsetMs,
-                onTimingOffsetChange = { actions.onSetLyricsSyncOffsetMs(it) }
+                timingOffsetMs = actions.lyricsPickerState.perSongOffsetMs,
+                onTimingOffsetChange = {
+                    actions.lyricsPickerActions.onSetPerSongOffsetMs(it)
+                }
             )
             return@Column
         }
@@ -1310,8 +1313,13 @@ internal fun LyricsTextSizeControl(
             color = contentColor,
             modifier = Modifier.padding(start = 8.dp, end = 2.dp)
         )
+        // Guardian visual: compact steppers — default TextButton
+        // min-width/padding made the pill clip at 360dp beside the
+        // source entry row.
         TextButton(
-            onClick = { onScaleChange(lyricsTextScaleStep(scale, -1)) }
+            onClick = { onScaleChange(lyricsTextScaleStep(scale, -1)) },
+            modifier = Modifier.widthIn(min = 40.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp)
         ) { Text("−", color = contentColor) }
         Text(
             text = lyricsTextScaleLabel(scale),
@@ -1320,7 +1328,9 @@ internal fun LyricsTextSizeControl(
             maxLines = 1
         )
         TextButton(
-            onClick = { onScaleChange(lyricsTextScaleStep(scale, +1)) }
+            onClick = { onScaleChange(lyricsTextScaleStep(scale, +1)) },
+            modifier = Modifier.widthIn(min = 40.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp)
         ) { Text("+", color = contentColor) }
     }
 }

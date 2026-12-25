@@ -598,18 +598,18 @@ private fun YtmRsMoreMenu(
             TextButton(onClick = {
                 actions.onSetLyricsSyncOffsetMs(
                     clampLyricsSyncOffsetMs(
-                        state.lyricsSyncOffsetMs - LYRICS_SYNC_OFFSET_STEP_MS
+                        state.lyricsGlobalOffsetMs - LYRICS_SYNC_OFFSET_STEP_MS
                     )
                 )
             }) { Text("‹", color = ink) }
             Text(
-                lyricsSyncOffsetLabel(state.lyricsSyncOffsetMs),
+                lyricsSyncOffsetLabel(state.lyricsGlobalOffsetMs),
                 color = dim
             )
             TextButton(onClick = {
                 actions.onSetLyricsSyncOffsetMs(
                     clampLyricsSyncOffsetMs(
-                        state.lyricsSyncOffsetMs + LYRICS_SYNC_OFFSET_STEP_MS
+                        state.lyricsGlobalOffsetMs + LYRICS_SYNC_OFFSET_STEP_MS
                     )
                 )
             }) { Text("›", color = ink) }
@@ -1476,8 +1476,10 @@ private fun YtmRsLyricsBody(
                 secondaryColor = secondaryColor,
                 onClose = { showSourcePicker = false },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
-                timingOffsetMs = state.lyricsSyncOffsetMs,
-                onTimingOffsetChange = { actions.onSetLyricsSyncOffsetMs(it) }
+                timingOffsetMs = actions.lyricsPickerState.perSongOffsetMs,
+                onTimingOffsetChange = {
+                    actions.lyricsPickerActions.onSetPerSongOffsetMs(it)
+                }
             )
         } else {
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {

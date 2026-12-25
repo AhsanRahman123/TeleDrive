@@ -62,22 +62,39 @@ class GalleryRouteSeparationTest {
 
     @Test
     fun `audio folder queue stays in folder and includes hidden contents`() {
+        // Bug-hunt H4: hidden contents show only because the
+        // explicitly opened folder itself is hidden (dot folder).
         val seq = audioFolderSequence(
             folderId = ".adult-id",
             sortField = FileSortField.NAME,
             sortDirection = SortDirection.ASCENDING,
             nameQuery = null,
             shuffle = false,
-            subtree = false
+            subtree = false,
+            showHidden = true,
+            showArchived = false
         )
         assertEquals(".adult-id", seq.folderId)
         assertTrue(seq.filterByFolder)
         assertEquals(listOf(FileCategory.AUDIO), seq.categories)
         assertEquals(FileKind.AUDIO, seq.kind)
         assertTrue("explicitly opened dot folder queue shows its songs", seq.showHidden)
+        assertFalse("hidden folder does not unhide archived", seq.showArchived)
         // Route round-trip carries the hidden scope to PreviewViewModel.
         val route = seq.routeFor("song1")
         assertTrue(route.showHidden)
         assertEquals(".adult-id", route.folderId)
+        // A NORMAL folder's queue excludes hidden/archived exactly
+        // as before this round (Albums/Audio listings unchanged).
+        val normal = audioFolderSequence(
+            folderId = "rock",
+            sortField = FileSortField.NAME,
+            sortDirection = SortDirection.ASCENDING,
+            nameQuery = null,
+            shuffle = false,
+            subtree = false
+        )
+        assertFalse(normal.showHidden)
+        assertFalse(normal.showArchived)
     }
 }

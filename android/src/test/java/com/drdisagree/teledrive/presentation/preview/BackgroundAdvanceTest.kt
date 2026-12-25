@@ -67,15 +67,54 @@ class BackgroundAdvanceTest {
     private fun handler(
         queue: Set<String> = setOf("a", "b", "c"),
         advance: suspend (AdvanceDirection) -> AdvanceOutcome,
-        preResolveNext: (suspend () -> Unit)? = null
+        preResolveNext: (suspend () -> Unit)? = null,
+        queueAutoplay: () -> Boolean = { true }
     ) = QueueAdvanceHandler(
         queueFileIds = queue,
         currentFileId = { "a" },
         advance = advance,
         preResolveNext = preResolveNext,
         hasNext = { true },
-        hasPrevious = { true }
+        hasPrevious = { true },
+        queueAutoplay = queueAutoplay
     )
+
+    @Test
+    fun queueAutoplayOffStopsAtTrackEndManualNextStillWorks() = runTest {
+        // Bug-hunt H1: Autoplay OFF was a dead switch — the engine
+        // advanced anyway. FINISHED must not advance; manual Next must.
+        val controller = BackgroundPlaybackController(scope = this)
+        val player = Any()
+        controller.registerActive(active("a", player) { true }, toggleOn = true)
+        var autoplay = false
+        val directions = mutableListOf<AdvanceDirection>()
+        controller.registerAdvanceHandler(
+            handler(
+                advance = { directions += it; AdvanceOutcome.ADVANCED },
+                queueAutoplay = { autoplay }
+            )
+        )
+        assertEquals(
+            AdvanceRequestResult.IGNORED,
+            controller.requestAdvance(AdvanceDirection.FINISHED)
+        )
+        advanceUntilIdle()
+        assertTrue("autoplay off: no advance at track end", directions.isEmpty())
+        // Manual Next still works with Autoplay off.
+        assertEquals(AdvanceRequestResult.ACCEPTED, controller.requestNext())
+        advanceUntilIdle()
+        assertEquals(listOf(AdvanceDirection.NEXT), directions)
+        // Turning Autoplay back on re-arms track-end advance.
+        autoplay = true
+        assertEquals(
+            AdvanceRequestResult.ACCEPTED,
+            controller.requestAdvance(AdvanceDirection.FINISHED)
+        )
+        advanceUntilIdle()
+        assertEquals(
+            listOf(AdvanceDirection.NEXT, AdvanceDirection.FINISHED), directions
+        )
+    }
 
     @Test
     fun doubleEndedAdvancesExactlyOnce() = runTest {

@@ -54,6 +54,11 @@ internal class LocalLyricsController(
     private val _pickerState = MutableStateFlow(LyricsPickerUiState())
     val pickerState: StateFlow<LyricsPickerUiState> = _pickerState.asStateFlow()
 
+    /** Bug-hunt H2: this song's timing offset (positive = earlier).
+     * Effective display offset = global pref + this. */
+    private val _perSongOffsetMs = MutableStateFlow(0L)
+    val perSongOffsetMs: StateFlow<Long> = _perSongOffsetMs.asStateFlow()
+
     private var loadKey: String? = null
     private var job: Job? = null
     private var candidatesJob: Job? = null
@@ -81,8 +86,28 @@ internal class LocalLyricsController(
         onPickCandidate = { option -> pickCandidate(option) },
         onRejectCurrent = { rejectCurrent() },
         onSearchAgain = { searchAgain() },
-        onUndo = { undo() }
+        onUndo = { undo() },
+        onSetPerSongOffsetMs = { setPerSongOffsetMs(it) }
     )
+
+    private fun setPerSongOffsetMs(offsetMs: Long) {
+        val clamped = offsetMs.coerceIn(-30_000L, 30_000L)
+        _perSongOffsetMs.value = clamped
+        val songKey = songKeyValue ?: return
+        val record = choiceRecord
+        // Preserve version/manualOverride: a timing nudge never
+        // locks possibly-unproven lyrics in (bug-hunt H2/M1).
+        val updated = record?.copy(perSongOffsetMs = clamped)
+            ?: LyricsChoiceRecord(
+                songKey = songKey,
+                sourceLabel = currentSource,
+                fingerprint = currentFingerprint,
+                perSongOffsetMs = clamped,
+                manualOverride = false
+            )
+        scope.launch { saveChoice(updated) }
+        refreshPicker()
+    }
 
     fun load(path: String, displayName: String) {
         val key = "local-$path"
@@ -165,6 +190,7 @@ internal class LocalLyricsController(
         songKeyValue = songKey
         val record = runCatching { choiceStore.get(songKey) }.getOrNull()
         choiceRecord = record
+        _perSongOffsetMs.value = record?.perSongOffsetMs ?: 0L
         val rejected = (record?.rejectedFingerprints?.toSet() ?: emptySet()) +
             extraRejected
         pickerTrack = record?.editedTrack ?: query?.track ?: ""
@@ -499,7 +525,8 @@ internal class LocalLyricsController(
             queryTrack = pickerTrack,
             queryArtist = pickerArtist,
             canUndo = choiceRecord?.previous != null,
-            hasCurrentLyrics = _lyricsState.value is LyricsState.Found
+            hasCurrentLyrics = _lyricsState.value is LyricsState.Found,
+            perSongOffsetMs = _perSongOffsetMs.value
         )
     }
 
@@ -515,6 +542,7 @@ internal class LocalLyricsController(
         pickerTrack = ""
         pickerArtist = ""
         lastSearchQuery = null
+        _perSongOffsetMs.value = 0L
         _pickerState.value = LyricsPickerUiState()
     }
 

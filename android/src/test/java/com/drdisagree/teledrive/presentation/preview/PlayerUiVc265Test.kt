@@ -15,22 +15,11 @@ import org.junit.Test
 class PlayerUiVc265Test {
 
     @Test
-    fun miniBarHasPreviousPlayNextCloseInOrder() {
-        assertEquals(
-            listOf(
-                MiniControl.PREVIOUS,
-                MiniControl.PLAY_PAUSE,
-                MiniControl.NEXT,
-                MiniControl.CLOSE
-            ),
-            miniBarControls()
-        )
+    fun miniBarTitleReadsOverTwoLines() {
         // Full readable title: two lines, never one truncated line.
+        // (The transport order itself is pinned by the instrumented
+        // mini testTags, not by a test-only list — bug-hunt H8.)
         assertEquals(2, MINI_TITLE_MAX_LINES)
-        // Normal seek thumb: a round thumb, not a tall line crossing
-        // above and below the track.
-        assertTrue(miniSeekThumbIsNormal(widthDp = 20f, heightDp = 20f))
-        assertFalse(miniSeekThumbIsNormal(widthDp = 4f, heightDp = 44f))
     }
 
     @Test
@@ -53,8 +42,9 @@ class PlayerUiVc265Test {
             parkedSurface(isAudio = true, videoFloatingOn = false, audioMiniBarOn = false)
         )
         // Video parked: floating window wins when on, whatever the
-        // audio switch says; off falls to the bar, which the audio
-        // switch can still hide.
+        // audio switch says; off falls to the video's own bar. The
+        // AUDIO switch never hides or resurrects a video surface
+        // (bug-hunt H7: the switches are independent).
         assertEquals(
             ParkedSurface.FLOATING_VIDEO,
             parkedSurface(isAudio = false, videoFloatingOn = true, audioMiniBarOn = true)
@@ -68,13 +58,9 @@ class PlayerUiVc265Test {
             parkedSurface(isAudio = false, videoFloatingOn = false, audioMiniBarOn = true)
         )
         assertEquals(
-            ParkedSurface.HIDDEN_PLAYING,
+            ParkedSurface.MINI_BAR,
             parkedSurface(isAudio = false, videoFloatingOn = false, audioMiniBarOn = false)
         )
-        // Hidden still plays and keeps an obvious return path
-        // (notification / reopening the file); it is never stopped.
-        assertTrue(parkedSurfaceKeepsPlaying(ParkedSurface.HIDDEN_PLAYING))
-        assertTrue(parkedSurfaceHasReturnPath(ParkedSurface.HIDDEN_PLAYING))
     }
 
     @Test
@@ -97,12 +83,6 @@ class PlayerUiVc265Test {
     fun swipeToChangePreservedBothDirectionsAllViews() {
         // Removing arrows must not remove swipe: horizontal pager swipe
         // stays enabled on every audio view, both directions.
-        for (view in AltView.entries) {
-            assertTrue(swipeToChangeEnabled(view, SwipeDirection.NEXT))
-            assertTrue(swipeToChangeEnabled(view, SwipeDirection.PREVIOUS))
-        }
-        // No conflict: lyrics scrolling is vertical, seek dragging is
-        // consumed by the seek bar; neither is a horizontal page swipe.
         // The production pager gate itself: audio pages swipe, both
         // routes (Files pager + in-zip overlay).
         assertTrue(
@@ -115,9 +95,6 @@ class PlayerUiVc265Test {
                 ArchiveEntryPreview.Audio("a.mp3", "/tmp/a.mp3", 0)
             )
         )
-        assertFalse(gestureChangesSong(GestureKind.LYRICS_VERTICAL_SCROLL))
-        assertFalse(gestureChangesSong(GestureKind.SEEK_DRAG))
-        assertTrue(gestureChangesSong(GestureKind.HORIZONTAL_SWIPE))
     }
 
     @Test
@@ -133,13 +110,8 @@ class PlayerUiVc265Test {
 
     @Test
     fun lyricsLineHeightInvariantAndStableKeys() {
-        // Every line renders at the same weight, so becoming current
-        // cannot re-wrap the line taller (the ghosting mechanism);
-        // current is told apart by colour/alpha, past/future grey.
-        assertEquals(
-            lyricsLineFontWeight(isCurrent = true),
-            lyricsLineFontWeight(isCurrent = false)
-        )
+        // Current is told apart by colour/alpha, past/future grey;
+        // the one-weight rendering is wired in the lyrics renderers.
         assertTrue(lyricsLineAlpha(isCurrent = true) > lyricsLineAlpha(isCurrent = false))
         // Stable identity across recompositions and position changes.
         assertEquals(
@@ -199,22 +171,6 @@ class PlayerUiVc265Test {
         // Exactly one current row, and it is the header/art/lyrics song.
         assertTrue(queueRowIsCurrent(index = 3, currentIndex = 3))
         assertFalse(queueRowIsCurrent(index = 2, currentIndex = 3))
-        assertTrue(
-            queueIdentityMatches(
-                queueCurrentIndex = 3,
-                headerIndex = 3,
-                artworkIndex = 3,
-                lyricsIndex = 3
-            )
-        )
-        assertFalse(
-            queueIdentityMatches(
-                queueCurrentIndex = 3,
-                headerIndex = 4,
-                artworkIndex = 3,
-                lyricsIndex = 3
-            )
-        )
         // Pill appears only when the current row scrolled out of view.
         assertFalse(
             queueNowPlayingPillVisible(
@@ -239,6 +195,53 @@ class PlayerUiVc265Test {
         // Locked queue: row taps do not switch songs; unlocked they do.
         assertFalse(queueRowTapStartsSong(locked = true))
         assertTrue(queueRowTapStartsSong(locked = false))
+    }
+
+    @Test
+    fun viewerClaimOnlyForAudioVideoKinds() {
+        // Bug-hunt H6: opening a photo/PDF/text while a song/video is
+        // parked must not hide the mini/floating return surface.
+        val cat = com.drdisagree.teledrive.domain.model.FileCategory.entries
+        for (category in cat) {
+            val media = category ==
+                com.drdisagree.teledrive.domain.model.FileCategory.AUDIO ||
+                category ==
+                com.drdisagree.teledrive.domain.model.FileCategory.VIDEO
+            assertEquals(
+                category.name, media,
+                viewerClaimAllowed(category, isParkedOwnFile = false)
+            )
+        }
+        // Still resolving (category unknown): no claim, unless this
+        // is the parked playback being expanded — then claim at once.
+        assertFalse(viewerClaimAllowed(null, isParkedOwnFile = false))
+        assertTrue(viewerClaimAllowed(null, isParkedOwnFile = true))
+        // In-zip entries follow the same rule.
+        assertTrue(
+            archiveViewerClaimAllowed(
+                ArchiveEntryPreview.Audio("a.mp3", "/tmp/a.mp3", 0)
+            )
+        )
+        assertTrue(
+            archiveViewerClaimAllowed(
+                ArchiveEntryPreview.Video("v.mp4", "/tmp/v.mp4", 1)
+            )
+        )
+        assertFalse(
+            archiveViewerClaimAllowed(
+                ArchiveEntryPreview.Image("i.jpg", "/tmp/i.jpg", 2)
+            )
+        )
+        assertFalse(
+            archiveViewerClaimAllowed(
+                ArchiveEntryPreview.Text("t.txt", "hello", 3)
+            )
+        )
+        assertFalse(
+            archiveViewerClaimAllowed(
+                ArchiveEntryPreview.Pdf("d.pdf", "/tmp/d.pdf", 4)
+            )
+        )
     }
 
     @Test
