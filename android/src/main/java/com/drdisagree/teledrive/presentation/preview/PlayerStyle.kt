@@ -15,8 +15,12 @@ object PlayerStyle {
     /** vc235: the Arc audio-player UI (Settings → Playback → Audio player theme). */
     const val ARC = "ARC"
 
+    /** vc265: the Metrolist audio-player UI, beside the Limusic styles. */
+    const val METROLIST = "METROLIST"
+
     fun isAlternate(style: String): Boolean =
-        style == CLASSIC || style == M3_EXPRESSIVE || style == IMMERSIVE || style == ARC
+        style == CLASSIC || style == M3_EXPRESSIVE || style == IMMERSIVE ||
+            style == ARC || style == METROLIST
 
     // vc235: the selectable video-player UIs (Settings → Playback → Video
     // player theme), persisted separately as videoPlayerStyle. The stock
