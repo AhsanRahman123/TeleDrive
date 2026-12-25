@@ -861,7 +861,7 @@ internal fun IslandPlayer(
             Row(
                 modifier = Modifier
                     .height(40.dp)
-                    .widthIn(min = 150.dp, max = 330.dp)
+                    .width(320.dp)
                     .clickable { expanded = true }
                     .semantics {
                         contentDescription = "Expand player island"

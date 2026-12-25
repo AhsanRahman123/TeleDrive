@@ -824,7 +824,7 @@ class AltPlayerStylesSmokeTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithTag(ALT_LYRICS_BUTTON_TAG).performClick()
             composeRule.waitForIdle()
-            composeRule.onNodeWithText("second line here", substring = true).performClick()
+            composeRule.onNodeWithText("second line here", substring = true, useUnmergedTree = true).performClick()
             composeRule.waitForIdle()
             assertEquals("immersive=$immersive tap seeks and plays",
                 listOf(10_000L), counter.seeksAndPlay)
