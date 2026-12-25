@@ -127,11 +127,15 @@ class VolumeSliderSurfacesTest {
     @Test
     fun miniSurfacesSeekAndParkSitesWirePosition() {
         val main = source("com/drdisagree/teledrive/presentation/MainActivity.kt")
-        // vc263: mini bar + floating video window seek, no volume.
+        // vc263: mini bar + floating video window seek, no volume
+        // in the bar itself. vc270: Pranto ordered volume in the
+        // island media tab — the island row wires parked.setVolume,
+        // the mini bar still carries no volume slider.
         assertTrue(main.contains("mini-player-seek"))
         assertTrue(main.contains("floating-player-seek"))
         assertFalse(main.contains("mini-player-volume"))
-        assertFalse(main.contains("parked.setVolume"))
+        assertTrue(main.contains("island-volume"))
+        assertTrue(main.contains("parked.setVolume"))
         assertTrue(main.contains("MiniPlayerSeekRowHeight"))
         assertTrue(main.contains("parked.seekToMs"))
         assertTrue(main.contains("parked.durationMs()"))
