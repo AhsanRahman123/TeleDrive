@@ -100,6 +100,9 @@ import com.drdisagree.teledrive.presentation.navigation.miniPlayerBottomPadding
 import com.drdisagree.teledrive.presentation.preview.FloatingWindowLayout
 import com.drdisagree.teledrive.presentation.preview.FloatingWindowPolicy
 import com.drdisagree.teledrive.presentation.preview.PendingScrub
+import com.drdisagree.teledrive.presentation.preview.miniProgressFraction
+import com.drdisagree.teledrive.presentation.preview.miniProgressRingSweepDegrees
+import com.drdisagree.teledrive.presentation.preview.playerFrameBudget
 import com.drdisagree.teledrive.presentation.preview.miniSeekCommittedSettled
 import com.drdisagree.teledrive.presentation.preview.miniSeekDurationLabel
 import com.drdisagree.teledrive.presentation.preview.miniSeekDurationMs
@@ -599,20 +602,44 @@ internal fun MiniPlayerBar(
     var durationMs by remember(parked) {
         mutableLongStateOf(parked.durationMs())
     }
-    LaunchedEffect(parked) {
+    // vc265 speed rules: frame-budget states on the mini bar. Playing
+    // polls position at the cheap browsing rate; paused reads position
+    // once, then only a slow play-state check (so a notification
+    // resume is noticed) — no position poll, and unchanged state
+    // draws nothing. The floating VIDEO window below is a locked
+    // path and keeps its own poll untouched.
+    LaunchedEffect(parked, playing, buffering) {
+        val budget = playerFrameBudget(
+            visible = true,
+            playing = playing,
+            buffering = buffering,
+            lyricWordFilling = false,
+            miniBar = true
+        )
+        val pollMs = budget.positionPollMs
+        if (pollMs == null) {
+            positionMs = parked.currentPositionMs().coerceAtLeast(0L)
+            durationMs = parked.durationMs()
+            while (true) {
+                playing = parked.isPlaying()
+                buffering = parked.isBuffering()
+                playbackError = parked.playbackError()
+                kotlinx.coroutines.delay(budget.stateCheckMs ?: 1_000L)
+            }
+        }
         while (true) {
             playing = parked.isPlaying()
             buffering = parked.isBuffering()
             playbackError = parked.playbackError()
             positionMs = parked.currentPositionMs().coerceAtLeast(0L)
             durationMs = parked.durationMs()
-            kotlinx.coroutines.delay(500L)
+            kotlinx.coroutines.delay(pollMs)
         }
     }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(32.dp),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(36.dp),
         tonalElevation = 3.dp,
         shadowElevation = 6.dp,
         modifier = Modifier
@@ -654,18 +681,23 @@ internal fun MiniPlayerBar(
                 // through the same Coil thumbnail model the filmstrip
                 // uses. The note/movie glyph stays only as the
                 // placeholder behind a missing thumbnail.
+                // Metrolist piece: circular cover with a progress
+                // ring around it. The ring redraws only at the mini
+                // browsing poll (500 ms) and is static while paused —
+                // speed rules keep the expressive shape cheap.
                 Box(
+                    modifier = Modifier.size(48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                  Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(
-                            androidx.compose.foundation.shape
-                                .RoundedCornerShape(8.dp)
-                        )
+                        .size(40.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
                         .background(
                             MaterialTheme.colorScheme.surfaceContainerHighest
                         ),
                     contentAlignment = Alignment.Center
-                ) {
+                  ) {
                     Icon(
                         imageVector = if (parked.isAudio) {
                             Icons.Filled.MusicNote
@@ -695,6 +727,45 @@ internal fun MiniPlayerBar(
                             }
                         )
                     }
+                  }
+                  val ringColor = MaterialTheme.colorScheme.primary
+                  val ringTrack =
+                      MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+                  val ringFraction =
+                      miniProgressFraction(positionMs, durationMs)
+                  androidx.compose.foundation.Canvas(
+                      modifier = Modifier
+                          .fillMaxSize()
+                          .testTag("mini-player-progress-ring")
+                  ) {
+                      val stroke = 3.dp.toPx()
+                      val inset = stroke / 2f
+                      drawArc(
+                          color = ringTrack,
+                          startAngle = -90f,
+                          sweepAngle = 360f,
+                          useCenter = false,
+                          topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                          size = androidx.compose.ui.geometry.Size(
+                              size.width - stroke, size.height - stroke
+                          ),
+                          style = androidx.compose.ui.graphics.drawscope.Stroke(stroke)
+                      )
+                      drawArc(
+                          color = ringColor,
+                          startAngle = -90f,
+                          sweepAngle = miniProgressRingSweepDegrees(ringFraction),
+                          useCenter = false,
+                          topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                          size = androidx.compose.ui.geometry.Size(
+                              size.width - stroke, size.height - stroke
+                          ),
+                          style = androidx.compose.ui.graphics.drawscope.Stroke(
+                              width = stroke,
+                              cap = androidx.compose.ui.graphics.StrokeCap.Round
+                          )
+                      )
+                  }
                 }
                 Column(
                     modifier = Modifier

@@ -115,6 +115,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
@@ -130,6 +132,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -143,7 +147,10 @@ import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.ResolvedTextDirection
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
@@ -3619,7 +3626,13 @@ internal fun LyricsLines(
     accentColorOverride: Color? = null,
     surfaceColor: Color? = null,
     /** vc265: Aa text-size scale, applied live to every line. */
-    textScale: Float = 1.0f
+    textScale: Float = 1.0f,
+    /** vc265 speed rules: frame-rate lyric position from the
+     * extrapolated clock (alt styles). Read in the draw phase and by
+     * a derived active-line index only, so 60 fps word fill never
+     * recomposes the list. Null = the poll-rate [positionMs] drives
+     * everything, as the stock sheet has always done. */
+    positionState: State<Long>? = null
 ) {
     val lyricsContent = contentColorOverride ?: playerContentColor(tokens, playerTheme)
     val lyricsSecondary = secondaryColorOverride ?: playerSecondaryColor(tokens, playerTheme)
@@ -3671,17 +3684,41 @@ internal fun LyricsLines(
             LyricsRomanizer.romanize(text, script)
         }
     }
-    Box(modifier = modifier) {
+    // vc265 speed rules: cached lyric layout per song/width/text-size.
+    // Word char ranges are built once; a frame only moves the fill
+    // edge over the active line (SweepLyricLine), and LazyColumn
+    // already composes visible lines only.
+    var lyricsWidthPx by remember { mutableIntStateOf(0) }
+    val lineLayouts = remember(content, lyricsWidthPx, textScale) {
+        PlayerCoverCache.lyricLayouts.getOrBuild(
+            LyricLayoutKey(
+                songKey = lyricSongKey(content.lines),
+                widthPx = lyricsWidthPx,
+                textScaleBucket = lyricTextScaleBucket(textScale)
+            ),
+            content.lines
+        ).first
+    }
+    val effectivePositionState = positionState ?: rememberUpdatedState(positionMs)
+    Box(
+        modifier = modifier.onSizeChanged { lyricsWidthPx = it.width }
+    ) {
         // vc202 fix: the lyrics scroll state lives in the Box scope, not
         // inside the Column below — the return pill is a direct Box child
         // (it needs the BoxScope BottomCenter alignment to overlay the
         // bounded region's bottom edge), so state declared inside the
         // Column lambda is invisible to it and failed compilation.
         val listState = rememberLazyListState()
-        val activeIndex = if (content.synced) {
-            activeLyricIndex(content.lines, positionMs)
-        } else {
-            -1
+        // vc265 speed rules: the active line is derived state — frame
+        // position updates notify only when the line actually changes.
+        val activeIndex by remember(content, effectivePositionState) {
+            derivedStateOf {
+                if (content.synced) {
+                    activeLyricIndex(content.lines, effectivePositionState.value)
+                } else {
+                    -1
+                }
+            }
         }
         // vc202 W2 note 3(b): free scrolling, modelled on the
         // reference players (Spotify-style take-control; Cantus /
@@ -3820,52 +3857,20 @@ internal fun LyricsLines(
                         val words = line.words
                         if (active && words != null) {
                             // vc265 word-by-word sweep with partial-word
-                            // fill: the word being sung fills character
-                            // by character in proportion to its own
-                            // timing; sung words are full content
-                            // colour, upcoming words grey. Timings are
+                            // fill, speed-rules rendering: dim + lit
+                            // copies of the SAME cached layout, the lit
+                            // copy clipped at the fill edge in the draw
+                            // phase. No AnnotatedString rebuild, no
+                            // re-shape or re-wrap per frame; timings are
                             // the source's own, never derived.
-                            val upcomingColor =
-                                lyricsContent.copy(
-                                    alpha = lyricsLineAlpha(isCurrent = false)
-                                )
-                            Text(
-                                text = buildAnnotatedString {
-                                    words.forEachIndexed { wordIndex, word ->
-                                        val wordEnd = word.endMs
-                                            ?: words.getOrNull(wordIndex + 1)
-                                                ?.startMs
-                                            ?: (word.startMs + 1L)
-                                        val fraction = lyricWordSweepFraction(
-                                            word.startMs, wordEnd, positionMs
-                                        )
-                                        val sungChars = kotlin.math.round(
-                                            fraction * word.text.length
-                                        ).toInt().coerceIn(0, word.text.length)
-                                        if (sungChars > 0) {
-                                            withStyle(
-                                                SpanStyle(color = lyricsContent)
-                                            ) {
-                                                append(
-                                                    word.text.substring(
-                                                        0, sungChars
-                                                    )
-                                                )
-                                            }
-                                        }
-                                        if (sungChars < word.text.length) {
-                                            withStyle(
-                                                SpanStyle(color = upcomingColor)
-                                            ) {
-                                                append(
-                                                    word.text.substring(sungChars)
-                                                )
-                                            }
-                                        }
-                                    }
-                                },
+                            SweepLyricLine(
+                                layout = lineLayouts[index],
                                 style = lineStyle,
-                                color = lyricsContent
+                                litColor = lyricsContent,
+                                dimColor = lyricsContent.copy(
+                                    alpha = lyricsLineAlpha(isCurrent = false)
+                                ),
+                                positionState = effectivePositionState
                             )
                         } else {
                             Text(
@@ -3940,6 +3945,80 @@ internal fun LyricsLines(
                 }
             }
         }
+    }
+}
+
+/**
+ * vc265 speed rules: the active word-timed line. Two copies of one
+ * cached text layout — dim under, lit over — and the lit copy is
+ * clipped at the sweep fill edge inside the draw phase, per visual
+ * line band (wrapped lines fill band by band; RTL fills from the
+ * right). A frame therefore paints only this line's clip edge: no
+ * string rebuild, no re-shape, no re-wrap, no recomposition.
+ */
+@Composable
+private fun SweepLyricLine(
+    layout: LyricLineLayout,
+    style: TextStyle,
+    litColor: Color,
+    dimColor: Color,
+    positionState: State<Long>
+) {
+    var textLayout by remember(layout, style) {
+        mutableStateOf<TextLayoutResult?>(null)
+    }
+    Box {
+        Text(
+            text = layout.text,
+            style = style,
+            color = dimColor,
+            onTextLayout = { textLayout = it }
+        )
+        Text(
+            text = layout.text,
+            style = style,
+            color = litColor,
+            modifier = Modifier.drawWithContent {
+                val result = textLayout ?: return@drawWithContent
+                val charPos = lyricSweepCharPosition(layout, positionState.value)
+                if (charPos <= 0f) return@drawWithContent
+                val rtl = layout.text.isNotEmpty() &&
+                    result.getParagraphDirection(0) == ResolvedTextDirection.Rtl
+                for (visualLine in 0 until result.lineCount) {
+                    val lineStart = result.getLineStart(visualLine)
+                    val lineEnd = result.getLineEnd(visualLine)
+                    val top = result.getLineTop(visualLine)
+                    val bottom = result.getLineBottom(visualLine)
+                    when {
+                        charPos >= lineEnd -> clipRect(top = top, bottom = bottom) {
+                            this@drawWithContent.drawContent()
+                        }
+                        charPos > lineStart -> {
+                            val charIndex = charPos.toInt()
+                                .coerceIn(lineStart, maxOf(lineStart, lineEnd - 1))
+                            val fraction = (charPos - charIndex).coerceIn(0f, 1f)
+                            val x0 = result.getHorizontalPosition(
+                                charIndex, usePrimaryDirection = true
+                            )
+                            val x1 = result.getHorizontalPosition(
+                                minOf(charIndex + 1, layout.text.length),
+                                usePrimaryDirection = true
+                            )
+                            val edgeX = x0 + (x1 - x0) * fraction
+                            if (rtl) {
+                                clipRect(left = edgeX, top = top, bottom = bottom) {
+                                    this@drawWithContent.drawContent()
+                                }
+                            } else {
+                                clipRect(right = edgeX, top = top, bottom = bottom) {
+                                    this@drawWithContent.drawContent()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        )
     }
 }
 

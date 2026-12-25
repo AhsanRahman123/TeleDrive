@@ -1,9 +1,7 @@
 package com.drdisagree.teledrive.presentation.preview
 
-import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -48,7 +46,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -107,13 +104,16 @@ internal fun AltPlayerImmersive(
     val sleepRemaining = rememberSleepRemainingText(state.sleepDeadlineMs)
 
     Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
-        // Frosted cover backdrop under a seed-tinted gradient.
-        if (state.artwork != null && Build.VERSION.SDK_INT >= 31) {
+        // Frosted cover backdrop under a seed-tinted gradient:
+        // vc265 speed rules — tiny pre-blurred wash, cached per song,
+        // never a full-screen full-resolution blur.
+        val wash = state.artworkWash ?: state.artwork
+        if (wash != null) {
             Image(
-                bitmap = state.artwork,
+                bitmap = wash,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().blur(80.dp)
+                modifier = Modifier.fillMaxSize()
             )
         }
         Box(
@@ -163,17 +163,19 @@ internal fun AltPlayerImmersive(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
-                                // Soft + heavy blur copies at the melt edge.
-                                if (Build.VERSION.SDK_INT >= 31) {
+                                // Soft melt edge: the tiny pre-blurred
+                                // wash over the cover's lower region
+                                // (region-only, cached — vc265 speed
+                                // rules), under the gradient below.
+                                if (state.artworkWash != null) {
                                     Image(
-                                        bitmap = state.artwork,
+                                        bitmap = state.artworkWash,
                                         contentDescription = null,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .fillMaxHeight(0.35f)
                                             .align(Alignment.BottomCenter)
-                                            .blur(40.dp)
                                     )
                                 }
                                 Box(
@@ -279,7 +281,7 @@ internal fun AltPlayerImmersive(
                             color = white,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.basicMarquee()
+                            modifier = Modifier.playerMarquee(state.isPlaying)
                         )
                         if (state.artist.isNotBlank()) {
                             Text(

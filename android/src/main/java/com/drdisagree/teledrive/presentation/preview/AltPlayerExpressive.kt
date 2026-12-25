@@ -3,7 +3,6 @@ package com.drdisagree.teledrive.presentation.preview
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -142,7 +141,7 @@ internal fun AltPlayerExpressive(
                         color = contentColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.basicMarquee()
+                        modifier = Modifier.playerMarquee(state.isPlaying)
                     )
                 }
                 Box(
@@ -212,7 +211,7 @@ internal fun AltPlayerExpressive(
                     color = contentColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.basicMarquee()
+                    modifier = Modifier.playerMarquee(state.isPlaying)
                 )
                 val sub = listOf(state.artist, state.album)
                     .filter { it.isNotBlank() }.joinToString(" • ")
@@ -312,17 +311,33 @@ internal fun AltPlayerExpressive(
                 ) {
                     Icon(Icons.Filled.SkipPrevious, null, tint = onAccent, modifier = Modifier.size(32.dp))
                 }
+                // Metrolist piece on the Expressive surface: the giant
+                // transport pill carries its word (Play/Pause), not
+                // only a glyph. Classic/Immersive/Arc keep their own
+                // transports — the style's standard wins inside it.
                 Box(
                     modifier = Modifier.weight(1.2f).fillMaxSize()
                         .clip(RoundedCornerShape(playCorner))
                         .background(state.accent)
-                        .clickable { actions.onPlayPause() },
+                        .clickable { actions.onPlayPause() }
+                        .testTag("expressive-play-pill"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        null, tint = onAccent, modifier = Modifier.size(34.dp)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            null, tint = onAccent, modifier = Modifier.size(30.dp)
+                        )
+                        Text(
+                            text = playPillLabel(state.isPlaying),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = onAccent,
+                            maxLines = 1
+                        )
+                    }
                 }
                 Box(
                     modifier = Modifier.weight(0.55f).fillMaxSize()

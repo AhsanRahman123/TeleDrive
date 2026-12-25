@@ -232,3 +232,53 @@ fun queueRowTitleArtist(fileName: String): Pair<String, String> {
         base to ""
     }
 }
+
+// ---- Metrolist expressive pieces on shared surfaces ----
+// Borrowed narrowly (metrolist-study-2026-12-25/report.md): floating
+// pill mini player with cover progress ring, giant labelled Play
+// pill, queue filter chips. Not a fourth style and not Metrolist's
+// customization depth; inside a style, that style's own standard
+// wins (Classic/Immersive/Arc keep their transports untouched).
+
+/** Cover progress-ring fill for the mini player. Unknown duration
+ * is an empty ring, never a fake full one. */
+fun miniProgressFraction(positionMs: Long, durationMs: Long): Float =
+    if (durationMs <= 0L) {
+        0f
+    } else {
+        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    }
+
+fun miniProgressRingSweepDegrees(fraction: Float): Float =
+    fraction.coerceIn(0f, 1f) * 360f
+
+/** The giant transport pill carries its word, not only a glyph. */
+fun playPillLabel(isPlaying: Boolean): String =
+    if (isPlaying) "Pause" else "Play"
+
+/**
+ * Queue filter chips, adapted honestly: Metrolist's Familiar/Popular/
+ * Discover need recommendation data Pranto Drive does not have, so
+ * the chips filter by queue position instead. Indices returned are
+ * ORIGINAL queue indices — identity, highlight and tap-to-play never
+ * renumber.
+ */
+enum class QueueFilter { ALL, UP_NEXT, PLAYED }
+
+fun queueFilterLabel(filter: QueueFilter): String = when (filter) {
+    QueueFilter.ALL -> "All"
+    QueueFilter.UP_NEXT -> "Up next"
+    QueueFilter.PLAYED -> "Played"
+}
+
+fun queueFilterIndices(
+    itemCount: Int,
+    currentIndex: Int,
+    filter: QueueFilter
+): List<Int> = when (filter) {
+    QueueFilter.ALL -> (0 until itemCount).toList()
+    QueueFilter.UP_NEXT ->
+        ((currentIndex + 1) until itemCount).toList()
+    QueueFilter.PLAYED ->
+        (0 until currentIndex.coerceIn(0, itemCount)).toList()
+}

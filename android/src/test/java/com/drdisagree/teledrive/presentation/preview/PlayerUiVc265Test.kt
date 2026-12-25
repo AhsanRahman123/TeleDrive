@@ -254,4 +254,45 @@ class PlayerUiVc265Test {
                 coverWashAlpha(darkTheme = false, transparentTheme = false)
         )
     }
+
+    // ---- Metrolist expressive pieces on shared surfaces ----
+
+    @Test
+    fun miniCoverProgressRingFraction() {
+        assertEquals(0f, miniProgressFraction(0L, 200_000L), 0.001f)
+        assertEquals(0.25f, miniProgressFraction(50_000L, 200_000L), 0.001f)
+        assertEquals(1f, miniProgressFraction(250_000L, 200_000L), 0.001f)
+        // Unknown duration: empty ring, never a fake full one.
+        assertEquals(0f, miniProgressFraction(50_000L, 0L), 0.001f)
+        assertEquals(90f, miniProgressRingSweepDegrees(0.25f), 0.001f)
+    }
+
+    @Test
+    fun giantPlayPillIsLabelled() {
+        assertEquals("Play", playPillLabel(isPlaying = false))
+        assertEquals("Pause", playPillLabel(isPlaying = true))
+    }
+
+    @Test
+    fun queueFilterChipsKeepOriginalIndices() {
+        // All: identity. Up next: after current. Played: before current.
+        assertEquals(
+            listOf(0, 1, 2, 3, 4),
+            queueFilterIndices(itemCount = 5, currentIndex = 2, filter = QueueFilter.ALL)
+        )
+        assertEquals(
+            listOf(3, 4),
+            queueFilterIndices(itemCount = 5, currentIndex = 2, filter = QueueFilter.UP_NEXT)
+        )
+        assertEquals(
+            listOf(0, 1),
+            queueFilterIndices(itemCount = 5, currentIndex = 2, filter = QueueFilter.PLAYED)
+        )
+        // Edges: first song has no Played, last has no Up next.
+        assertTrue(queueFilterIndices(5, 0, QueueFilter.PLAYED).isEmpty())
+        assertTrue(queueFilterIndices(5, 4, QueueFilter.UP_NEXT).isEmpty())
+        assertEquals("All", queueFilterLabel(QueueFilter.ALL))
+        assertEquals("Up next", queueFilterLabel(QueueFilter.UP_NEXT))
+        assertEquals("Played", queueFilterLabel(QueueFilter.PLAYED))
+    }
 }

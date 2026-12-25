@@ -5,6 +5,8 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -1204,6 +1206,9 @@ internal fun AltLyricsBody(
             is LyricsState.Found -> LyricsLines(
                 content = lyricsState.content,
                 positionMs = state.lyricsPositionMs,
+                // vc265 speed rules: frame-rate clock position, read
+                // in the draw phase only (see LyricsLines).
+                positionState = state.lyricsPositionState,
                 tokens = actions.tokens,
                 playerTheme = actions.playerTheme,
                 // vc258: origin lives in the entry row above.
@@ -1303,6 +1308,18 @@ internal fun AltQueueBody(
     sideInset: Dp = 0.dp
 ) {
     var locked by remember { mutableStateOf(false) }
+    // Metrolist piece: queue filter chips (All / Up next / Played —
+    // honest position filters; recommendation chips need data this
+    // app does not have). Original indices are preserved, so the
+    // tinted current row and tap-to-play identity never renumber.
+    var queueFilter by remember { mutableStateOf(QueueFilter.ALL) }
+    val visibleQueueIndices = remember(
+        state.queueItems.size, state.currentQueueIndex, queueFilter
+    ) {
+        queueFilterIndices(
+            state.queueItems.size, state.currentQueueIndex, queueFilter
+        )
+    }
     val queueListState = rememberLazyListState(
         initialFirstVisibleItemIndex =
             queueSheetInitialIndex(state.currentQueueIndex, state.queueItems.size)
@@ -1361,6 +1378,41 @@ internal fun AltQueueBody(
                 )
             }
         }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            QueueFilter.values().forEach { filter ->
+                val selected = queueFilter == filter
+                val count = queueFilterIndices(
+                    state.queueItems.size, state.currentQueueIndex, filter
+                ).size
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (selected) {
+                                state.accent.copy(alpha = 0.28f)
+                            } else {
+                                contentColor.copy(alpha = 0.08f)
+                            }
+                        )
+                        .clickable { queueFilter = filter }
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .testTag("queue-filter-${filter.name.lowercase()}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "${queueFilterLabel(filter)} $count",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) contentColor else secondaryColor,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
         Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 state = queueListState,
@@ -1370,10 +1422,27 @@ internal fun AltQueueBody(
                 ),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                if (visibleQueueIndices.isEmpty() &&
+                    state.queueItems.isNotEmpty()
+                ) {
+                    item {
+                        Text(
+                            text = "Nothing here yet",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = secondaryColor,
+                            modifier = Modifier.padding(
+                                horizontal = 16.dp, vertical = 12.dp
+                            )
+                        )
+                    }
+                }
                 itemsIndexed(
-                    state.queueItems,
-                    key = { index, name -> "queue-$index-${name.hashCode()}" }
-                ) { index, name ->
+                    visibleQueueIndices,
+                    key = { _, index ->
+                        "queue-$index-${state.queueItems[index].hashCode()}"
+                    }
+                ) { _, index ->
+                    val name = state.queueItems[index]
                     val current = queueRowIsCurrent(index, state.currentQueueIndex)
                     val (rowTitle, rowArtist) = if (current) {
                         state.title to state.artist
@@ -1499,7 +1568,8 @@ internal fun AltQueueBody(
             // the viewport the pill returns to it; it never yanks the
             // list back on its own.
             val visible = queueListState.layoutInfo.visibleItemsInfo
-            if (queueNowPlayingPillVisible(
+            if (queueFilter != QueueFilter.ALL ||
+                queueNowPlayingPillVisible(
                     currentIndex = state.currentQueueIndex,
                     firstVisibleIndex = visible.firstOrNull()?.index ?: 0,
                     lastVisibleIndex = visible.lastOrNull()?.index ?: -1
@@ -1507,6 +1577,7 @@ internal fun AltQueueBody(
             ) {
                 Surface(
                     onClick = {
+                        queueFilter = QueueFilter.ALL
                         scope.launch {
                             queueListState.animateScrollToItem(
                                 state.currentQueueIndex
@@ -1533,6 +1604,15 @@ internal fun AltQueueBody(
         }
     }
 }
+
+/**
+ * vc265 speed rules: title marquee is an infinite animation, so it
+ * runs only while playing. Paused, the title sits still (ellipsised)
+ * and draws nothing; hidden surfaces are not composed at all.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+internal fun Modifier.playerMarquee(playing: Boolean): Modifier =
+    if (playing) this.basicMarquee() else this
 
 /** Three equalizer bars, animated while playing, still when paused. */
 @Composable
