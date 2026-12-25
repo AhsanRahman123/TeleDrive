@@ -57,11 +57,12 @@ class HtmlNoArrowInsetRouteTest {
         )
         // vc240: the standalone route goes through HtmlHostWithLoading,
         // whose HtmlPreview call still passes no modifier (vc217 width);
-        // only the onPageFinished loading seam was added.
+        // only the onPageFinished loading seam and the vc265 Find
+        // registration seam were added.
         assertTrue(
             "standalone HTML host must call HtmlPreview with no modifier",
             previewScreen.contains(
-                "HtmlPreview(\n            html = html,\n            truncated = truncated,\n            textScale = textScale,\n            onPageFinished = { pageFinished = true }\n        )"
+                "HtmlPreview(\n            html = html,\n            truncated = truncated,\n            textScale = textScale,\n            onPageFinished = { pageFinished = true },\n            findRegistrar = findRegistrar\n        )"
             )
         )
         // The archive direct route keeps its vc217/vc212 shape: the

@@ -199,6 +199,15 @@ fun LocalPreviewScreen(
     val localGoToRegistrar = remember {
         docGoToRegistrar({ localGoToActions }, { localGoToActions = it })
     }
+    // vc265 document Find registration into this screen's top bar.
+    var localFindController by remember {
+        mutableStateOf<DocFindController?>(null)
+    }
+    val localFindRegistrar = remember {
+        docFindRegistrar(
+            { localFindController }, { localFindController = it }
+        )
+    }
     val localDocZoomGoToActions = remember(localDocZoom, localScope) {
         DocGoToActions(
             goToTop = { localDocZoom.goToTop(localScope) },
@@ -469,7 +478,8 @@ fun LocalPreviewScreen(
                 is PreviewContent.Pdf -> PdfPreview(
                     path = current.path,
                     chromeTopPadding = 0.dp,
-                    goToRegistrar = localGoToRegistrar
+                    goToRegistrar = localGoToRegistrar,
+                    findRegistrar = localFindRegistrar
                 )
 
                 // vc208: the local HTML view gets the same zoom pill as
@@ -481,7 +491,8 @@ fun LocalPreviewScreen(
                         html = current.text,
                         truncated = current.truncated,
                         textScale = localPrefs.textPreviewScale,
-                        name = displayName
+                        name = displayName,
+                        findRegistrar = localFindRegistrar
                     )
                     TextZoomButtons(
                         scale = localPrefs.textPreviewScale,
@@ -530,7 +541,8 @@ fun LocalPreviewScreen(
                             onOpenUrl = { url -> openLocalUrl(context, url) },
                             topInsetPx = 0f,
                             bottomInsetPx = docBottomInsetPx(),
-                            goToRegistrar = localGoToRegistrar
+                            goToRegistrar = localGoToRegistrar,
+                            findRegistrar = localFindRegistrar
                         )
                     } else {
                         // Single-page route: this surface is the one
@@ -544,7 +556,8 @@ fun LocalPreviewScreen(
                                 top = space.sm, bottom = space.lg
                             ),
                             topInsetPx = 0f,
-                            bottomInsetPx = docBottomInsetPx()
+                            bottomInsetPx = docBottomInsetPx(),
+                            findRegistrar = localFindRegistrar
                         ) {
                             // vc238 item 15: app-owned selection;
                             // notice outside selection.
@@ -674,18 +687,28 @@ fun LocalPreviewScreen(
         ) {
             TopAppBar(
                 title = {
-                    Text(
-                        text = displayName,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium
-                    )
+                    val localFind = localFindController
+                    if (localFind != null && localFind.open) {
+                        DocFindBar(localFind)
+                    } else {
+                        Text(
+                            text = displayName,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
                 },
                 actions = {
                     // vc260 slice C: document go-to-top/bottom in
                     // the bar's empty action space (Pdf/PlainText
                     // only, registered by the settled content).
-                    localGoToActions?.let { DocGoToButtons(it) }
+                    // vc265: Find button beside it on documents.
+                    val localFind = localFindController
+                    if (localFind == null || !localFind.open) {
+                        localFind?.let { DocFindButton(it) }
+                        localGoToActions?.let { DocGoToButtons(it) }
+                    }
                 },
                 navigationIcon = {
                     IconButton(

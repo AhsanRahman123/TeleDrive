@@ -418,6 +418,13 @@ fun PreviewScreen(
     val docGoToRegistrar = remember {
         docGoToRegistrar({ docGoToActions }, { docGoToActions = it })
     }
+    // vc265 document Find: the settled document page registers
+    // its controller here (same pattern); the top bar shows the
+    // search button / inline find box only while one is registered.
+    var docFindController by remember { mutableStateOf<DocFindController?>(null) }
+    val docFindRegistrar = remember {
+        docFindRegistrar({ docFindController }, { docFindController = it })
+    }
 
     // The ONE step-back for this screen, used by the top-bar back arrow, the in-zip
     // preview's back arrow and the system back button (BackHandler below) alike, so
@@ -1117,6 +1124,7 @@ fun PreviewScreen(
                     onArchiveSortChange = viewModel::setArchiveSort,
                     onRegisterArchiveBackStep = { handler -> archiveBackHandler = handler },
                     goToRegistrar = docGoToRegistrar,
+                    findRegistrar = docFindRegistrar,
                     onBack = stepBack,
                     lyricsState = lyricsState,
                     onLoadLyrics = viewModel::loadLyrics,
@@ -1211,6 +1219,7 @@ fun PreviewScreen(
             ) {
                 PreviewPagerTopBar(
                     docGoTo = docGoToActions,
+                    docFind = docFindController,
                     currentFile = currentFile,
                     subtitle = "$previewFolderName · ${chromeOwnerPage + 1}/${state.files.size}",
                     onBack = stepBack,
@@ -1527,6 +1536,8 @@ internal fun PreviewPagerTopBar(
     // vc260 slice C: go-to-top/bottom on settled Pdf/PlainText
     // pages only (registered by the page); null elsewhere.
     docGoTo: DocGoToActions? = null,
+    // vc265 document Find on settled document pages only.
+    docFind: DocFindController? = null,
     currentFile: DriveFile,
     subtitle: String,
     onBack: () -> Unit,
@@ -1558,6 +1569,10 @@ internal fun PreviewPagerTopBar(
     val currentTelegramLink = telegramMessageLink(currentFile.chatId, currentFile.messageId)
     TopAppBar(
         title = {
+          if (docFind != null && docFind.open) {
+            // vc265: the inline find box takes the toolbar row.
+            DocFindBar(docFind)
+          } else {
             Column {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1590,6 +1605,7 @@ internal fun PreviewPagerTopBar(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+          }
         },
         navigationIcon = {
             IconButton(onClick = onBack) {
@@ -1604,7 +1620,10 @@ internal fun PreviewPagerTopBar(
             // bar's empty action space (Pdf/PlainText settled
             // pages only; the title ellipsises, nothing cramps —
             // document pages carry no other header icon but ⋮).
-            docGoTo?.let { DocGoToButtons(it) }
+            if (docFind == null || !docFind.open) {
+                docFind?.let { DocFindButton(it) }
+                docGoTo?.let { DocGoToButtons(it) }
+            }
             // vc183 item 8: a top-bar Download beside the menu, matching
             // the in-zip viewer's Download+Info pair (vc182 item 3).
             // This top bar is the ONE viewer chrome for photos and
@@ -1925,6 +1944,8 @@ private fun PreviewPage(
     onRegisterArchiveBackStep: ((() -> Boolean)?) -> Unit = {},
     // vc260 slice C: settled-page go-to registration (top bar).
     goToRegistrar: DocGoToRegistrar? = null,
+    // vc265: settled-page document Find registration (top bar).
+    findRegistrar: DocFindRegistrar? = null,
     /** vc218: back affordance for the alternate player's own header. */
     onBack: () -> Unit = {},
     /** Note 37: embedded-lyrics state + loader for this page's audio file. */
@@ -2250,7 +2271,8 @@ private fun PreviewPage(
             chromeTopPadding = with(LocalDensity.current) {
                 WindowInsets.statusBars.getTop(this).toDp()
             } + PreviewTopBarHeight,
-            goToRegistrar = if (isActivePage) goToRegistrar else null
+            goToRegistrar = if (isActivePage) goToRegistrar else null,
+            findRegistrar = if (isActivePage) findRegistrar else null
         )
         // vc208: HTML gets the SAME zoom buttons as TXT (Pranto's ask) —
         // same pill, same bottom-end placement, same textScale state and
@@ -2271,7 +2293,8 @@ private fun PreviewPage(
                 html = content.text,
                 truncated = content.truncated,
                 textScale = textScale,
-                name = file.name
+                name = file.name,
+                findRegistrar = if (isActivePage) findRegistrar else null
             )
             TextZoomButtons(
                 scale = textScale,
@@ -2321,7 +2344,8 @@ private fun PreviewPage(
                     onOpenUrl = { url -> openUrl(largeLinkContext, url) },
                     topInsetPx = docTopInsetPx(PreviewTopBarHeight),
                     bottomInsetPx = docBottomInsetPx(),
-                    goToRegistrar = if (isActivePage) goToRegistrar else null
+                    goToRegistrar = if (isActivePage) goToRegistrar else null,
+                    findRegistrar = if (isActivePage) findRegistrar else null
                 )
             } else {
                 val linkContext = LocalContext.current
@@ -2336,7 +2360,8 @@ private fun PreviewPage(
                     state = docZoom,
                     contentPadding = previewDocPagePadding(),
                     topInsetPx = docTopInsetPx(PreviewTopBarHeight),
-                    bottomInsetPx = docBottomInsetPx()
+                    bottomInsetPx = docBottomInsetPx(),
+                    findRegistrar = if (isActivePage) findRegistrar else null
                 ) {
                     // vc238 item 15: app-owned selection (DocSelection);
                     // the truncated notice is not a selectable node.
@@ -2501,7 +2526,8 @@ internal fun HtmlHostWithLoading(
     truncated: Boolean,
     textScale: Float,
     name: String?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    findRegistrar: DocFindRegistrar? = null
 ) {
     var pageFinished by remember(html) { mutableStateOf(false) }
     Box(modifier = modifier.fillMaxSize()) {
@@ -2509,7 +2535,8 @@ internal fun HtmlHostWithLoading(
             html = html,
             truncated = truncated,
             textScale = textScale,
-            onPageFinished = { pageFinished = true }
+            onPageFinished = { pageFinished = true },
+            findRegistrar = findRegistrar
         )
         val showLoading = rememberLoadingVisible(
             loading = htmlHostShowsLoading(pageFinished),
@@ -2674,6 +2701,15 @@ internal fun ArchiveEntryPreviewOverlay(
     val overlayGoToRegistrar = remember {
         docGoToRegistrar({ overlayGoToActions }, { overlayGoToActions = it })
     }
+    // vc265 document Find in the overlay header (same pattern).
+    var overlayFindController by remember {
+        mutableStateOf<DocFindController?>(null)
+    }
+    val overlayFindRegistrar = remember {
+        docFindRegistrar(
+            { overlayFindController }, { overlayFindController = it }
+        )
+    }
     val overlayScope = rememberCoroutineScope()
     val overlayDocZoomGoToActions = remember(overlayDocZoom, overlayScope) {
         DocGoToActions(
@@ -2763,7 +2799,8 @@ internal fun ArchiveEntryPreviewOverlay(
                     html = directHtmlEntry.text,
                     truncated = directHtmlEntry.truncated,
                     textScale = overlayTextScale,
-                    onPageFinished = { htmlPageFinished = true }
+                    onPageFinished = { htmlPageFinished = true },
+                    findRegistrar = overlayFindRegistrar
                 )
             }
         } else {
@@ -3015,7 +3052,8 @@ internal fun ArchiveEntryPreviewOverlay(
                         chromeTopPadding = with(LocalDensity.current) {
                             WindowInsets.statusBars.getTop(this).toDp()
                         } + ArchiveOverlayHeaderHeight,
-                        goToRegistrar = overlayGoToRegistrar
+                        goToRegistrar = overlayGoToRegistrar,
+                        findRegistrar = overlayFindRegistrar
                     )
 
                     // In-archive video (vc181 B11): the audio branch with
@@ -3194,7 +3232,8 @@ internal fun ArchiveEntryPreviewOverlay(
                             HtmlPreview(
                                 html = preview.text,
                                 truncated = preview.truncated,
-                                textScale = overlayTextScale
+                                textScale = overlayTextScale,
+                                findRegistrar = overlayFindRegistrar
                             )
                         }
                     } else {
@@ -3235,7 +3274,8 @@ internal fun ArchiveEntryPreviewOverlay(
                                 renderLinks = false,
                                 topInsetPx = docTopInsetPx(ArchiveOverlayHeaderHeight),
                                 bottomInsetPx = docBottomInsetPx(),
-                                goToRegistrar = overlayGoToRegistrar
+                                goToRegistrar = overlayGoToRegistrar,
+                                findRegistrar = overlayFindRegistrar
                             )
                         } else {
                         val overlayContext = LocalContext.current
@@ -3246,7 +3286,8 @@ internal fun ArchiveEntryPreviewOverlay(
                             state = overlayDocZoom,
                             contentPadding = previewDocPagePadding(),
                             topInsetPx = docTopInsetPx(ArchiveOverlayHeaderHeight),
-                            bottomInsetPx = docBottomInsetPx()
+                            bottomInsetPx = docBottomInsetPx(),
+                            findRegistrar = overlayFindRegistrar
                         ) {
                         // vc212: in-archive small documents get the
                         // same selection as the Files route — copy OUT
@@ -3454,6 +3495,13 @@ internal fun ArchiveEntryPreviewOverlay(
                         contentDescription = stringResource(Res.string.common_back)
                     )
                 }
+                val overlayFind = overlayFindController
+                if (overlayFind != null && overlayFind.open) {
+                    DocFindBar(
+                        overlayFind,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = preview.name,
@@ -3469,6 +3517,7 @@ internal fun ArchiveEntryPreviewOverlay(
                             maxLines = 1
                         )
                     }
+                }
                 }
                 // vc186 A11: Previous/Next entry in the in-zip header too —
                 // same linear sequence as the counter under the name, same
@@ -3522,8 +3571,14 @@ internal fun ArchiveEntryPreviewOverlay(
                 // same actions, same gating, one tap deeper.
                 // Media entries keep their header icons unchanged.
                 val docGoTo = overlayGoToActions
-                if (docGoTo != null) {
-                    DocGoToButtons(docGoTo)
+                // vc265: Find registers on HTML entries too (no
+                // go-to there) — the same anti-cramp move applies.
+                val docHeader = docGoTo != null || overlayFind != null
+                if (overlayFind == null || !overlayFind.open) {
+                    overlayFind?.let { DocFindButton(it) }
+                    if (docGoTo != null) {
+                        DocGoToButtons(docGoTo)
+                    }
                 }
                 // vc225 ITEM 2: for IMAGE entries the overlay
                 // header's Download icon is removed — the action now
@@ -3532,7 +3587,7 @@ internal fun ArchiveEntryPreviewOverlay(
                 // entries have no such bar, so their header button
                 // stays exactly as before (document entries: in the
                 // overflow below, vc260 slice C).
-                if (docGoTo == null && preview !is ArchiveEntryPreview.Image) {
+                if (!docHeader && preview !is ArchiveEntryPreview.Image) {
                     IconButton(onClick = onDownload, enabled = !downloadBusy) {
                         Icon(
                             Icons.Filled.Download,
@@ -3540,7 +3595,7 @@ internal fun ArchiveEntryPreviewOverlay(
                         )
                     }
                 }
-                if (docGoTo == null) {
+                if (!docHeader) {
                     IconButton(onClick = onInfo) {
                         Icon(
                             Icons.Filled.Info,
@@ -3563,7 +3618,7 @@ internal fun ArchiveEntryPreviewOverlay(
                 // document entries it also carries download/info/
                 // share (moved out of the cramped header row), so
                 // it shows whenever either applies.
-                if (onOpenContainingFolder != null || docGoTo != null) {
+                if (onOpenContainingFolder != null || docHeader) {
                     Box {
                         IconButton(onClick = { showArchiveOverflow = true }) {
                             Icon(
@@ -3575,7 +3630,7 @@ internal fun ArchiveEntryPreviewOverlay(
                             expanded = showArchiveOverflow,
                             onDismissRequest = { showArchiveOverflow = false }
                         ) {
-                            if (docGoTo != null) {
+                            if (docHeader) {
                                 DropdownMenuItem(
                                     text = {
                                         Text(stringResource(Res.string.common_download))

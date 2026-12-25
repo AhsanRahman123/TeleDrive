@@ -37,7 +37,11 @@ import androidx.compose.ui.text.TextLayoutResult
 class SelectableTextNode(
     val id: Long,
     val text: String,
-    val separatorBefore: String
+    val separatorBefore: String,
+    // vc265 document Find: which large-text chunk this node belongs
+    // to (null on the small-document route), so a find match can be
+    // mapped to the composed nodes of its chunk for highlighting.
+    val tag: Any? = null
 ) {
     var layout: TextLayoutResult? = null
     var coordinates: LayoutCoordinates? = null
@@ -62,6 +66,9 @@ val LocalSelectableTextHost = compositionLocalOf<SelectableTextHost?> { null }
  */
 val LocalSelectableSeparator = compositionLocalOf { "\n" }
 
+/** vc265: the large-text chunk index for nodes composed inside. */
+val LocalSelectableNodeTag = compositionLocalOf<Any?> { null }
+
 private var nextSelectableNodeId = 1L
 
 /**
@@ -76,11 +83,12 @@ fun rememberSelectableTextNode(
 ): Pair<Modifier, (TextLayoutResult) -> Unit> {
     val host = LocalSelectableTextHost.current
     val separator = LocalSelectableSeparator.current
-    val node = remember(text, separator, host) {
+    val tag = LocalSelectableNodeTag.current
+    val node = remember(text, separator, host, tag) {
         if (host == null) {
             null
         } else {
-            SelectableTextNode(nextSelectableNodeId++, text, separator)
+            SelectableTextNode(nextSelectableNodeId++, text, separator, tag)
         }
     }
     DisposableEffect(node, host) {

@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -219,7 +221,12 @@ fun HtmlPreview(
     // vc240: host-overlay seam only — the host shows its loading
     // overlay until the page reports finished. No viewer behaviour
     // changes; default keeps every existing call identical.
-    onPageFinished: () -> Unit = {}
+    onPageFinished: () -> Unit = {},
+    // vc265 document Find seam only: registration into the host
+    // toolbar (null = no find button). Search/highlight/clear run
+    // as injected scripts (HtmlFind.kt); load, update, teardown,
+    // link routing and selection are untouched.
+    findRegistrar: DocFindRegistrar? = null
 ) {
     // The html most recently handed to the WebView: the AndroidView factory runs
     // once per view, so a new document arriving in the same composition slot (the
@@ -242,11 +249,88 @@ fun HtmlPreview(
     // because the WebView long-click callback outlives recompositions.
     val showSnackbarMessage = rememberUpdatedState(LocalShowSnackbarMessage.current)
     val pageFinishedCallback = rememberUpdatedState(onPageFinished)
+    // vc265 Find: the live WebView in a plain non-snapshot holder
+    // (the vc211 factory rule — no snapshot write in the factory).
+    val findWebView = remember { arrayOfNulls<WebView>(1) }
+    val findController = remember { DocFindController() }
+    val findResearch = remember { arrayOfNulls<() -> Unit>(1) }
+    var rendererGoneForFind by remember { mutableStateOf(false) }
+    DisposableEffect(findRegistrar, findController, rendererGoneForFind) {
+        if (!rendererGoneForFind) findRegistrar?.register(findController)
+        onDispose {
+            findRegistrar?.unregister(findController)
+            findController.close()
+        }
+    }
+    LaunchedEffect(findController) {
+        var current = -1
+        var total = 0
+        var searchToken = 0
+        fun search(query: String) {
+            val webView = findWebView[0]
+            if (query.isBlank() || webView == null ||
+                !webView.isAttachedToWindow
+            ) {
+                total = 0
+                current = -1
+                findController.publish(0, -1)
+                if (webView?.isAttachedToWindow == true) {
+                    webView.evaluateJavascript(htmlFindClearScript(), null)
+                }
+                return
+            }
+            val token = ++searchToken
+            findController.publish(total, current, searching = true)
+            webView.evaluateJavascript(htmlFindSearchScript(query)) { result ->
+                if (token != searchToken) return@evaluateJavascript
+                total = result?.trim()?.toIntOrNull() ?: 0
+                current = if (total > 0) 0 else -1
+                findController.publish(total, current)
+            }
+        }
+        findController.onQueryChanged = { search(it) }
+        findController.onOpened = {
+            if (findController.query.isNotBlank()) {
+                search(findController.query)
+            }
+        }
+        findController.onStep = { delta ->
+            current = docFindStepIndex(current, total, delta)
+            findController.publish(total, current)
+            val webView = findWebView[0]
+            if (current >= 0 && webView?.isAttachedToWindow == true) {
+                webView.evaluateJavascript(
+                    htmlFindRevealScript(current), null
+                )
+            }
+        }
+        findController.onClosed = {
+            searchToken++
+            total = 0
+            current = -1
+            findController.publish(0, -1)
+            val webView = findWebView[0]
+            if (webView?.isAttachedToWindow == true) {
+                webView.evaluateJavascript(htmlFindClearScript(), null)
+            }
+        }
+        // Page-finished re-search hook, read by the client below
+        // through this holder-shaped callback.
+        findResearch[0] = {
+            if (findController.open &&
+                findController.query.isNotBlank()
+            ) {
+                search(findController.query)
+            }
+        }
+    }
     // SF-3: set when the WebView's renderer dies. The view must NOT be
     // destroyed inside the callback — it is still in composition and a later
     // update could load into the destroyed view. Instead the flag removes
     // the AndroidView from composition, and onRelease does the destroy.
     var rendererGone by remember { mutableStateOf(false) }
+    // vc265: a dead renderer unregisters Find (no dead button).
+    LaunchedEffect(rendererGone) { rendererGoneForFind = rendererGone }
     // vc209 item 1a: before giving up to the flag above, a dead renderer is
     // first replaced in place — the count keys the AndroidView below, so
     // incrementing it removes the dead view (onRelease destroys it) and
@@ -294,6 +378,8 @@ fun HtmlPreview(
             modifier = Modifier.fillMaxSize(),
             factory = { context ->
                 WebView(context).apply {
+                    // vc265 Find seam: plain-holder write only.
+                    findWebView[0] = this
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -553,7 +639,12 @@ fun HtmlPreview(
                             // vc240: tell the host the page landed so its
                             // loading overlay can lift (posted, never a
                             // snapshot write inside the callback itself).
-                            view?.post { pageFinishedCallback.value() }
+                            view?.post {
+                                pageFinishedCallback.value()
+                                // vc265: a finished (re)load re-runs
+                                // an open Find on the new document.
+                                findResearch[0]?.invoke()
+                            }
                         }
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -610,6 +701,7 @@ fun HtmlPreview(
                 }
             },
             onRelease = { webView ->
+                if (findWebView[0] === webView) findWebView[0] = null
                 // vc210: start-nothing, remove-nothing teardown, in the
                 // exact order HtmlTeardownPolicy pins (host-tested as data
                 // in TextPreviewsTest). The vc189 sequence loaded

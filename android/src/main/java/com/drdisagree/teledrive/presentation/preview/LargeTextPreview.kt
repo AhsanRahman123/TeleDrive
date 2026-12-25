@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +36,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import com.drdisagree.teledrive.presentation.common.LinkedText
+import com.drdisagree.teledrive.presentation.common.LocalSelectableNodeTag
 import com.drdisagree.teledrive.presentation.common.LocalSelectableTextHost
 import com.drdisagree.teledrive.presentation.common.MarkdownText
 import com.drdisagree.teledrive.presentation.common.SelectableSeparator
@@ -120,6 +121,10 @@ fun LargeTextPreview(
     // vc260 slice C: settled-page go-to registration into the
     // host top bar (null = no buttons, e.g. a neighbour page).
     goToRegistrar: DocGoToRegistrar? = null,
+    // vc265 document Find registration into the host toolbar
+    // (null = no find button). Corpus: the chunk texts (rendered
+    // plain text per chunk for Markdown).
+    findRegistrar: DocFindRegistrar? = null,
     modifier: Modifier = Modifier
 ) {
     var chunks by remember(text) { mutableStateOf<List<String>?>(null) }
@@ -233,6 +238,109 @@ fun LargeTextPreview(
         if (isMarkdown) markdownPlainText(text) else text
     }
 
+    // vc265 document Find over the whole document, chunk-mapped:
+    // the corpus is built off the main thread (a 10 MiB entry must
+    // never block typing), matches carry their chunk, reveal
+    // scrolls the chunk in then refines by the match's own top
+    // once its nodes compose. Highlights resolve per chunk tag.
+    val findController = remember(text) { DocFindController() }
+    var findSegments by remember(text) {
+        mutableStateOf<List<DocFindSegment>>(emptyList())
+    }
+    DisposableEffect(findRegistrar, findController) {
+        findRegistrar?.register(findController)
+        onDispose {
+            findRegistrar?.unregister(findController)
+            findController.close()
+        }
+    }
+    LaunchedEffect(findController, text, ready, isMarkdown) {
+        var matches: List<DocFindChunkCorpus.Located> = emptyList()
+        var current = -1
+        var searchJob: Job? = null
+        var revealJob: Job? = null
+        fun publish() {
+            findSegments = matches.mapIndexed { index, located ->
+                DocFindSegment(
+                    located.chunkIndex,
+                    located.localStart,
+                    located.localEnd,
+                    index == current
+                )
+            }
+            findController.publish(matches.size, current)
+        }
+        fun reveal() {
+            val located = matches.getOrNull(current) ?: return
+            revealJob?.cancel()
+            revealJob = scope.launch {
+                listState.scrollToItem(located.chunkIndex, 0)
+                withFrameNanos { }
+                withFrameNanos { }
+                val top = docFindSegmentContentTop(
+                    selection,
+                    DocFindSegment(
+                        located.chunkIndex,
+                        located.localStart,
+                        located.localEnd,
+                        true
+                    )
+                ) ?: return@launch
+                val viewportHeight =
+                    listState.layoutInfo.viewportSize.height.toFloat()
+                val target = topInsetPx +
+                    (viewportHeight - topInsetPx - bottomInsetPx) / 3f
+                val delta = top - target
+                if (delta != 0f) listState.scroll { scrollBy(delta) }
+            }
+        }
+        fun search(query: String) {
+            searchJob?.cancel()
+            if (query.isBlank()) {
+                matches = emptyList()
+                current = -1
+                publish()
+                return
+            }
+            findController.publish(matches.size, current, searching = true)
+            searchJob = scope.launch {
+                val located = withContext(Dispatchers.Default) {
+                    val chunkTexts = if (isMarkdown) {
+                        ready.map { markdownPlainText(it) }
+                    } else {
+                        ready
+                    }
+                    val corpus = docFindChunkCorpus(chunkTexts)
+                    docFindMatches(corpus.text, query)
+                        .map { corpus.locate(it) }
+                }
+                matches = located
+                current = if (located.isEmpty()) -1 else 0
+                publish()
+                reveal()
+            }
+        }
+        findController.onQueryChanged = { search(it) }
+        findController.onOpened = {
+            if (findController.query.isNotBlank()) {
+                search(findController.query)
+            }
+        }
+        findController.onStep = { delta ->
+            current = docFindStepIndex(current, matches.size, delta)
+            publish()
+            reveal()
+        }
+        findController.onClosed = {
+            searchJob?.cancel()
+            revealJob?.cancel()
+            matches = emptyList()
+            current = -1
+            findSegments = emptyList()
+            findController.publish(0, -1)
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -336,7 +444,10 @@ fun LargeTextPreview(
                     .then(pinch.transform),
                 contentPadding = contentPadding
             ) {
-                items(ready) { chunk ->
+                itemsIndexed(ready) { chunkIndex, chunk ->
+                  CompositionLocalProvider(
+                    LocalSelectableNodeTag provides chunkIndex
+                  ) {
                     when {
                         isMarkdown -> MarkdownText(
                             text = chunk,
@@ -362,6 +473,7 @@ fun LargeTextPreview(
                             )
                         }
                     }
+                  }
                 }
                 if (truncated) {
                     item {
@@ -384,6 +496,10 @@ fun LargeTextPreview(
             topInsetPx = topInsetPx,
             bottomInsetPx = bottomInsetPx,
             modifier = Modifier.align(Alignment.CenterEnd)
+        )
+        DocFindHighlightOverlay(
+            selection = selection,
+            segments = findSegments
         )
         DocSelectionOverlay(
             controller = selection,

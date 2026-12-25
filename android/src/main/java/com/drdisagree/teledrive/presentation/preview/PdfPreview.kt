@@ -484,6 +484,13 @@ internal fun pdfScreenToFraction(
 /** vc227: the hoisted selection — one page, one canonical index range. */
 internal data class PdfSelectionState(val pageIndex: Int, val range: IntRange)
 
+/** vc265: one Find hit — page, cell range, page-fraction rects. */
+internal data class PdfFindHit(
+    val pageIndex: Int,
+    val range: IntRange,
+    val rects: List<PdfTextRect>
+)
+
 /**
  * vc227: an in-flight selection drag (a handle grab, or the drag half of
  * the long-press that created the selection). [fixedIndex] is the
@@ -541,7 +548,11 @@ fun PdfPreview(
     // vc260 slice C: settled-page go-to registration into the
     // host top bar (null = no buttons, e.g. a neighbour page or
     // a bare test host).
-    goToRegistrar: DocGoToRegistrar? = null
+    goToRegistrar: DocGoToRegistrar? = null,
+    // vc265 document Find registration into the host toolbar
+    // (null = no find button). Text extraction runs on its own
+    // PDFium session (see below), never the render session.
+    findRegistrar: DocFindRegistrar? = null
 ) {
     val scope = rememberCoroutineScope()
     // vc202: ONE scale + ONE content-space offset for the whole
@@ -1485,6 +1496,154 @@ fun PdfPreview(
         onDispose { goToRegistrar?.unregister(pdfGoToActions) }
     }
 
+    // vc265 document Find. Extraction opens a SEPARATE PDFium
+    // session lazily on the first query: the render session, its
+    // mutex, caches and tiles are locked ground and stay untouched,
+    // and Find works at every API level under either render engine
+    // (the Built-in engine exposes no text below API 35 — the
+    // selection layer's honest limit — but FPDFText does). Pages
+    // are extracted in order on IO, publishing the running count;
+    // the first hit reveals as soon as it lands. A scanned PDF
+    // with no text layer truthfully reports 0 of 0 (no OCR faked).
+    val findController = remember(path) { DocFindController() }
+    var findHits by remember(path) {
+        mutableStateOf<List<PdfFindHit>>(emptyList())
+    }
+    var findCurrent by remember(path) { mutableIntStateOf(-1) }
+    DisposableEffect(findRegistrar, findController) {
+        findRegistrar?.register(findController)
+        onDispose {
+            findRegistrar?.unregister(findController)
+            findController.close()
+        }
+    }
+    LaunchedEffect(findController, path) {
+        val findMutex = Mutex()
+        var findSession: PdfDocSession? = null
+        var searchJob: Job? = null
+        fun reveal(hit: PdfFindHit) {
+            val lay = currentLayout.value ?: return
+            if (hit.pageIndex !in lay.tops.indices) return
+            val rect = hit.rects.firstOrNull() ?: return
+            val contentY = lay.tops[hit.pageIndex] +
+                rect.top * lay.heights[hit.pageIndex]
+            val vp = currentViewport.value
+            val target = pdfClampViewportOffset(
+                Offset(
+                    offset.x,
+                    vp.height / 3f - contentY * scale
+                ),
+                scale,
+                IntSize(lay.contentWidth, lay.contentHeight),
+                vp
+            )
+            flingJob?.cancel()
+            scope.launch {
+                animate(
+                    Offset.VectorConverter,
+                    offset,
+                    target,
+                    Offset.Zero,
+                    animationSpec = tween(ZOOM_ANIMATION_MS)
+                ) { value, _ -> offset = value }
+            }
+        }
+        fun search(query: String) {
+            searchJob?.cancel()
+            if (query.isBlank()) {
+                findHits = emptyList()
+                findCurrent = -1
+                findController.publish(0, -1)
+                return
+            }
+            findController.publish(findHits.size, findCurrent, searching = true)
+            searchJob = scope.launch {
+                val hits = ArrayList<PdfFindHit>()
+                var revealed = false
+                try {
+                    withContext(Dispatchers.IO) {
+                        val session = findSession ?: openPdfSession(
+                            path, PdfEngine.PDFIUM, findMutex
+                        ).also { findSession = it }
+                        for (pageIndex in 0 until session.pageCount) {
+                            val model = findMutex.withLock {
+                                if (session.closed) {
+                                    null
+                                } else {
+                                    session.withPage(pageIndex) { page ->
+                                        pdfBuildTextModel(page.textCells())
+                                    }
+                                }
+                            } ?: break
+                            if (!model.isEmpty) {
+                                for (match in docFindMatches(
+                                    model.pageText, query
+                                )) {
+                                    val range = pdfFindCellRange(model, match)
+                                        ?: continue
+                                    hits += PdfFindHit(
+                                        pageIndex,
+                                        range,
+                                        model.highlightRects(range)
+                                    )
+                                }
+                            }
+                            val snapshot = hits.toList()
+                            withContext(Dispatchers.Main) {
+                                findHits = snapshot
+                                if (snapshot.isNotEmpty() && !revealed) {
+                                    revealed = true
+                                    findCurrent = 0
+                                    reveal(snapshot[0])
+                                }
+                                findController.publish(
+                                    snapshot.size,
+                                    findCurrent,
+                                    searching = true
+                                )
+                            }
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Extraction failure: the count stays truthful
+                    // for the pages read; never a crash, never a
+                    // faked total.
+                }
+                findHits = hits.toList()
+                if (hits.isEmpty()) findCurrent = -1
+                else if (findCurrent !in hits.indices) findCurrent = 0
+                findController.publish(hits.size, findCurrent)
+            }
+        }
+        findController.onQueryChanged = { search(it) }
+        findController.onOpened = {
+            if (findController.query.isNotBlank()) {
+                search(findController.query)
+            }
+        }
+        findController.onStep = { delta ->
+            findCurrent = docFindStepIndex(
+                findCurrent, findHits.size, delta
+            )
+            findController.publish(findHits.size, findCurrent)
+            findHits.getOrNull(findCurrent)?.let { reveal(it) }
+        }
+        findController.onClosed = {
+            searchJob?.cancel()
+            findHits = emptyList()
+            findCurrent = -1
+            findController.publish(0, -1)
+        }
+        try {
+            kotlinx.coroutines.awaitCancellation()
+        } finally {
+            searchJob?.cancel()
+            findSession?.closeDrained { }
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -2023,6 +2182,43 @@ fun PdfPreview(
         // (vc229: glued to the page at every frame, see above).
         // Inside it, a Canvas draws the hoisted selection's
         // highlight + handles from the canonical indices alone.
+        // vc265 Find highlights: screen-space rects from the
+        // extraction model's own geometry, glued through the live
+        // transform exactly like the selection overlay below.
+        if (findHits.isNotEmpty()) {
+            val light = MaterialTheme.colorScheme.tertiary
+                .copy(alpha = 0.35f)
+            val strong = MaterialTheme.colorScheme.tertiary
+                .copy(alpha = 0.75f)
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                findHits.forEachIndexed { index, hit ->
+                    if (hit.pageIndex !in layout.tops.indices) {
+                        return@forEachIndexed
+                    }
+                    val color = if (index == findCurrent) strong else light
+                    for (rect in hit.rects) {
+                        val left = offset.x + scale * (
+                            layout.lefts[hit.pageIndex] +
+                                rect.left * layout.widths[hit.pageIndex]
+                            )
+                        val top = offset.y + scale * (
+                            layout.tops[hit.pageIndex] +
+                                rect.top * layout.heights[hit.pageIndex]
+                            )
+                        drawRect(
+                            color = color,
+                            topLeft = Offset(left, top),
+                            size = Size(
+                                scale * (rect.right - rect.left) *
+                                    layout.widths[hit.pageIndex],
+                                scale * (rect.bottom - rect.top) *
+                                    layout.heights[hit.pageIndex]
+                            )
+                        )
+                    }
+                }
+            }
+        }
         for (pageIndex in visible) {
             val rp = renderedPages[pageIndex] ?: continue
             if (rp.textCells.isEmpty()) continue

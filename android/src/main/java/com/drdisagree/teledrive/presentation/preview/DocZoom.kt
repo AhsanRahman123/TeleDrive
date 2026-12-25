@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -699,6 +701,22 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
             )
         )
 
+    /**
+     * vc265 document Find: animated reveal of a content-space Y
+     * (a match's top), landed a third down the visible band through
+     * the same clamp as a pan. Scale and x are untouched.
+     */
+    fun scrollToContentY(scope: kotlinx.coroutines.CoroutineScope, contentY: Float) {
+        val band = (viewportSize.height - topInsetPx - bottomInsetPx)
+            .coerceAtLeast(0f)
+        val target = docClampOffset(
+            Offset(offset.x, topInsetPx + band / 3f - contentY * scale),
+            scale, contentSize, viewportSize, inkBounds,
+            topInsetPx, bottomInsetPx
+        )
+        animateOffsetTo(scope, target)
+    }
+
     /** Animated go-to-bottom: last line above nav + zoom pill. */
     fun goToBottom(scope: kotlinx.coroutines.CoroutineScope) =
         animateOffsetTo(
@@ -853,6 +871,11 @@ fun DocZoomSurface(
     // vc260 slice C: navigation bar + zoom-pill clearance over
     // the viewport bottom, same consumers as the top inset.
     bottomInsetPx: Float = 0f,
+    // vc265 document Find: registration into the host toolbar
+    // (null = no find button, e.g. the saved-link card, a neighbour
+    // page, or a bare test host). The search corpus is this
+    // surface's rendered nodes; behaviour otherwise frozen.
+    findRegistrar: DocFindRegistrar? = null,
     content: @Composable () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -862,6 +885,61 @@ fun DocZoomSurface(
     // screen space (the live transform); the overlay draws outside
     // the transform so handles stay constant-size and glued.
     val selection = remember(state) { DocSelectionController() }
+    // vc265 document Find over the rendered nodes (TXT/code/MD/
+    // extracted text alike — the corpus is what is on screen).
+    val findController = remember(state) { DocFindController() }
+    var findSegments by remember(state) {
+        mutableStateOf<List<DocFindSegment>>(emptyList())
+    }
+    val findScope = rememberCoroutineScope()
+    DisposableEffect(findRegistrar, findController) {
+        findRegistrar?.register(findController)
+        onDispose {
+            findRegistrar?.unregister(findController)
+            findController.close()
+        }
+    }
+    LaunchedEffect(findController, selection, state) {
+        var matches: List<DocFindMatch> = emptyList()
+        var current = -1
+        fun publish(reveal: Boolean) {
+            findSegments = matches.mapIndexed { index, match ->
+                DocFindSegment(null, match.start, match.end, index == current)
+            }
+            findController.publish(matches.size, current)
+            if (reveal && current in matches.indices) {
+                val match = matches[current]
+                docFindSegmentContentTop(
+                    selection,
+                    DocFindSegment(null, match.start, match.end, true)
+                )?.let { top -> state.scrollToContentY(findScope, top) }
+            }
+        }
+        fun search(query: String) {
+            val corpus = docFindNodeCorpus(
+                selection.orderedNodes().map {
+                    SelectableNodeText(it.id, it.text, it.separatorBefore)
+                }
+            )
+            matches = docFindMatches(corpus.text, query)
+            current = if (matches.isEmpty()) -1 else 0
+            publish(reveal = true)
+        }
+        findController.onQueryChanged = { search(it) }
+        findController.onOpened = {
+            if (findController.query.isNotBlank()) search(findController.query)
+        }
+        findController.onStep = { delta ->
+            current = docFindStepIndex(current, matches.size, delta)
+            publish(reveal = true)
+        }
+        findController.onClosed = {
+            matches = emptyList()
+            current = -1
+            findSegments = emptyList()
+            findController.publish(0, -1)
+        }
+    }
     var rootCoordinates by remember(state) {
         mutableStateOf<LayoutCoordinates?>(null)
     }
@@ -1229,6 +1307,10 @@ fun DocZoomSurface(
             state.cancelAnimation()
         },
         modifier = Modifier.align(androidx.compose.ui.Alignment.CenterEnd)
+    )
+    DocFindHighlightOverlay(
+        selection = selection,
+        segments = findSegments
     )
     DocSelectionOverlay(
         controller = selection,

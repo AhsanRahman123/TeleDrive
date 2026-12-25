@@ -605,6 +605,11 @@
     <string name="preview_fetch_failed">Could not fetch file</string>
     <string name="preview_file_info">File info</string>
     <string name="preview_forward_10_seconds">Forward 10 seconds</string>
+    <string name="preview_find">Find in document</string>
+    <string name="preview_find_hint">Find…</string>
+    <string name="preview_find_previous">Previous match</string>
+    <string name="preview_find_next">Next match</string>
+    <string name="preview_find_close">Close find</string>
     <string name="preview_go_to_bottom">Go to bottom</string>
     <string name="preview_go_to_top">Go to top</string>
     <string name="preview_hidden">Hidden</string>
