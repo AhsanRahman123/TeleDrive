@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -265,6 +266,76 @@ class TransferWidgetRevertUiTest {
             "strip opens where Show was: pill $moved strip $strip",
             kotlin.math.abs(strip.top - moved.top) < 24f
         )
+    }
+
+    @Test
+    fun showPillTravelsSidewaysInStripStyle() {
+        // The 328dp strip's left edge only travels 0..32dp on
+        // a phone; the pill must drag by its own 68dp size
+        // across the full width, then convert back so Show
+        // opens the strip at the matching side.
+        val store = newStore()
+        store.setWidgetStyle(TransferWidgetStyle.BOTTOM_STRIP)
+        store.setHidden(true)
+        setShell(store)
+        val show = composeRule.onNodeWithContentDescription(
+            "Show transfer widget", substring = true
+        )
+        show.assertIsDisplayed()
+        show.assertHasClickAction()
+        val before = show.fetchSemanticsNode().boundsInRoot
+        show.performTouchInput {
+            swipe(
+                start = center,
+                end = center + Offset(900f, 0f),
+                durationMillis = 500
+            )
+        }
+        composeRule.waitForIdle()
+        val moved = composeRule.onNodeWithContentDescription(
+            "Show transfer widget", substring = true
+        ).fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Show pill must travel sideways: $before -> $moved",
+            moved.left > before.left + 100f
+        )
+        composeRule.onNodeWithContentDescription(
+            "Show transfer widget", substring = true
+        ).performClick()
+        composeRule.waitForIdle()
+        assertFalse(store.hidden.value)
+        composeRule.onNodeWithContentDescription(
+            "Transfer widget strip", substring = true
+        ).assertIsDisplayed()
+        // Pill hard right converts to the strip's rightmost
+        // delta (positive, past centre).
+        val delta = store.stripPosition.value
+        assertNotNull(delta)
+        assertTrue("strip delta past centre: $delta", delta!!.x > 0f)
+    }
+
+    @Test
+    fun facesExposeClickActionForTalkBack() {
+        val store = newStore()
+        store.setWidgetStyle(TransferWidgetStyle.BUBBLE)
+        var opened = 0
+        setShell(store, onOpenTransfers = { opened++ })
+        composeRule.onNodeWithContentDescription(
+            "Transfer widget bubble", substring = true
+        ).assertHasClickAction()
+        store.setWidgetStyle(TransferWidgetStyle.BOTTOM_STRIP)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription(
+            "Transfer widget strip", substring = true
+        ).assertHasClickAction()
+        composeRule.onNodeWithContentDescription("Hide transfer widget")
+            .assertHasClickAction()
+        store.setHidden(true)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription(
+            "Show transfer widget", substring = true
+        ).assertHasClickAction()
+        assertEquals(0, opened)
     }
 
     @Test

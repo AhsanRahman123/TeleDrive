@@ -9,9 +9,11 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import com.drdisagree.teledrive.presentation.platform.TransferBubblePreference
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetColor
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetStyle
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,6 +43,18 @@ import kotlinx.coroutines.launch
  * family keys are cleared in the same edit, so the family
  * state can never re-override the pair. The family key
  * definitions stay so a downgrade reads its own keys safely.
+ *
+ * Write discipline (vc264 fix round): every edit runs through
+ * one serialized writer queue, in call order, one at a time —
+ * concurrent `scope.launch { edit }` calls could land out of
+ * order and resurrect an older value. The migration is folded
+ * and persisted before [loaded] flips and before the writer
+ * queue drains, so no user edit can land ahead of it and be
+ * overwritten by it. Setters update the flows optimistically
+ * and record the expected value per field; a DataStore
+ * emission that does not yet carry a pending field's expected
+ * value is stale for that field and must not clobber the
+ * newer optimistic state.
  */
 class AndroidTransferBubbleStore(
     private val dataStore: DataStore<Preferences>,
@@ -66,10 +80,11 @@ class AndroidTransferBubbleStore(
     val stripPosition: StateFlow<BubbleOffset?> = _stripPosition.asStateFlow()
 
     /**
-     * False until the first DataStore emission (and the vc264
-     * family migration inside it) has landed. The overlay
-     * renders nothing before that: a first frame from defaults
-     * would flash the wrong widget at the wrong place.
+     * False until the first DataStore emission has landed and
+     * the vc264 family migration inside it has been folded and
+     * persisted. The overlay renders nothing before that: a
+     * first frame from defaults would flash the wrong widget
+     * at the wrong place.
      */
     private val _loaded = MutableStateFlow(false)
     val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
@@ -78,76 +93,154 @@ class AndroidTransferBubbleStore(
     private val _revision = MutableStateFlow(0)
     val revision: StateFlow<Int> = _revision.asStateFlow()
 
-    private var migrationChecked = false
+    private enum class Field {
+        ENABLED, STYLE, COLOR, HIDDEN, POSITION, STRIP_POSITION
+    }
+
+    /** One queued write: the fields it carries and the edit. */
+    private class Write(
+        val expected: Map<Field, Any?>,
+        val edit: suspend () -> Unit
+    )
+
+    private val writeQueue = Channel<Write>(Channel.UNLIMITED)
+
+    /**
+     * Completed once the migration has been folded and
+     * persisted; the writer queue drains only after this, so
+     * a user edit made before the first emission can never be
+     * overwritten by the migration write.
+     */
+    private val migrationGate = CompletableDeferred<Unit>()
+
+    /**
+     * Expected value per field for writes not yet seen back in
+     * an emission. Guarded by [pendingLock]; setters run on
+     * the caller's thread, the collector on [scope].
+     */
+    private val pendingLock = Any()
+    private val pending = mutableMapOf<Field, Any?>()
 
     init {
+        // Serialized writer: one edit at a time, call order.
         scope.launch {
-            dataStore.data.collect { prefs ->
-                val legacyEnabled = prefs[KEY_ENABLED] ?: DEFAULT_ENABLED
-                val legacyStyle = prefs[KEY_STYLE]?.let { name ->
-                    runCatching { TransferWidgetStyle.valueOf(name) }.getOrNull()
-                } ?: TransferWidgetStyle.BUBBLE
-                val legacyColor = prefs[KEY_COLOR]?.let { name ->
-                    runCatching { TransferWidgetColor.valueOf(name) }.getOrNull()
-                } ?: TransferWidgetColor.APP_ACCENT
-                val legacyHidden = prefs[KEY_HIDDEN] ?: false
-                val legacyBubble = offsetOrNull(
-                    prefs[KEY_POSITION_X], prefs[KEY_POSITION_Y]
-                )
-                val legacyStrip = offsetOrNull(
-                    prefs[KEY_STRIP_POSITION_X], prefs[KEY_STRIP_POSITION_Y]
-                )
-                if (!migrationChecked) {
-                    migrationChecked = true
-                    val migration = migrateFamilyWidgetState(
-                        familyEnabled = prefs[KEY_FAMILY_ENABLED] ?: "",
-                        familyColours = prefs[KEY_FAMILY_COLOURS] ?: "",
-                        familyPlacements = prefs[KEY_FAMILY_PLACEMENTS] ?: "",
-                        legacyStyle = legacyStyle,
-                        legacyColor = legacyColor,
-                        legacyEnabled = legacyEnabled,
-                        legacyHidden = legacyHidden,
-                        legacyBubblePosition = legacyBubble,
-                        legacyStripDelta = legacyStrip
-                    )
-                    applyValues(
-                        migration.enabled, migration.style, migration.color,
-                        migration.hidden, migration.bubblePosition,
-                        migration.stripDelta
-                    )
-                    if (migration.clearFamilyState) {
-                        _revision.value++
-                        scope.launch {
-                            dataStore.edit { edit ->
-                                edit[KEY_ENABLED] = migration.enabled
-                                edit[KEY_STYLE] = migration.style.name
-                                edit[KEY_COLOR] = migration.color.name
-                                edit[KEY_HIDDEN] = migration.hidden
-                                migration.bubblePosition?.let { pos ->
-                                    edit[KEY_POSITION_X] = pos.x
-                                    edit[KEY_POSITION_Y] = pos.y
-                                }
-                                migration.stripDelta?.let { delta ->
-                                    edit[KEY_STRIP_POSITION_X] = delta.x
-                                    edit[KEY_STRIP_POSITION_Y] = delta.y
-                                }
-                                edit.remove(KEY_FAMILY_ENABLED)
-                                edit.remove(KEY_FAMILY_COLOURS)
-                                edit.remove(KEY_FAMILY_PLACEMENTS)
+            migrationGate.await()
+            for (write in writeQueue) {
+                runCatching { write.edit() }.onFailure {
+                    // The write never landed: stop guarding its
+                    // fields so later emissions apply again.
+                    synchronized(pendingLock) {
+                        for ((field, value) in write.expected) {
+                            if (pending[field] == value) {
+                                pending.remove(field)
                             }
                         }
                     }
-                } else {
-                    applyValues(
-                        legacyEnabled, legacyStyle, legacyColor,
-                        legacyHidden, legacyBubble, legacyStrip
-                    )
                 }
-                _loaded.value = true
+            }
+        }
+        scope.launch {
+            var migrationChecked = false
+            dataStore.data.collect { prefs ->
+                if (!migrationChecked) {
+                    migrationChecked = true
+                    foldMigration(prefs)
+                } else {
+                    applyEmission(prefs)
+                }
             }
         }
     }
 
+    /**
+     * First emission: fold the family migration into the
+     * flows (without clobbering any optimistic edit made
+     * before the emission), persist it, and only then flip
+     * [loaded] and open the writer queue.
+     */
+    private suspend fun foldMigration(prefs: Preferences) {
+        try {
+            val migration = migrateFamilyWidgetState(
+                familyEnabled = prefs[KEY_FAMILY_ENABLED] ?: "",
+                familyColours = prefs[KEY_FAMILY_COLOURS] ?: "",
+                familyPlacements = prefs[KEY_FAMILY_PLACEMENTS] ?: "",
+                legacyStyle = styleOf(prefs),
+                legacyColor = colorOf(prefs),
+                legacyEnabled = prefs[KEY_ENABLED] ?: DEFAULT_ENABLED,
+                legacyHidden = prefs[KEY_HIDDEN] ?: false,
+                legacyBubblePosition = offsetOrNull(
+                    prefs[KEY_POSITION_X], prefs[KEY_POSITION_Y]
+                ),
+                legacyStripDelta = offsetOrNull(
+                    prefs[KEY_STRIP_POSITION_X], prefs[KEY_STRIP_POSITION_Y]
+                )
+            )
+            applyValues(
+                migration.enabled, migration.style, migration.color,
+                migration.hidden, migration.bubblePosition,
+                migration.stripDelta
+            )
+            if (migration.clearFamilyState) {
+                _revision.value++
+                dataStore.edit { edit ->
+                    edit[KEY_ENABLED] = migration.enabled
+                    edit[KEY_STYLE] = migration.style.name
+                    edit[KEY_COLOR] = migration.color.name
+                    edit[KEY_HIDDEN] = migration.hidden
+                    migration.bubblePosition?.let { pos ->
+                        edit[KEY_POSITION_X] = pos.x
+                        edit[KEY_POSITION_Y] = pos.y
+                    }
+                    migration.stripDelta?.let { delta ->
+                        edit[KEY_STRIP_POSITION_X] = delta.x
+                        edit[KEY_STRIP_POSITION_Y] = delta.y
+                    }
+                    edit.remove(KEY_FAMILY_ENABLED)
+                    edit.remove(KEY_FAMILY_COLOURS)
+                    edit.remove(KEY_FAMILY_PLACEMENTS)
+                }
+            }
+        } catch (e: Exception) {
+            // A failed migration write must not wedge the
+            // widget hidden forever: the folded flows still
+            // apply, and the family keys are retried next
+            // launch (migration is idempotent over them).
+            if (e is kotlinx.coroutines.CancellationException) throw e
+        } finally {
+            _loaded.value = true
+            migrationGate.complete(Unit)
+        }
+    }
+
+    private fun styleOf(prefs: Preferences): TransferWidgetStyle =
+        prefs[KEY_STYLE]?.let { name ->
+            runCatching { TransferWidgetStyle.valueOf(name) }.getOrNull()
+        } ?: TransferWidgetStyle.BUBBLE
+
+    private fun colorOf(prefs: Preferences): TransferWidgetColor =
+        prefs[KEY_COLOR]?.let { name ->
+            runCatching { TransferWidgetColor.valueOf(name) }.getOrNull()
+        } ?: TransferWidgetColor.APP_ACCENT
+
+    private fun applyEmission(prefs: Preferences) {
+        applyValues(
+            prefs[KEY_ENABLED] ?: DEFAULT_ENABLED,
+            styleOf(prefs),
+            colorOf(prefs),
+            prefs[KEY_HIDDEN] ?: false,
+            offsetOrNull(prefs[KEY_POSITION_X], prefs[KEY_POSITION_Y]),
+            offsetOrNull(
+                prefs[KEY_STRIP_POSITION_X], prefs[KEY_STRIP_POSITION_Y]
+            )
+        )
+    }
+
+    /**
+     * Applies emission/migration values field by field. A
+     * field with a pending optimistic write keeps its newer
+     * value until an emission carries exactly that value
+     * (the write landed), which clears the guard.
+     */
     private fun applyValues(
         enabled: Boolean,
         style: TransferWidgetStyle,
@@ -156,12 +249,38 @@ class AndroidTransferBubbleStore(
         bubble: BubbleOffset?,
         strip: BubbleOffset?
     ) {
-        _enabled.value = enabled
-        _style.value = style
-        _color.value = color
-        _hidden.value = hidden
-        _position.value = bubble
-        _stripPosition.value = strip
+        synchronized(pendingLock) {
+            if (accept(Field.ENABLED, enabled)) _enabled.value = enabled
+            if (accept(Field.STYLE, style)) _style.value = style
+            if (accept(Field.COLOR, color)) _color.value = color
+            if (accept(Field.HIDDEN, hidden)) _hidden.value = hidden
+            if (accept(Field.POSITION, bubble)) _position.value = bubble
+            if (accept(Field.STRIP_POSITION, strip)) {
+                _stripPosition.value = strip
+            }
+        }
+    }
+
+    /** Caller holds [pendingLock]. */
+    private fun accept(field: Field, value: Any?): Boolean {
+        if (!pending.containsKey(field)) return true
+        if (pending[field] == value) {
+            pending.remove(field)
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Records the optimistic expectation and queues the edit
+     * behind every earlier write (and the migration).
+     */
+    private fun enqueue(
+        expected: Map<Field, Any?>,
+        edit: suspend () -> Unit
+    ) {
+        synchronized(pendingLock) { pending.putAll(expected) }
+        writeQueue.trySend(Write(expected, edit))
     }
 
     /** A non-finite stored value is corruption, never a position. */
@@ -180,14 +299,18 @@ class AndroidTransferBubbleStore(
         // never a lone Show pill (the vc262 hidden-state trap).
         if (value && _hidden.value) {
             _hidden.value = false
-            scope.launch {
+            enqueue(
+                mapOf(Field.ENABLED to value, Field.HIDDEN to false)
+            ) {
                 dataStore.edit {
                     it[KEY_ENABLED] = value
                     it[KEY_HIDDEN] = false
                 }
             }
         } else {
-            scope.launch { dataStore.edit { it[KEY_ENABLED] = value } }
+            enqueue(mapOf(Field.ENABLED to value)) {
+                dataStore.edit { it[KEY_ENABLED] = value }
+            }
         }
     }
 
@@ -195,14 +318,18 @@ class AndroidTransferBubbleStore(
 
     override fun setWidgetStyle(style: TransferWidgetStyle) {
         _style.value = style
-        scope.launch { dataStore.edit { it[KEY_STYLE] = style.name } }
+        enqueue(mapOf(Field.STYLE to style)) {
+            dataStore.edit { it[KEY_STYLE] = style.name }
+        }
     }
 
     override fun widgetColor(): TransferWidgetColor = _color.value
 
     override fun setWidgetColor(color: TransferWidgetColor) {
         _color.value = color
-        scope.launch { dataStore.edit { it[KEY_COLOR] = color.name } }
+        enqueue(mapOf(Field.COLOR to color)) {
+            dataStore.edit { it[KEY_COLOR] = color.name }
+        }
     }
 
     override fun widgetRevision(): StateFlow<Int> = revision
@@ -210,7 +337,9 @@ class AndroidTransferBubbleStore(
     /** Hidden to the Show pill; persists across restart. */
     fun setHidden(value: Boolean) {
         _hidden.value = value
-        scope.launch { dataStore.edit { it[KEY_HIDDEN] = value } }
+        enqueue(mapOf(Field.HIDDEN to value)) {
+            dataStore.edit { it[KEY_HIDDEN] = value }
+        }
     }
 
     /** The remembered bubble position, or null when never dragged. */
@@ -218,8 +347,9 @@ class AndroidTransferBubbleStore(
 
     fun savePosition(xDp: Float, yDp: Float) {
         if (!xDp.isFinite() || !yDp.isFinite()) return
-        _position.value = BubbleOffset(xDp, yDp)
-        scope.launch {
+        val offset = BubbleOffset(xDp, yDp)
+        _position.value = offset
+        enqueue(mapOf(Field.POSITION to offset)) {
             dataStore.edit {
                 it[KEY_POSITION_X] = xDp
                 it[KEY_POSITION_Y] = yDp
@@ -232,8 +362,9 @@ class AndroidTransferBubbleStore(
 
     fun saveStripPosition(xDp: Float, yDp: Float) {
         if (!xDp.isFinite() || !yDp.isFinite()) return
-        _stripPosition.value = BubbleOffset(xDp, yDp)
-        scope.launch {
+        val offset = BubbleOffset(xDp, yDp)
+        _stripPosition.value = offset
+        enqueue(mapOf(Field.STRIP_POSITION to offset)) {
             dataStore.edit {
                 it[KEY_STRIP_POSITION_X] = xDp
                 it[KEY_STRIP_POSITION_Y] = yDp

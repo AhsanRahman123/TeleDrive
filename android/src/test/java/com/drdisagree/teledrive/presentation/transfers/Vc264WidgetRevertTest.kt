@@ -176,6 +176,155 @@ class Vc264WidgetRevertTest {
     }
 
     @Test
+    fun `blank enabled with hidden placement stays hidden`() {
+        // vc263 hide wrote only the family placement hidden=1;
+        // the enabled list could still be blank (never chosen).
+        // The placement is the truth then — resurrecting the
+        // face would undo the user's hide on upgrade.
+        val bubble = migrate(
+            enabled = "",
+            placements = "CAPSULE=0.8,0.7,1",
+            legacyStyle = TransferWidgetStyle.BUBBLE,
+            legacyHidden = false
+        )
+        assertTrue(bubble.hidden)
+        val strip = migrate(
+            enabled = "",
+            placements = "CLEAN_CARD=0.5,0.9,1",
+            legacyStyle = TransferWidgetStyle.BOTTOM_STRIP,
+            legacyHidden = false
+        )
+        assertTrue(strip.hidden)
+        // Garbage enabled behaves like blank.
+        val garbage = migrate(
+            enabled = "WHAT,IS,THIS",
+            placements = "CAPSULE=0.8,0.7,1",
+            legacyHidden = false
+        )
+        assertTrue(garbage.hidden)
+        // A visible placement wins over a stale legacy hidden,
+        // and no placement at all falls back to legacy hidden.
+        assertFalse(
+            migrate(
+                enabled = "",
+                placements = "CAPSULE=0.8,0.7,0",
+                legacyHidden = true
+            ).hidden
+        )
+        assertTrue(migrate(enabled = "", legacyHidden = true).hidden)
+    }
+
+    @Test
+    fun `show pill travels full width in strip style`() {
+        // 360dp phone: strip is 328dp wide, so its own left
+        // edge only travels 0..32 — clamping the 68dp Show
+        // pill by the strip width pinned it to that sliver.
+        val safe = WidgetSafeArea(0f, 24f, 360f, 664f)
+        val stripWidth = TransferStripLayout.stripWidth(safe.width)
+        assertEquals(328f, stripWidth, 0.01f)
+        // Centred strip -> centred pill.
+        val centred = ShowPillLayout.pillOffsetForFace(
+            BubbleOffset(16f, 600f), stripWidth,
+            TransferStripLayout.BAR_HEIGHT_DP, safe
+        )
+        assertEquals(146f, centred.x, 0.01f)
+        assertEquals(600f, centred.y, 0.01f)
+        // Pill hard left / hard right -> strip hard left / right.
+        val left = ShowPillLayout.faceOffsetForPill(
+            BubbleOffset(0f, 600f), stripWidth,
+            TransferStripLayout.BAR_HEIGHT_DP, safe
+        )
+        assertEquals(0f, left.x, 0.01f)
+        val right = ShowPillLayout.faceOffsetForPill(
+            BubbleOffset(360f - ShowPillLayout.WIDTH_DP, 600f),
+            stripWidth, TransferStripLayout.BAR_HEIGHT_DP, safe
+        )
+        assertEquals(32f, right.x, 0.01f)
+        // Round trip keeps the relative spot.
+        val back = ShowPillLayout.pillOffsetForFace(
+            right, stripWidth, TransferStripLayout.BAR_HEIGHT_DP, safe
+        )
+        assertEquals(360f - ShowPillLayout.WIDTH_DP, back.x, 0.01f)
+        // The pill itself clamps by its own 68x36 size.
+        val clamped = ShowPillLayout.clampPill(
+            BubbleOffset(900f, -50f), safe
+        )
+        assertEquals(360f - ShowPillLayout.WIDTH_DP, clamped.x, 0.01f)
+        assertEquals(24f, clamped.y, 0.01f)
+    }
+
+    @Test
+    fun `show pill reaches the top in bubble style`() {
+        val safe = WidgetSafeArea(0f, 24f, 360f, 664f)
+        val size = TransferBubbleLayout.BUBBLE_SIZE_DP
+        val reserve = TransferBubbleFit.BADGE_OVERHANG_DP
+        // Bubble parked at its highest (badge reserve below the
+        // safe top): the pill sits flush at the safe top.
+        val pill = ShowPillLayout.pillOffsetForFace(
+            BubbleOffset(286f, 24f + reserve), size, size, safe,
+            faceTopReserveDp = reserve, faceRightReserveDp = reserve
+        )
+        assertEquals(24f, pill.y, 0.01f)
+        assertEquals(360f - ShowPillLayout.WIDTH_DP, pill.x, 0.01f)
+        // And back: pill at the top -> bubble at badge reserve.
+        val face = ShowPillLayout.faceOffsetForPill(
+            pill, size, size, safe,
+            faceTopReserveDp = reserve, faceRightReserveDp = reserve
+        )
+        assertEquals(24f + reserve, face.y, 0.01f)
+        assertEquals(286f, face.x, 0.01f)
+    }
+
+    @Test
+    fun `paused and failed face text fit-scales inside the ring`() {
+        // "1000 paused" at labelSmall bold measures roughly
+        // 72dp — wider than the chord inside the 64dp circle.
+        val scale = TransferBubbleFit.statusFaceScale(
+            textWidthDp = 72f, textHeightDp = 16f
+        )
+        assertTrue("large count must shrink, was $scale", scale < 1f)
+        val total = 20f + 2f + 16f
+        val textCentre = -total / 2f + 20f + 2f + 8f
+        assertTrue(
+            72f * scale <=
+                TransferBubbleFit.chordWidthDp(textCentre) + 0.01f
+        )
+        // A short count keeps full size.
+        assertEquals(
+            1f,
+            TransferBubbleFit.statusFaceScale(
+                textWidthDp = 30f, textHeightDp = 16f
+            ),
+            0.001f
+        )
+    }
+
+    @Test
+    fun `strip stage label keeps the counts`() {
+        assertEquals(
+            "Preparing… · 2 running · 119 waiting",
+            stripHeadlineLabel(
+                stageLabel = "Preparing…",
+                running = 2, waiting = 119, paused = 0, failed = 0
+            )
+        )
+        assertEquals(
+            "2 running · 119 waiting",
+            stripHeadlineLabel(
+                stageLabel = null,
+                running = 2, waiting = 119, paused = 0, failed = 0
+            )
+        )
+        assertEquals(
+            "Sealing…",
+            stripHeadlineLabel(
+                stageLabel = "Sealing…",
+                running = 0, waiting = 0, paused = 0, failed = 0
+            )
+        )
+    }
+
+    @Test
     fun `master off stays off when a family kind was enabled`() {
         val result = migrate(enabled = "CAPSULE", legacyEnabled = false)
         assertFalse(result.enabled)
