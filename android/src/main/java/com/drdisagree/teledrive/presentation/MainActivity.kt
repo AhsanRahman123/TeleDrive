@@ -669,9 +669,9 @@ internal fun MiniPlayerBar(
     // vc265 Metrolist style: the parked AUDIO bar becomes the
     // floating pill (circular cover with progress ring, filled
     // play circle); every other style and parked video keep the
-    // exact bar below. Seek row and heights are shared; the pill
-    // has no close button (Metrolist shape) — stop is long-press
-    // on the title row, plus the playback notification.
+    // exact bar below. Seek row and heights are shared; vc270
+    // the pill carries the same (x) hide as every style — stop
+    // is long-press on the title row, plus the notification.
     val metrolistMini = playerStyle == "METROLIST" && parked.isAudio
     // vc270: a parked VIDEO in the mini bar shows the video itself
     // playing (live PlayerView filling the bar behind its controls),

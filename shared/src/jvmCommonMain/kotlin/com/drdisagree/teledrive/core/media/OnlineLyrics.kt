@@ -2399,7 +2399,6 @@ class OnlineLyricsLookup(
             val outcome = if (anyError) OnlineLyricsOutcome.Failed else OnlineLyricsOutcome.NoMatch
             SafeLog.w(TAG, "lookup outcome=$outcome")
             outcome
-        }
             }
         }
         if (raced != null) return raced

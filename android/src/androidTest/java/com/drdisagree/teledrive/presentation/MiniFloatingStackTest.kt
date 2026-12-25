@@ -423,7 +423,7 @@ class MiniFloatingStackTest {
      */
     @Test
     fun hideButtonHidesBarPlaybackContinuesShowPillReturns() {
-        for (style in listOf("", "METROLIST", "YTM_RS")) {
+        for (style in listOf("", "CLASSIC", "M3_EXPRESSIVE", "IMMERSIVE", "ARC", "YTM_RS", "METROLIST")) {
             val controller = BackgroundPlaybackController()
             var released = false
             var paused = false
