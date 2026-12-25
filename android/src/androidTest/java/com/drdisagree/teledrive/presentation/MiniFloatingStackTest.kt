@@ -659,4 +659,42 @@ class MiniFloatingStackTest {
                 controller.parked != null)
         }
     }
+
+    @Test
+    fun islandTransfersRowTapOpensTransfersMediaUnblocked() {
+        val controller = parkedAudioController()
+        var transfersOpened = 0
+        val summary = com.drdisagree.teledrive.presentation.transfers
+            .TransferBubbleSummary(
+                hasUnfinishedWork = true,
+                counts = com.drdisagree.teledrive.presentation.transfers
+                    .TransferProgressCounts(),
+                overallProgress = 0.42f,
+                uploadingActive = 1, uploadingSpeedBytesPerSecond = 0,
+                uploadingTransferredBytes = 0, uploadingTotalBytes = 0,
+                downloadingActive = 0, downloadingSpeedBytesPerSecond = 0,
+                downloadingTransferredBytes = 0, downloadingTotalBytes = 0,
+                queuedCount = 3, pausedCount = 0,
+                uploadedTotalBytes = 0, downloadedTotalBytes = 0,
+                anyRunning = true, anyQueued = true,
+                runningCount = 1
+            )
+        composeRule.setContent {
+            IslandPlayer(
+                controller = controller,
+                playerStyle = "METROLIST",
+                onOpen = {},
+                transferSummary = summary,
+                onOpenTransfers = { transfersOpened++ }
+            )
+        }
+        composeRule.onNodeWithTag("island-transfer-badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("island-pill").performClick()
+        composeRule.onNodeWithTag("island-transfers").assertIsDisplayed()
+        composeRule.onNodeWithTag("island-transfers").performClick()
+        assertEquals(1, transfersOpened)
+        // Media controls never blocked by the transfer row.
+        composeRule.onNodeWithTag("mini-player-hide").performClick()
+        assertTrue(controller.miniBarHidden)
+    }
 }

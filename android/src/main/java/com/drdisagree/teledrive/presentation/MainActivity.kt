@@ -52,6 +52,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forward5
 import androidx.compose.material.icons.filled.Fullscreen
@@ -412,10 +413,11 @@ class MainActivity : FragmentActivity() {
                             toggleOn = appPrefs.backgroundPlayback
                         )
                     // Transfer bubble/strip clear the mini-player.
-                    // vc270 island lives at the top: the transfer
-                    // widget no longer lifts for a bottom mini bar.
-                    LaunchedEffect(Unit) {
-                        MiniPlayerPresence.setVisible(false)
+                    // vc270 island at the top carries transfers
+                    // itself; the bubble/strip widget hides while
+                    // the island is present (one island, no double).
+                    LaunchedEffect(miniVisible) {
+                        MiniPlayerPresence.setVisible(miniVisible)
                     }
                     DisposableEffect(Unit) {
                         onDispose { MiniPlayerPresence.setVisible(false) }
@@ -439,9 +441,13 @@ class MainActivity : FragmentActivity() {
                                     )
                                 }
                                 if (miniVisible && parkedPlayback != null) {
-                                    IslandPlayer(
+                                    IslandPlayerWithTransfers(
                                         controller = backgroundPlaybackController,
                                         playerStyle = appPrefs.playerStyle,
+                                        onOpenTransfers = {
+                                            destination.value =
+                                                AppNotifications.DESTINATION_TRANSFERS
+                                        },
                                         onOpen = { fileId ->
                                             destination.value =
                                                 com.drdisagree.teledrive.core.common
@@ -599,6 +605,41 @@ internal fun MiniSeekRow(
 }
 
 
+
+/** Production island: live transfer summary from the same VM the
+ * widget uses; media controls are never blocked by the row. */
+@Composable
+internal fun IslandPlayerWithTransfers(
+    controller: com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController,
+    playerStyle: String,
+    onOpen: (String) -> Unit,
+    onOpenTransfers: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val viewModel: com.drdisagree.teledrive.presentation.transfers
+        .TransfersViewModel = org.koin.androidx.compose.koinViewModel()
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val counts by viewModel.progressCounts.collectAsStateWithLifecycle()
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val ticking = state.active.isNotEmpty()
+    LaunchedEffect(ticking) {
+        if (!ticking) return@LaunchedEffect
+        while (true) {
+            nowMillis = System.currentTimeMillis()
+            kotlinx.coroutines.delay(1_000L)
+        }
+    }
+    IslandPlayer(
+        controller = controller,
+        playerStyle = playerStyle,
+        onOpen = onOpen,
+        modifier = modifier,
+        transferSummary = com.drdisagree.teledrive.presentation.transfers
+            .summarizeTransfers(state, nowMillis, counts),
+        onOpenTransfers = onOpenTransfers
+    )
+}
+
 /**
  * vc270 Dynamic Island (study 2026-12-26, best method): ONE in-app
  * top island replaces the bottom mini bars for audio+video in
@@ -619,7 +660,10 @@ internal fun IslandPlayer(
     controller: com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController,
     playerStyle: String,
     onOpen: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    transferSummary: com.drdisagree.teledrive.presentation.transfers
+        .TransferBubbleSummary? = null,
+    onOpenTransfers: () -> Unit = {}
 ) {
     val parked = controller.parked ?: return
     var expanded by remember(parked.fileId) { mutableStateOf(false) }
@@ -713,6 +757,19 @@ internal fun IslandPlayer(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
                 )
+                if (transferSummary?.hasUnfinishedWork == true) {
+                    Text(
+                        text = "${(transferSummary.overallProgress * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ComposeColor.White,
+                        modifier = Modifier
+                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(50.dp))
+                            .background(ComposeColor.White.copy(alpha = 0.22f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .testTag("island-transfer-badge")
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
                 if (playing) {
                     IslandEqBars()
                 } else {
@@ -748,6 +805,55 @@ internal fun IslandPlayer(
                     onOpen = onOpen,
                     playerStyle = playerStyle
                 )
+                if (transferSummary != null &&
+                    (transferSummary.hasUnfinishedWork ||
+                        transferSummary.completedHistoryCount > 0)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenTransfers() }
+                            .semantics {
+                                contentDescription = "Open transfers"
+                            }
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .testTag("island-transfers"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (transferSummary.hasUnfinishedWork) {
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = {
+                                    transferSummary.overallProgress
+                                        .coerceIn(0f, 1f)
+                                },
+                                color = ComposeColor.White,
+                                trackColor = ComposeColor.White
+                                    .copy(alpha = 0.25f),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "${(transferSummary.overallProgress * 100).toInt()}% · " +
+                                    "${transferSummary.badgeCount} left",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ComposeColor.White
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = "Transfers done",
+                                tint = ComposeColor.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Transfers done",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ComposeColor.White
+                            )
+                        }
+                    }
+                }
             }
         }
     }

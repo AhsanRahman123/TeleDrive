@@ -119,6 +119,11 @@ fun TransferWidgetOverlay(
         onDispose { TransferBubblePresence.setPresent(false) }
     }
     if (!present) return
+    // vc270: the top island carries transfers while media plays;
+    // bubble/strip return when the island hides (hide/show kept).
+    val islandPresent by com.drdisagree.teledrive.presentation.transfers
+        .MiniPlayerPresence.visible.collectAsState()
+    if (islandPresent) return
     val viewModel: TransfersViewModel = koinViewModel()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     // One-second clock — the cadence the Transfers screen uses
