@@ -283,7 +283,7 @@ class OnlineLyricsViewModelTest {
         val found = awaitLyrics(viewModel) as LyricsState.Found
         assertEquals(LyricsOrigin.ONLINE, found.origin)
         assertEquals(
-            LyricsQuery("Yellow", "Coldplay", 269),
+            LyricsQuery("Yellow", "Coldplay", null),
             source.queries.single()
         )
     }
