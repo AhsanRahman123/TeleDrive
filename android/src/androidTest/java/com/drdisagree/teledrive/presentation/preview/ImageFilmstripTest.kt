@@ -35,11 +35,11 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -402,8 +402,8 @@ class ImageFilmstripTest {
         Thread.sleep(800)
         composeRule.waitForIdle()
         // Auto-hidden state: no slider, no toolbar, no tray over image.
-        composeRule.onNodeWithTag(ZOOM_SLIDER_TAG).assertDoesNotExist()
-        composeRule.onNodeWithTag(FILMSTRIP_TRAY_TAG).assertDoesNotExist()
+        composeRule.onAllNodesWithTag(ZOOM_SLIDER_TAG).assertCountEquals(0)
+        composeRule.onAllNodesWithTag(FILMSTRIP_TRAY_TAG).assertCountEquals(0)
         screenshot("vc269-clean-image-dark.png")
     }
 
