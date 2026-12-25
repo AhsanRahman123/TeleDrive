@@ -409,6 +409,35 @@ class BackgroundPlaybackController(
         }
     }
 
+    /**
+     * vc265 video-switch fix: the viewer claims [fileId] as the
+     * full-player surface BEFORE its content resolves — on viewer
+     * entry (route target) and the moment the pager moves to a
+     * switch target. Before this, the claim only landed in
+     * [noteFullPlayerStarted] after the target's MediaPlayer
+     * composed, so a switch to a still-resolving streamed video
+     * disposed the old page with [fullPlayerFileId] still naming
+     * it: the old player parked and the floating window appeared
+     * over the target's white "Opening…" page (2026-12-25 field
+     * recording), and re-expanding showed the mini controls over
+     * the Opening/black frame the same way. Claiming first makes
+     * the switched-away player superseded (released, never
+     * parked) and hides floating/mini while the target resolves.
+     *
+     * Deliberately non-destructive, unlike [noteFullPlayerStarted]:
+     * a parked playback is NOT stopped by a claim. Expanding the
+     * floating window claims its own file and then reclaims the
+     * same player; opening a different file claims it while the
+     * parked one keeps playing hidden, so Back during the resolve
+     * returns to the floating window untouched. Only the target
+     * player's actual start is the genuine move-on. Clearing is
+     * [noteFullPlayerGone] (identity-checked, so a stale page can
+     * never clear a newer claim).
+     */
+    fun noteFullPlayerClaimed(fileId: String) {
+        fullPlayerFileId = fileId
+    }
+
     /** The full player for [fileId] left the screen (parked or released). */
     fun noteFullPlayerGone(fileId: String) {
         if (fullPlayerFileId == fileId) fullPlayerFileId = null
