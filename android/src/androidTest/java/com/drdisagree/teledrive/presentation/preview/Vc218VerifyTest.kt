@@ -466,18 +466,24 @@ class Vc218VerifyTest {
      *  so the node picked is the one whose AnnotatedString carries spans
      *  (only the LyricsLines sweep rendering has spans). */
     private fun sungWordCount(accent: Color): Int {
-        val all = composeRule.onAllNodesWithText("Alpha", substring = true)
-        val size = all.fetchSemanticsNodes().size
-        for (i in 0 until size) {
-            val texts = all[i].fetchSemanticsNode().config[SemanticsProperties.Text]
-            val annotated = texts.firstOrNull { it.text.contains("Alpha") && it.spanStyles.isNotEmpty() }
-                ?: continue
-            var count = 0
-            for (span in annotated.spanStyles) if (span.item.color.alpha > 0.9f) count++ // vc235 guarded accent
-            Log.i(TAG, "check4: spans=${annotated.spanStyles.map { "${it.start}-${it.end}:${it.item.color}" }} accentCount=$count")
-            return count
+        // vc265: sweep is draw-phase clip (no spans); the sung count
+        // is exposed as semantics stateDescription.
+        val nodes = composeRule.onAllNodes(
+            androidx.compose.ui.test.SemanticsMatcher
+                .keyIsDefined(
+                    androidx.compose.ui.semantics.SemanticsProperties
+                        .StateDescription
+                )
+        ).fetchSemanticsNodes()
+        for (node in nodes) {
+            val desc = node.config.getOrElse(
+                androidx.compose.ui.semantics.SemanticsProperties
+                    .StateDescription
+            ) { "" }
+            val match = Regex("lyrics sweep sung (\d+) of")
+                .find(desc) ?: continue
+            return match.groupValues[1].toInt()
         }
-        Log.i(TAG, "check4: no spanned Alpha node among $size candidates")
         return -1
     }
 

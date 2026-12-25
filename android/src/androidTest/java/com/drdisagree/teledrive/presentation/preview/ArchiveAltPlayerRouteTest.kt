@@ -129,7 +129,7 @@ class ArchiveAltPlayerRouteTest {
         // overlay must be asked for pager page 2 — the same
         // onPageSelected path its header steppers and side arrows use.
         composeRule.onNodeWithTag(ALT_QUEUE_BUTTON_TAG).performClick()
-        composeRule.onNodeWithText("Third Song.mp3").performClick()
+        composeRule.onNodeWithText("Third Song").performClick() // vc265 queue rows show cleaned titles
         composeRule.waitForIdle()
         assertEquals(listOf(2), selections.toList())
     }

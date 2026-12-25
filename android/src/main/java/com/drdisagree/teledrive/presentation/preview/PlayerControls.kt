@@ -153,6 +153,7 @@ import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -3973,7 +3974,21 @@ private fun SweepLyricLine(
     var textLayout by remember(layout, style) {
         mutableStateOf<TextLayoutResult?>(null)
     }
-    Box {
+    // vc265: the sweep is draw-phase clip, so no span styles exist
+    // for semantics/tests to read. Expose the sung-word count as
+    // stateDescription via derivedStateOf — it recomposes only at
+    // word boundaries, never per position poll.
+    val sungWords by remember(layout) {
+        derivedStateOf {
+            layout.words.count { positionState.value >= it.startMs }
+        }
+    }
+    Box(
+        modifier = Modifier.semantics {
+            stateDescription =
+                "lyrics sweep sung $sungWords of ${layout.words.size}"
+        }
+    ) {
         Text(
             text = layout.text,
             style = style,

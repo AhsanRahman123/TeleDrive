@@ -196,7 +196,7 @@ class AltPlayerStylesSmokeTest {
         // The queue view carries its own header and the second song; a tap
         // on it is a tap-to-jump through the pager callback (D11/D25).
         composeRule.onNodeWithText("Queue").assertIsDisplayed()
-        composeRule.onNodeWithText("Second Song.mp3").performClick()
+        composeRule.onNodeWithText("Second Song").performClick() // vc265 queue rows show cleaned titles
         assertEquals(listOf(1), counter.queuePicks)
     }
 
@@ -403,16 +403,23 @@ class AltPlayerStylesSmokeTest {
     /** Accent-coloured span count in the composed active line — only the
      * shared LyricsLines sweep rendering carries spans. */
     private fun sungWordCount(accent: Color): Int {
-        val all = composeRule.onAllNodesWithText("Alpha", substring = true)
-        val size = all.fetchSemanticsNodes().size
-        for (i in 0 until size) {
-            val texts = all[i].fetchSemanticsNode().config[SemanticsProperties.Text]
-            val annotated = texts.firstOrNull {
-                it.text.contains("Alpha") && it.spanStyles.isNotEmpty()
-            } ?: continue
-            // vc235 item 11: sung words use the contrast-guarded accent,
-            // upcoming words are dimmed (alpha 0.45) — count full-strength spans.
-            return annotated.spanStyles.count { span -> span.item.color.alpha > 0.9f }
+        // vc265: sweep is draw-phase clip (no spans); the sung count
+        // is exposed as semantics stateDescription.
+        val nodes = composeRule.onAllNodes(
+            androidx.compose.ui.test.SemanticsMatcher
+                .keyIsDefined(
+                    androidx.compose.ui.semantics.SemanticsProperties
+                        .StateDescription
+                )
+        ).fetchSemanticsNodes()
+        for (node in nodes) {
+            val desc = node.config.getOrElse(
+                androidx.compose.ui.semantics.SemanticsProperties
+                    .StateDescription
+            ) { "" }
+            val match = Regex("lyrics sweep sung (\d+) of")
+                .find(desc) ?: continue
+            return match.groupValues[1].toInt()
         }
         return -1
     }
