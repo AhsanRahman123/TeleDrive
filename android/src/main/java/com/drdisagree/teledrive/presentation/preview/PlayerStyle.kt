@@ -15,8 +15,13 @@ object PlayerStyle {
     /** vc235: the Arc audio-player UI (Settings → Playback → Audio player theme). */
     const val ARC = "ARC"
 
+    /** vc265: the YTM-RS audio-player UI, named exactly "YTM-RS" in
+     * Settings (see YtmRsPlayerLogic). Audio only, never a video style. */
+    const val YTM_RS = "YTM_RS"
+
     fun isAlternate(style: String): Boolean =
-        style == CLASSIC || style == M3_EXPRESSIVE || style == IMMERSIVE || style == ARC
+        style == CLASSIC || style == M3_EXPRESSIVE || style == IMMERSIVE ||
+            style == ARC || style == YTM_RS
 
     // vc235: the selectable video-player UIs (Settings → Playback → Video
     // player theme), persisted separately as videoPlayerStyle. The stock
