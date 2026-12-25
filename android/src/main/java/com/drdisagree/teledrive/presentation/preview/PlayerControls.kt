@@ -3863,8 +3863,11 @@ internal fun LyricsLines(
                             fontSize = baseStyle.fontSize * textScale,
                             lineHeight = baseStyle.lineHeight * textScale
                         )
-                        val words = line.words
-                        if (active && words != null) {
+                        // vc270: every active synced line sweeps —
+                        // word-timed by word, line-synced across
+                        // its interval (stock + Limusic/Classic +
+                        // Expressive + Immersive + Arc share this).
+                        if (active) {
                             // vc265 word-by-word sweep with partial-word
                             // fill, speed-rules rendering: dim + lit
                             // copies of the SAME cached layout, the lit

@@ -74,6 +74,7 @@ class AltPlayerStylesSmokeTest {
         var next = 0
         var previous = 0
         var seeks = mutableListOf<Long>()
+        var seeksAndPlay = mutableListOf<Long>()
         var speeds = mutableListOf<Float>()
         var timerMinutes = mutableListOf<Int>()
         var timerClears = 0
@@ -136,6 +137,7 @@ class AltPlayerStylesSmokeTest {
         onNext = { counter.next++ },
         onPrevious = { counter.previous++ },
         onSeekTo = { counter.seeks += it },
+        onSeekToAndPlay = { counter.seeksAndPlay += it },
         onSeekBy = { },
         onToggleShuffle = { },
         onToggleRepeatAll = { counter.repeatAllToggles++ },
@@ -744,5 +746,88 @@ class AltPlayerStylesSmokeTest {
         composeRule.waitForIdle()
         assertEquals(1, counter.repeatOneToggles)
         assertEquals(0, counter.repeatAllToggles)
+    }
+
+    /**
+     * vc270 feature x style: LINE-synced lyrics (no word timings)
+     * sweep in the shared LyricsLines (Classic/Limusic here;
+     * Expressive/Immersive/Arc/stock share the composable), and
+     * tapping a line seeks AND plays in each alt style.
+     */
+    @Test
+    fun lineSyncedSweepAndTapLineSeekPlayEveryAltStyle() {
+        val lineContent = LyricsContent(
+            lines = listOf(
+                LyricLine(0L, "Alpha beta gamma delta"),
+                LyricLine(10_000L, "second line here")
+            ),
+            synced = true
+        )
+        // Sweep pixels advance for line-synced content (Classic).
+        var current by mutableStateOf(
+            state(
+                positionMs = 1_000L,
+                lyricsState = LyricsState.Found(lineContent),
+                lyricsPositionMs = 1_000L
+            )
+        )
+        val counter = Counter()
+        composeRule.setContent {
+            MaterialTheme { AltPlayerClassic(current, actions(counter)) }
+        }
+        composeRule.onNodeWithTag(ALT_LYRICS_BUTTON_TAG).performClick()
+        composeRule.waitForIdle()
+        val earlyPixels = lyricLinePixels()
+        current = state(
+            positionMs = 8_000L,
+            lyricsState = LyricsState.Found(lineContent),
+            lyricsPositionMs = 8_000L
+        )
+        composeRule.waitForIdle()
+        val laterPixels = lyricLinePixels()
+        assertTrue(
+            "line-synced sweep paints more lit pixels at 8000ms",
+            changedPixels(earlyPixels, laterPixels) > 50
+        )
+        // Tap the second line: seek + play that part.
+        composeRule.onNodeWithText("second line here").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(10_000L), counter.seeksAndPlay)
+    }
+
+    @Test
+    fun tapLineSeekPlayExpressiveAndImmersive() {
+        val lineContent = LyricsContent(
+            lines = listOf(
+                LyricLine(0L, "Alpha beta gamma delta"),
+                LyricLine(10_000L, "second line here")
+            ),
+            synced = true
+        )
+        for (immersive in listOf(false, true)) {
+            val counter = Counter()
+            composeRule.setContent {
+                MaterialTheme {
+                    val st = state(
+                        positionMs = 1_000L,
+                        lyricsState = LyricsState.Found(lineContent),
+                        lyricsPositionMs = 1_000L
+                    )
+                    if (immersive) {
+                        AltPlayerImmersive(st, actions(counter))
+                    } else {
+                        AltPlayerExpressive(st, actions(counter))
+                    }
+                }
+            }
+            composeRule.onNodeWithTag(ALT_LYRICS_BUTTON_TAG).performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("second line here").performClick()
+            composeRule.waitForIdle()
+            assertEquals(
+                "immersive=$immersive tap seeks and plays",
+                listOf(10_000L), counter.seeksAndPlay
+            )
+        }
     }
 }

@@ -183,4 +183,24 @@ class Vc270FixesTest {
         assertEquals("4/4 Album", fileCountLabel(8, 4, "Album"))
         assertEquals("1/4 Album", fileCountLabel(-2, 4, "Album"))
     }
+
+    @Test
+    fun sharedLyricsSweepAnimatesLineSyncedLines() {
+        // Stock/Limusic/Expressive/Immersive/Arc share LyricsLines.
+        val layouts = buildLyricLineLayouts(
+            listOf(
+                LyricLine(10_000L, "0123456789"),
+                LyricLine(14_000L, "next line here")
+            )
+        )
+        assertEquals(0f, lyricSweepCharPosition(layouts[0], 9_000L), 0.01f)
+        assertEquals(2.5f, lyricSweepCharPosition(layouts[0], 11_000L), 0.01f)
+        assertEquals(5f, lyricSweepCharPosition(layouts[0], 12_000L), 0.01f)
+        assertEquals(10f, lyricSweepCharPosition(layouts[0], 14_000L), 0.01f)
+        // Last line fills fully from its start.
+        assertEquals(
+            layouts[1].text.length.toFloat(),
+            lyricSweepCharPosition(layouts[1], 14_000L), 0.01f
+        )
+    }
 }

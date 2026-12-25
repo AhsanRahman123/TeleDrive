@@ -358,7 +358,12 @@ data class LyricLineLayout(
     val index: Int,
     val text: String,
     val words: List<LyricWordLayout>,
-    val estimatedBytes: Long
+    val estimatedBytes: Long,
+    /** vc270: the line's own interval, so a line-synced line
+     * (no word timings — most sources) sweeps across its
+     * interval in every style, not only word-timed lines. */
+    val startMs: Long? = null,
+    val nextStartMs: Long? = null
 )
 
 /** Build the per-song layout once: word char ranges in the rendered
@@ -387,7 +392,9 @@ fun buildLyricLineLayouts(lines: List<LyricLine>): List<LyricLineLayout> =
             index = index,
             text = if (words.isEmpty()) line.text else words.joinToString("") { it.text },
             words = wordLayouts,
-            estimatedBytes = 64L + line.text.length * 2L + wordLayouts.size * 48L
+            estimatedBytes = 64L + line.text.length * 2L + wordLayouts.size * 48L,
+            startMs = line.timeMs,
+            nextStartMs = lines.getOrNull(index + 1)?.timeMs
         )
     }
 
@@ -459,7 +466,16 @@ class LyricLayoutCache(
  */
 fun lyricSweepCharPosition(layout: LyricLineLayout, positionMs: Long): Float {
     val words = layout.words
-    if (words.isEmpty()) return 0f
+    if (words.isEmpty()) {
+        // vc270 line-synced sweep: fill travels the line's own
+        // interval [start, next start). Last line fills fully.
+        val start = layout.startMs ?: return 0f
+        if (positionMs < start) return 0f
+        val next = layout.nextStartMs ?: return layout.text.length.toFloat()
+        if (next <= start) return layout.text.length.toFloat()
+        val fraction = (positionMs - start).toFloat() / (next - start).toFloat()
+        return fraction.coerceIn(0f, 1f) * layout.text.length
+    }
     var edge = 0f
     for (word in words) {
         when {
