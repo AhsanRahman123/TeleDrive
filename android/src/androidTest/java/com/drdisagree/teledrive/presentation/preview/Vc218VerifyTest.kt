@@ -480,7 +480,7 @@ class Vc218VerifyTest {
                 androidx.compose.ui.semantics.SemanticsProperties
                     .StateDescription
             ) { "" }
-            val match = Regex("lyrics sweep sung (\d+) of")
+            val match = Regex("lyrics sweep sung ([0-9]+) of")
                 .find(desc) ?: continue
             return match.groupValues[1].toInt()
         }
