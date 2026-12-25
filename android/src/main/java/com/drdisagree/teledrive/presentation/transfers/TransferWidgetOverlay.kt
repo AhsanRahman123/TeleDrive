@@ -467,10 +467,10 @@ private fun Modifier.widgetGestures(
         var longPressed = false
         var upChange: PointerInputChange? = null
         var cancelled = false
-        val downTime = down.uptimeMillis
+        val downWallTime = System.currentTimeMillis()
         while (true) {
             val remaining = viewConfiguration.longPressTimeoutMillis -
-                (System.currentTimeMillis() - downTime)
+                (System.currentTimeMillis() - downWallTime)
             val event = if (!dragged && !longPressed && remaining > 0) {
                 withTimeoutOrNull(remaining) { awaitPointerEvent() }
             } else {
@@ -488,6 +488,16 @@ private fun Modifier.widgetGestures(
                 break
             }
             if (!change.pressed) {
+                // A hold that produced no move events (and no
+                // timeout wakeup) still counts as a long-press
+                // by event time, never as a tap.
+                if (!dragged && !longPressed &&
+                    change.uptimeMillis - down.uptimeMillis >=
+                    viewConfiguration.longPressTimeoutMillis
+                ) {
+                    longPressed = true
+                    onLongPress()
+                }
                 upChange = change
                 break
             }
@@ -1042,7 +1052,8 @@ private fun ShowPill(
             .widgetGestures(
                 onDragStart, onDragDelta, onDragFinished,
                 onDragCancelled, onClick,
-                onLongPress = {}
+                // Holding Show is still asking to show.
+                onLongPress = onClick
             )
             .semantics {
                 contentDescription =
