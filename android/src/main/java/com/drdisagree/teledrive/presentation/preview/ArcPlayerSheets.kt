@@ -776,7 +776,10 @@ internal fun ArcQueueSheet(
      * do not wire volume keep the exact previous sheet).
      */
     volume: Float? = null,
-    onSetVolume: ((Float) -> Unit)? = null
+    onSetVolume: ((Float) -> Unit)? = null,
+    autoplay: Boolean? = null,
+    onAutoplayChange: ((Boolean) -> Unit)? = null,
+    isPlaying: Boolean = false
 ) {
     val tokens = arcSheetTokens(tokens)
     val accent = arcSheetAccent(tokens)
