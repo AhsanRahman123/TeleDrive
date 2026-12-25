@@ -117,7 +117,9 @@ class OnlineLyricsViewModelTest {
     @Test
     fun `no embedded lyrics falls through online and is labelled`() = runVmTest {
         val source = FakeSource { listOf(yellowCandidate) }
-        val viewModel = viewModel(source)
+        // vc265: synced acceptance needs a duration-proven match;
+        // probe the file at the candidate's 269s.
+        val viewModel = viewModel(source, durationProbe(269_000))
         val audio = folder.newFile("Coldplay - Yellow.mp3")
             .apply { writeBytes(ByteArray(64) { it.toByte() }) }
         viewModel.loadLyricsForPath("online-0", audio.absolutePath)
@@ -127,7 +129,7 @@ class OnlineLyricsViewModelTest {
         assertTrue("synced online lyrics feed the synced display", found.content.synced)
         assertEquals("Look at the stars", found.content.lines.first().text)
         assertEquals(
-            LyricsQuery("Yellow", "Coldplay", null),
+            LyricsQuery("Yellow", "Coldplay", 269),
             source.queries.single()
         )
     }
@@ -281,7 +283,7 @@ class OnlineLyricsViewModelTest {
         val found = awaitLyrics(viewModel) as LyricsState.Found
         assertEquals(LyricsOrigin.ONLINE, found.origin)
         assertEquals(
-            LyricsQuery("Yellow", "Coldplay", null),
+            LyricsQuery("Yellow", "Coldplay", 269),
             source.queries.single()
         )
     }
@@ -302,7 +304,11 @@ class OnlineLyricsViewModelTest {
     private fun viewModel(
         sources: List<OnlineLyricsSource>,
         prefs: UserPreferences = UserPreferences(),
-        settings: PreviewFakeSettings = PreviewFakeSettings(prefs)
+        settings: PreviewFakeSettings = PreviewFakeSettings(prefs),
+        // vc265: duration-proven automatic pick stops the bench walk,
+        // so a manual pick's call counts stay exact.
+        mediaMetadataExtractor: com.drdisagree.teledrive.core.media.MediaMetadataExtractor? =
+            durationProbe(269_000)
     ): PreviewViewModel = buildPreviewViewModel(
         file = previewDriveFile(
             id = "online-lyrics-manual",
@@ -317,7 +323,8 @@ class OnlineLyricsViewModelTest {
         onlineLyricsLookup = OnlineLyricsLookup(
             InMemoryOnlineLyricsCache(),
             sources
-        )
+        ),
+        mediaMetadataExtractor = mediaMetadataExtractor
     )
 
     private fun garbageAudio(name: String): File =
