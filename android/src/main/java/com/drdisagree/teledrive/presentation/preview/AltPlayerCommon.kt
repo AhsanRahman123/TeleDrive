@@ -681,6 +681,23 @@ internal fun AltSleepTimerSheet(
                     modifier = Modifier.padding(horizontal = 24.dp)
                 )
             }
+            // vc265 feature parity: Arc's "End of the song" timer
+            // in every alt style's sleep sheet, same engine.
+            TextButton(
+                onClick = {
+                    actions.onSetEndOfSongTimer(!state.endOfSongTimer)
+                    onDismiss()
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    if (state.endOfSongTimer) {
+                        "End of the song: on (tap to turn off)"
+                    } else {
+                        "End of the song"
+                    }
+                )
+            }
             if (state.sleepDeadlineMs > 0L) {
                 TextButton(
                     onClick = {
@@ -818,6 +835,28 @@ internal fun AltMoreSheet(
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(vertical = 8.dp)
             )
+            // vc265 feature parity: host file actions live in every
+            // style's More sheet when the route provides them
+            // (Metrolist details-sheet placement); routes without
+            // them show nothing, never a dead row.
+            actions.onShowInfo?.let { showInfo ->
+                AltMoreRow("Song details", null) {
+                    onDismiss()
+                    showInfo()
+                }
+            }
+            actions.onRename?.let { rename ->
+                AltMoreRow("Rename", null) {
+                    onDismiss()
+                    rename()
+                }
+            }
+            actions.onDelete?.let { delete ->
+                AltMoreRow("Delete", null) {
+                    onDismiss()
+                    delete()
+                }
+            }
             AltMoreRow("Playback speed", altSpeedLabel(state.speed)) { showSpeed = true }
             AltMoreRow(
                 "Audio track",

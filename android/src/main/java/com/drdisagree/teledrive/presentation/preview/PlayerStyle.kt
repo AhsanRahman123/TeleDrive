@@ -19,9 +19,12 @@ object PlayerStyle {
      * Settings (see YtmRsPlayerLogic). Audio only, never a video style. */
     const val YTM_RS = "YTM_RS"
 
+    /** vc265: the Metrolist audio-player UI, beside the Limusic styles. */
+    const val METROLIST = "METROLIST"
+
     fun isAlternate(style: String): Boolean =
         style == CLASSIC || style == M3_EXPRESSIVE || style == IMMERSIVE ||
-            style == ARC || style == YTM_RS
+            style == ARC || style == YTM_RS || style == METROLIST
 
     // vc235: the selectable video-player UIs (Settings → Playback → Video
     // player theme), persisted separately as videoPlayerStyle. The stock

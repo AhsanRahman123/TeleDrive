@@ -18,7 +18,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
@@ -112,6 +114,7 @@ import com.drdisagree.teledrive.presentation.preview.miniSeekPositionLabel
 import com.drdisagree.teledrive.presentation.preview.miniSeekShownMs
 import com.drdisagree.teledrive.presentation.preview.MINI_TITLE_MAX_LINES
 import com.drdisagree.teledrive.presentation.preview.ParkedSurface
+import com.drdisagree.teledrive.presentation.preview.metrolistMiniRingFraction
 import com.drdisagree.teledrive.presentation.preview.miniSeekTargetMs
 import com.drdisagree.teledrive.presentation.preview.parkedSurface
 import com.drdisagree.teledrive.presentation.transfers.MiniPlayerPresence
@@ -582,6 +585,7 @@ internal fun MiniSeekRow(
  * ("preview:<fileId>") and MediaPlayer reclaims the SAME parked
  * player (position and play state preserved).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MiniPlayerBar(
     controller: com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController,
@@ -597,6 +601,13 @@ internal fun MiniPlayerBar(
     val ytmRsMini = playerStyle ==
         com.drdisagree.teledrive.presentation.preview.PlayerStyle.YTM_RS &&
         parked.isAudio
+    // vc265 Metrolist style: the parked AUDIO bar becomes the
+    // floating pill (circular cover with progress ring, filled
+    // play circle); every other style and parked video keep the
+    // exact bar below. Seek row and heights are shared; the pill
+    // has no close button (Metrolist shape) — stop is long-press
+    // on the title row, plus the playback notification.
+    val metrolistMini = playerStyle == "METROLIST" && parked.isAudio
     var playing by remember(parked) { mutableStateOf(parked.isPlaying()) }
     // vc240: mini state — buffering spinner / error words, polled with
     // the play state (the parked player is an opaque handle here).
@@ -653,7 +664,11 @@ internal fun MiniPlayerBar(
         },
         contentColor = MaterialTheme.colorScheme.onSurface,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(
-            if (ytmRsMini) 16.dp else 36.dp
+            when {
+                ytmRsMini -> 16.dp
+                metrolistMini -> 50.dp
+                else -> 36.dp
+            }
         ),
         tonalElevation = 3.dp,
         shadowElevation = 6.dp,
@@ -682,13 +697,25 @@ internal fun MiniPlayerBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(MiniPlayerHeight - MiniPlayerSeekRowHeight)
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = if (metrolistMini) 8.dp else 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clickable { onOpen(parked.fileId) }
+                    .then(
+                        if (metrolistMini) {
+                            Modifier.combinedClickable(
+                                onClick = { onOpen(parked.fileId) },
+                                onLongClick = { controller.stopParked() }
+                            ).semantics {
+                                contentDescription =
+                                    "Open player. Long-press to stop"
+                            }
+                        } else {
+                            Modifier.clickable { onOpen(parked.fileId) }
+                        }
+                    )
                     .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -707,7 +734,13 @@ internal fun MiniPlayerBar(
                 ) {
                   Box(
                     modifier = Modifier
-                        .size(if (ytmRsMini) 48.dp else 40.dp)
+                        .size(
+                            when {
+                                metrolistMini -> 52.dp
+                                ytmRsMini -> 48.dp
+                                else -> 40.dp
+                            }
+                        )
                         .clip(
                             if (ytmRsMini) {
                                 androidx.compose.foundation.shape
@@ -738,6 +771,54 @@ internal fun MiniPlayerBar(
                             .ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
+                    if (metrolistMini) {
+                        // Cover progress ring (Metrolist mini pill).
+                        val ringFraction = metrolistMiniRingFraction(
+                            positionMs, durationMs
+                        )
+                        val ringColor = MaterialTheme.colorScheme.primary
+                        val ringTrack = MaterialTheme.colorScheme
+                            .onSurface.copy(alpha = 0.25f)
+                        androidx.compose.foundation.Canvas(
+                            modifier = Modifier.fillMaxSize()
+                                .testTag("metrolist-mini-ring")
+                        ) {
+                            val stroke = 3.dp.toPx()
+                            val inset = stroke / 2f
+                            drawArc(
+                                color = ringTrack,
+                                startAngle = -90f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                topLeft = androidx.compose.ui.geometry
+                                    .Offset(inset, inset),
+                                size = androidx.compose.ui.geometry.Size(
+                                    size.width - stroke,
+                                    size.height - stroke
+                                ),
+                                style = androidx.compose.ui.graphics
+                                    .drawscope.Stroke(stroke)
+                            )
+                            drawArc(
+                                color = ringColor,
+                                startAngle = -90f,
+                                sweepAngle = 360f * ringFraction,
+                                useCenter = false,
+                                topLeft = androidx.compose.ui.geometry
+                                    .Offset(inset, inset),
+                                size = androidx.compose.ui.geometry.Size(
+                                    size.width - stroke,
+                                    size.height - stroke
+                                ),
+                                style = androidx.compose.ui.graphics
+                                    .drawscope.Stroke(
+                                        stroke,
+                                        cap = androidx.compose.ui.graphics
+                                            .StrokeCap.Round
+                                    )
+                            )
+                        }
+                    }
                     if (miniShowsLoading(buffering, playbackError)) {
                         InlineLoading(
                             stage = LoadingStage.BUFFERING,
@@ -867,7 +948,7 @@ internal fun MiniPlayerBar(
                     contentDescription = stringResource(Res.string.preview_next)
                 )
             }
-            IconButton(
+            if (!metrolistMini) IconButton(
                 onClick = { controller.stopParked() }
             ) {
                 Icon(
