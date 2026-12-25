@@ -2191,19 +2191,16 @@ private fun PreviewPage(
                     previewBackgroundMode == PreviewBackgroundMode.BLACK
             )
         } else if (file.category == FileCategory.VIDEO) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(ComposeColor.Black)
-            ) {
-                FileLoading(
-                    state = FileLoadingState(
-                        stage = content.stage,
-                        name = content.name ?: file.name
-                    ),
-                    contentColor = ComposeColor.White
-                )
-            }
+            // vc270 (crash video 2026-12-26): a resolving video page
+            // shows its own poster thumbnail as the page, exactly
+            // like images — never the black full-screen Opening
+            // page between switches. The delayed pill still tells
+            // loading honestly if resolution truly takes time.
+            ImageLoadingBackdrop(
+                file = file,
+                stage = content.stage,
+                blackBackground = true
+            )
         } else {
             FileLoading(
                 state = FileLoadingState(
