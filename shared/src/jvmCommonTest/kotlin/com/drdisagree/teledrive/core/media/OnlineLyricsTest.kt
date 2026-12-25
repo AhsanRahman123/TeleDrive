@@ -1334,6 +1334,7 @@ class OnlineLyricsTest {
             staggerMs = 50
         ).lookup(
             LyricsQuery("Yellow", "Coldplay", 270),
+            sourceOrder = listOf("Lyrics.ovh", "LRCLIB"),
             onEarlyFound = { early += it }
         )
         assertTrue("plain shown early", early.isNotEmpty())
