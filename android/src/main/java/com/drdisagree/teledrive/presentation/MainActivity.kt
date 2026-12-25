@@ -667,6 +667,11 @@ internal fun IslandPlayer(
 ) {
     val parked = controller.parked ?: return
     var expanded by remember(parked.fileId) { mutableStateOf(false) }
+    // vc270 island tabs: remembered across collapse/expand and
+    // track changes within the session.
+    var islandTab by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf("media")
+    }
     var playing by remember(parked) { mutableStateOf(parked.isPlaying()) }
     LaunchedEffect(parked) {
         while (true) {
@@ -799,12 +804,112 @@ internal fun IslandPlayer(
                         }
                     }
             ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(Unit) {
+                            var dragX = 0f
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    when {
+                                        dragX < -50f -> islandTab = "transfers"
+                                        dragX > 50f -> islandTab = "media"
+                                    }
+                                    dragX = 0f
+                                }
+                            ) { change, amount ->
+                                change.consume()
+                                dragX += amount
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .testTag("island-tabs"),
+                    horizontalArrangement = androidx.compose.foundation.layout
+                        .Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("media" to "Media", "transfers" to "Transfers")
+                        .forEach { (id, label) ->
+                            val selected = islandTab == id
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) ComposeColor.Black
+                                    else ComposeColor.White,
+                                modifier = Modifier
+                                    .clip(androidx.compose.foundation.shape
+                                        .RoundedCornerShape(50.dp))
+                                    .background(
+                                        if (selected) ComposeColor.White
+                                        else ComposeColor.White
+                                            .copy(alpha = 0.18f)
+                                    )
+                                    .clickable { islandTab = id }
+                                    .semantics {
+                                        contentDescription =
+                                            "Island $label tab"
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                                    .testTag("island-tab-$id")
+                            )
+                        }
+                }
+                if (islandTab == "media") {
                 MiniPlayerBar(
                     controller = controller,
                     navVisible = false,
                     onOpen = onOpen,
                     playerStyle = playerStyle
                 )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag("island-transfers-tab")
+                    ) {
+                        val summary = transferSummary
+                        Text(
+                            text = when {
+                                summary == null ||
+                                    (!summary.hasUnfinishedWork &&
+                                        summary.completedHistoryCount == 0) ->
+                                    "No transfers running"
+                                summary.hasUnfinishedWork ->
+                                    "${(summary.overallProgress * 100).toInt()}% · " +
+                                        "${summary.badgeCount} left · " +
+                                        "${summary.runningCount} running"
+                                else -> "Transfers done"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ComposeColor.White
+                        )
+                        if (summary?.hasUnfinishedWork == true) {
+                            Spacer(Modifier.height(10.dp))
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = {
+                                    summary.overallProgress.coerceIn(0f, 1f)
+                                },
+                                color = ComposeColor.White,
+                                trackColor = ComposeColor.White
+                                    .copy(alpha = 0.25f),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "Open Transfers",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ComposeColor.Black,
+                            modifier = Modifier
+                                .clip(androidx.compose.foundation.shape
+                                    .RoundedCornerShape(50.dp))
+                                .background(ComposeColor.White)
+                                .clickable { onOpenTransfers() }
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .testTag("island-open-transfers")
+                        )
+                    }
+                }
                 if (transferSummary != null &&
                     (transferSummary.hasUnfinishedWork ||
                         transferSummary.completedHistoryCount > 0)

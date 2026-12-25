@@ -697,4 +697,18 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("mini-player-hide").performClick()
         assertTrue(controller.miniBarHidden)
     }
+
+    @Test
+    fun islandTabsSwitchAndRemembered() {
+        val controller = parkedAudioController()
+        composeRule.setContent {
+            IslandPlayer(controller = controller, playerStyle = "ARC",
+                onOpen = {})
+        }
+        composeRule.onNodeWithTag("island-pill").performClick()
+        composeRule.onNodeWithTag("island-tab-transfers").performClick()
+        composeRule.onNodeWithTag("island-transfers-tab").assertIsDisplayed()
+        composeRule.onNodeWithTag("island-tab-media").performClick()
+        composeRule.onNodeWithTag("mini-player-hide").assertIsDisplayed()
+    }
 }
