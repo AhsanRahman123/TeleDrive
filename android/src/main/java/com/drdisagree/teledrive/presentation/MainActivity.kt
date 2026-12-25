@@ -412,6 +412,7 @@ class MainActivity : FragmentActivity() {
                                         MiniPlayerBar(
                                             controller = backgroundPlaybackController,
                                             navVisible = navVisible,
+                                            playerStyle = appPrefs.playerStyle,
                                             onOpen = { fileId ->
                                                 destination.value =
                                                     com.drdisagree.teledrive.core.common
@@ -582,9 +583,17 @@ internal fun MiniSeekRow(
 internal fun MiniPlayerBar(
     controller: com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController,
     navVisible: Boolean,
-    onOpen: (String) -> Unit
+    onOpen: (String) -> Unit,
+    playerStyle: String = ""
 ) {
     val parked = controller.parked ?: return
+    // vc265 YTM-RS mini: glass bar, thin accent progress on its top
+    // edge, 48dp cover (mobile.rs). Audio only; every other style
+    // and parked video keep the bar exactly as before. The seek row,
+    // previous/play/next/close and tap-to-open are unchanged.
+    val ytmRsMini = playerStyle ==
+        com.drdisagree.teledrive.presentation.preview.PlayerStyle.YTM_RS &&
+        parked.isAudio
     var playing by remember(parked) { mutableStateOf(parked.isPlaying()) }
     // vc240: mini state — buffering spinner / error words, polled with
     // the play state (the parked player is an opaque handle here).
@@ -610,9 +619,15 @@ internal fun MiniPlayerBar(
         }
     }
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = if (ytmRsMini) {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(32.dp),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(
+            if (ytmRsMini) 16.dp else 32.dp
+        ),
         tonalElevation = 3.dp,
         shadowElevation = 6.dp,
         modifier = Modifier
@@ -634,6 +649,7 @@ internal fun MiniPlayerBar(
         // crush the title to nothing — seek gets its own row and
         // MiniPlayerHeight (104dp, unchanged) is the one constant
         // every inset/lift derives from.
+        Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -656,7 +672,7 @@ internal fun MiniPlayerBar(
                 // placeholder behind a missing thumbnail.
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(if (ytmRsMini) 48.dp else 44.dp)
                         .clip(
                             androidx.compose.foundation.shape
                                 .RoundedCornerShape(8.dp)
@@ -794,6 +810,32 @@ internal fun MiniPlayerBar(
             resetKey = parked,
             testTag = "mini-player-seek"
         )
+        }
+        if (ytmRsMini) {
+            // Thin accent progress line on the bar's top edge.
+            val fraction = if (durationMs > 0L) {
+                (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth(fraction)
+                    .height(2.dp)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .testTag("mini-player-ytmrs-progress")
+            )
+        }
         }
     }
 }

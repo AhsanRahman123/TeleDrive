@@ -800,6 +800,7 @@ internal fun AltAudioPlayer(
             PlayerStyle.IMMERSIVE -> AltPlayerImmersive(state, actions, Modifier.fillMaxSize())
             // vc235 Arc layout; literal until PlayerStyle.ARC lands (other slice).
             "ARC" -> ArcAudioPlayerLayout(state, actions, Modifier.fillMaxSize())
+            PlayerStyle.YTM_RS -> AltPlayerYtmRs(state, actions, Modifier.fillMaxSize())
             else -> AltPlayerClassic(state, actions, Modifier.fillMaxSize())
         }
         // vc240: Expressive/Immersive had no buffering sign at all;
