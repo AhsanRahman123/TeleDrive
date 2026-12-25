@@ -80,6 +80,9 @@ import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material.icons.outlined.Forward10
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.filled.Lock as FilledLock
+import androidx.compose.material.icons.filled.LockOpen as FilledLockOpen
+import androidx.compose.material.icons.filled.MusicNote as FilledMusicNote
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
@@ -1731,10 +1734,10 @@ fun PlayerControls(
                     IconButton(onClick = { queueLocked = !queueLocked }) {
                         Icon(
                             imageVector = if (queueLocked) {
-                                androidx.compose.material.icons.Icons.Filled.Lock
+                                androidx.compose.material.icons.Icons.Filled.FilledLock
                             } else {
                                 androidx.compose.material.icons.Icons.Filled
-                                    .LockOpen
+                                    .FilledLockOpen
                             },
                             contentDescription = if (queueLocked) {
                                 "Queue locked. Tap to unlock"
@@ -1827,7 +1830,7 @@ fun PlayerControls(
                                     Icon(
                                         imageVector = androidx.compose
                                             .material.icons.Icons.Filled
-                                            .MusicNote,
+                                            .FilledMusicNote,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme
                                             .onSurfaceVariant
