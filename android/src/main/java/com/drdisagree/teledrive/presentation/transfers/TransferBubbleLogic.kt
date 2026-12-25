@@ -253,6 +253,30 @@ object TransferBubbleFit {
         )
     }
 
+    /**
+     * Fit scale for the paused/failed face: a 20dp icon over
+     * one text line ("1000 paused"), shrunk as one column by
+     * [fitScale] exactly like the counts face, so a large
+     * count never clips against the ring.
+     */
+    fun statusFaceScale(
+        textWidthDp: Float,
+        textHeightDp: Float,
+        iconSizeDp: Float = 20f,
+        gapDp: Float = 2f
+    ): Float {
+        val totalHeight = iconSizeDp + gapDp + textHeightDp
+        val iconCentre = -totalHeight / 2f + iconSizeDp / 2f
+        val textCentre = -totalHeight / 2f + iconSizeDp + gapDp +
+            textHeightDp / 2f
+        return fitScale(
+            listOf(
+                Line(iconSizeDp, iconCentre),
+                Line(textWidthDp, textCentre)
+            )
+        )
+    }
+
     /** Bounds of a centred text line, in bubble-box coordinates. */
     fun textLineRect(scaledWidthDp: Float, centerOffsetDp: Float, lineHeightDp: Float): Rect {
         val centre = TransferBubbleLayout.BUBBLE_SIZE_DP / 2f
@@ -710,6 +734,29 @@ fun transferRunningWaitingLabel(
 }
 
 /**
+ * Strip headline: the stage word ("Preparing…") leads, the
+ * exact running/waiting/paused/failed counts follow — the
+ * stage word alone hid how much work was behind it.
+ */
+fun stripHeadlineLabel(
+    stageLabel: String?,
+    running: Int,
+    waiting: Int,
+    paused: Int,
+    failed: Int = 0
+): String {
+    val counts = transferRunningWaitingLabel(
+        running = running, waiting = waiting,
+        paused = paused, failed = failed
+    )
+    return when {
+        stageLabel == null -> counts
+        running + waiting + paused + failed == 0 -> stageLabel
+        else -> "$stageLabel · $counts"
+    }
+}
+
+/**
  * What the bubble face shows in its centre (vc264): the tick
  * only when nothing is unfinished and nothing failed — a tick
  * over failed work would lie. Paused-only and failed-only get
@@ -794,6 +841,99 @@ fun clampWidgetInSafeArea(
         }
     }
     return BubbleOffset(x, y)
+}
+
+/**
+ * The hidden state's Show pill geometry. The pill is its own
+ * 68x36 widget while hidden: it drags clamped by its own
+ * size across the whole safe area, and converts to/from the
+ * face's anchor by relative position (fraction across each
+ * one's travel range). Clamping the pill by the face size
+ * pinned it in strip style — the 328dp strip's left edge
+ * only travels 0..32dp on a 360dp phone, so the pill could
+ * barely move sideways — and in bubble style it could never
+ * reach the safe top (the badge reserve held it 10dp down).
+ * Relative conversion keeps the spot's meaning both ways:
+ * pill hard right is face hard right, centred is centred,
+ * and the round trip is exact.
+ */
+object ShowPillLayout {
+
+    const val WIDTH_DP = 68f
+    const val HEIGHT_DP = 36f
+
+    /** The pill clamped into [safe] by its own size, clear of +. */
+    fun clampPill(offset: BubbleOffset, safe: WidgetSafeArea): BubbleOffset =
+        clampWidgetInSafeArea(offset, WIDTH_DP, HEIGHT_DP, safe)
+
+    /**
+     * Where the pill sits for a face resting at [face].
+     * [faceTopReserveDp]/[faceRightReserveDp] shrink the
+     * face's travel range (the bubble's badge overhang), so
+     * the face's highest/rightmost spot maps to the pill's.
+     */
+    fun pillOffsetForFace(
+        face: BubbleOffset,
+        faceWidthDp: Float,
+        faceHeightDp: Float,
+        safe: WidgetSafeArea,
+        faceTopReserveDp: Float = 0f,
+        faceRightReserveDp: Float = 0f
+    ): BubbleOffset = BubbleOffset(
+        x = mapRange(
+            face.x,
+            fromMin = safe.left,
+            fromMax = safe.right - faceWidthDp - faceRightReserveDp,
+            toMin = safe.left,
+            toMax = safe.right - WIDTH_DP
+        ),
+        y = mapRange(
+            face.y,
+            fromMin = safe.top + faceTopReserveDp,
+            fromMax = safe.bottom - faceHeightDp,
+            toMin = safe.top,
+            toMax = safe.bottom - HEIGHT_DP
+        )
+    )
+
+    /** The face anchor a pill resting at [pill] converts to. */
+    fun faceOffsetForPill(
+        pill: BubbleOffset,
+        faceWidthDp: Float,
+        faceHeightDp: Float,
+        safe: WidgetSafeArea,
+        faceTopReserveDp: Float = 0f,
+        faceRightReserveDp: Float = 0f
+    ): BubbleOffset = BubbleOffset(
+        x = mapRange(
+            pill.x,
+            fromMin = safe.left,
+            fromMax = safe.right - WIDTH_DP,
+            toMin = safe.left,
+            toMax = safe.right - faceWidthDp - faceRightReserveDp
+        ),
+        y = mapRange(
+            pill.y,
+            fromMin = safe.top,
+            fromMax = safe.bottom - HEIGHT_DP,
+            toMin = safe.top + faceTopReserveDp,
+            toMax = safe.bottom - faceHeightDp
+        )
+    )
+
+    private fun mapRange(
+        value: Float,
+        fromMin: Float,
+        fromMax: Float,
+        toMin: Float,
+        toMax: Float
+    ): Float {
+        val fromSpan = fromMax - fromMin
+        val toSpan = toMax - toMin
+        if (fromSpan <= 0f || toSpan <= 0f) return toMin
+        val fraction = ((value - fromMin) / fromSpan).coerceIn(0f, 1f)
+        return toMin + fraction * toSpan
+    }
 }
 
 /**
@@ -989,8 +1129,13 @@ fun migrateFamilyWidgetState(
         else -> TransferWidgetStyle.BUBBLE
     }
     val placement = placements[chosen]
+    // Blank/garbage enabled: vc263's hide wrote only the
+    // family placement (hidden=1), so the placement decides
+    // when one exists; legacy hidden is only the fallback
+    // when no placement was ever saved. Reading legacyHidden
+    // first resurrected a hidden widget on upgrade.
     val hidden = when {
-        enabledKinds.isEmpty() -> legacyHidden
+        enabledKinds.isEmpty() -> placement?.hidden ?: legacyHidden
         placement != null -> placement.hidden
         else -> false
     }

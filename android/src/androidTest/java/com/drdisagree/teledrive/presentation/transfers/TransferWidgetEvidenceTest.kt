@@ -32,7 +32,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.platform.app.InstrumentationRegistry
@@ -86,7 +89,8 @@ class TransferWidgetEvidenceTest {
         downDone: Int = 0,
         downLeft: Int = 0,
         upSpeed: Long = 0,
-        downSpeed: Long = 0
+        downSpeed: Long = 0,
+        stageLabel: String? = null
     ): TransferBubbleSummary {
         val counts = TransferProgressCounts(
             uploading = TransferDirectionCounts(upDone, upLeft),
@@ -111,7 +115,8 @@ class TransferWidgetEvidenceTest {
             anyRunning = running > 0,
             anyQueued = queued > 0,
             runningCount = running,
-            failedCount = failed
+            failedCount = failed,
+            stageLabel = stageLabel
         )
     }
 
@@ -144,6 +149,14 @@ class TransferWidgetEvidenceTest {
         )
         val paused = summary(paused = 4, upDone = 20, upLeft = 4)
         val failed = summary(failed = 2)
+        // Large counts must fit-scale inside the ring, whole.
+        val pausedLarge = summary(paused = 1000, upDone = 20, upLeft = 1000)
+        val failedLarge = summary(failed = 1000)
+        // Stage word leads, exact counts follow.
+        val stripStage = summary(
+            running = 2, queued = 119, upDone = 12, upLeft = 119,
+            stageLabel = "Preparing…"
+        )
         val scenes = listOf(
             Scene("bubble-idle-tick", TransferWidgetStyle.BUBBLE, idle),
             Scene("bubble-uploading", TransferWidgetStyle.BUBBLE, uploading),
@@ -151,6 +164,12 @@ class TransferWidgetEvidenceTest {
             Scene("bubble-both-badge-1242", TransferWidgetStyle.BUBBLE, both),
             Scene("bubble-paused", TransferWidgetStyle.BUBBLE, paused),
             Scene("bubble-failed", TransferWidgetStyle.BUBBLE, failed),
+            Scene(
+                "bubble-paused-1000", TransferWidgetStyle.BUBBLE, pausedLarge
+            ),
+            Scene(
+                "bubble-failed-1000", TransferWidgetStyle.BUBBLE, failedLarge
+            ),
             Scene(
                 "bubble-hidden-show", TransferWidgetStyle.BUBBLE, uploading,
                 hidden = true
@@ -174,6 +193,7 @@ class TransferWidgetEvidenceTest {
                 downloading
             ),
             Scene("strip-both", TransferWidgetStyle.BOTTOM_STRIP, both),
+            Scene("strip-stage", TransferWidgetStyle.BOTTOM_STRIP, stripStage),
             Scene("strip-paused", TransferWidgetStyle.BOTTOM_STRIP, paused),
             Scene("strip-failed", TransferWidgetStyle.BOTTOM_STRIP, failed),
             Scene(
@@ -227,6 +247,91 @@ class TransferWidgetEvidenceTest {
         }
     }
 
+
+    @Test
+    fun captureShowPillTravel() {
+        // Strip style hidden: the pill seeds centred (relative
+        // position of the centred strip) and drags by its own
+        // size to both screen edges — before the fix it was
+        // clamped by the 328dp strip width and barely moved.
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore = PreferenceDataStoreFactory.createWithPath(
+            scope = scope,
+            produceFile = {
+                File(folder.root, "pill.preferences_pb").toOkioPath()
+            }
+        )
+        val store = AndroidTransferBubbleStore(dataStore, scope)
+        runBlocking {
+            withTimeout(5_000) { store.loaded.first { it } }
+        }
+        store.setWidgetStyle(TransferWidgetStyle.BOTTOM_STRIP)
+        store.setHidden(true)
+        composeRule.setContent {
+            MaterialTheme(colorScheme = lightColorScheme()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Box(Modifier.fillMaxSize()) {
+                        FakeListWithChrome(viewerOpen = false)
+                        TransferWidgetShell(
+                            store = store,
+                            summary = summary(
+                                running = 6, queued = 119,
+                                upDone = 12, upLeft = 119
+                            ),
+                            mediaViewerOpen = false,
+                            onOpenTransfers = {}
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(300)
+        saveEvidenceScreenshot("strip-hidden-show-centre.png")
+        val pill = composeRule.onNodeWithContentDescription(
+            "Show transfer widget", substring = true
+        )
+        val centre = pill.fetchSemanticsNode().boundsInRoot
+        pill.performTouchInput {
+            swipe(
+                start = center,
+                end = center + androidx.compose.ui.geometry.Offset(900f, 0f),
+                durationMillis = 500
+            )
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(200)
+        val right = composeRule.onNodeWithContentDescription(
+            "Show transfer widget", substring = true
+        ).fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "pill must travel right: $centre -> $right",
+            right.left > centre.left + 100f
+        )
+        saveEvidenceScreenshot("strip-hidden-show-right.png")
+        composeRule.onNodeWithContentDescription(
+            "Show transfer widget", substring = true
+        ).performTouchInput {
+            swipe(
+                start = center,
+                end = center + androidx.compose.ui.geometry.Offset(-1800f, 0f),
+                durationMillis = 500
+            )
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(200)
+        val left = composeRule.onNodeWithContentDescription(
+            "Show transfer widget", substring = true
+        ).fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "pill must travel left: $right -> $left",
+            left.left < centre.left - 100f
+        )
+        saveEvidenceScreenshot("strip-hidden-show-left.png")
+    }
 
     @Test
     fun captureWidgetLandscape() {

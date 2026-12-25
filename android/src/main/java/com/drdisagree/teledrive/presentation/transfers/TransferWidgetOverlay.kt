@@ -43,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,6 +56,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -188,6 +190,12 @@ internal fun TransferWidgetShell(
         }
     }
     val drag = remember { BubbleDragSession() }
+    // The Show pill's own resting spot while hidden. It is
+    // seeded from the face anchor when hiding starts and
+    // converts back to the face anchor on release/show, so
+    // the pill drags by its own 68x36 size across the whole
+    // safe area instead of the face's travel range.
+    var showPillRaw by remember { mutableStateOf<BubbleOffset?>(null) }
 
     BoxWithConstraints(
         Modifier
@@ -296,6 +304,92 @@ internal fun TransferWidgetShell(
             )
         }
 
+        fun faceWidthDp(): Float = when (style) {
+            TransferWidgetStyle.BUBBLE ->
+                TransferBubbleLayout.BUBBLE_SIZE_DP
+            TransferWidgetStyle.BOTTOM_STRIP ->
+                TransferStripLayout.stripWidth(safe.width)
+        }
+
+        fun faceHeightDp(): Float = when (style) {
+            TransferWidgetStyle.BUBBLE ->
+                TransferBubbleLayout.BUBBLE_SIZE_DP
+            TransferWidgetStyle.BOTTOM_STRIP ->
+                TransferStripLayout.BAR_HEIGHT_DP
+        }
+
+        fun faceReserveDp(): Float = when (style) {
+            // The badge overhang reserves the bubble's top
+            // and right travel; the strip has no reserve.
+            TransferWidgetStyle.BUBBLE ->
+                TransferBubbleFit.BADGE_OVERHANG_DP
+            TransferWidgetStyle.BOTTOM_STRIP -> 0f
+        }
+
+        fun faceEffective(): BubbleOffset = when (style) {
+            TransferWidgetStyle.BUBBLE -> bubbleEffective()
+            TransferWidgetStyle.BOTTOM_STRIP -> stripEffective()
+        }
+
+        fun pillForFace(): BubbleOffset = ShowPillLayout.clampPill(
+            ShowPillLayout.pillOffsetForFace(
+                faceEffective(), faceWidthDp(), faceHeightDp(), safe,
+                faceTopReserveDp = faceReserveDp(),
+                faceRightReserveDp = faceReserveDp()
+            ),
+            safe
+        )
+
+        fun pillEffective(): BubbleOffset =
+            ShowPillLayout.clampPill(showPillRaw ?: pillForFace(), safe)
+
+        /** Converts the pill spot back onto the face anchor. */
+        fun applyPillToFace(pill: BubbleOffset) {
+            val face = clampWidgetInSafeArea(
+                ShowPillLayout.faceOffsetForPill(
+                    pill, faceWidthDp(), faceHeightDp(), safe,
+                    faceTopReserveDp = faceReserveDp(),
+                    faceRightReserveDp = faceReserveDp()
+                ),
+                faceWidthDp(), faceHeightDp(), safe
+            )
+            when (style) {
+                TransferWidgetStyle.BUBBLE -> bubbleRaw = face
+                TransferWidgetStyle.BOTTOM_STRIP -> stripDelta =
+                    TransferStripLayout.deltaForOffset(
+                        BubbleOffset(face.x - safe.left, face.y - safe.top),
+                        safe.width, safe.height
+                    )
+            }
+        }
+
+        fun persistFace() {
+            when (style) {
+                TransferWidgetStyle.BUBBLE -> {
+                    val pos = bubbleEffective()
+                    store.savePosition(pos.x, pos.y)
+                }
+                TransferWidgetStyle.BOTTOM_STRIP ->
+                    stripDelta?.let { delta ->
+                        store.saveStripPosition(delta.x, delta.y)
+                    }
+            }
+        }
+
+        // Seed the pill from the face anchor when hiding
+        // starts (including a restart that loads hidden);
+        // showing clears it so the next hide re-seeds from
+        // wherever the face rests then. A style switch while
+        // hidden keeps the pill where the user put it — Show
+        // converts it onto the new style's anchor.
+        LaunchedEffect(hidden) {
+            if (hidden) {
+                if (showPillRaw == null) showPillRaw = pillForFace()
+            } else {
+                showPillRaw = null
+            }
+        }
+
         when (
             bubbleVisibility(
                 enabled = true,
@@ -305,71 +399,44 @@ internal fun TransferWidgetShell(
         ) {
             BubbleVisibility.GONE -> Unit
             BubbleVisibility.SHOW -> {
-                // One anchor: the pill sits at the widget's
-                // top-left; dragging it moves the widget's
-                // anchor, tapping it opens the widget there.
-                val anchor = when (style) {
-                    TransferWidgetStyle.BUBBLE -> bubbleEffective()
-                    TransferWidgetStyle.BOTTOM_STRIP -> stripEffective()
-                }
+                // The pill rests at its own spot, seeded from
+                // the face anchor; dragging moves the pill by
+                // its own size, and release/show converts the
+                // spot back onto the face anchor (relative
+                // position, so strip style keeps its meaning
+                // even though the strip itself barely travels
+                // sideways on a phone).
                 ShowPill(
-                    offset = clampWidgetInSafeArea(
-                        anchor, SHOW_PILL_WIDTH_DP, SHOW_PILL_HEIGHT_DP, safe
-                    ),
+                    offset = pillEffective(),
                     accent = accent,
                     onDragStart = {
                         bubbleApplied = true
                         stripApplied = true
-                        drag.begin(anchor)
+                        drag.begin(pillEffective())
                     },
                     onDragDelta = { dx, dy ->
-                        when (style) {
-                            TransferWidgetStyle.BUBBLE -> moveBubbleBy(dx, dy)
-                            TransferWidgetStyle.BOTTOM_STRIP ->
-                                moveStripBy(dx, dy)
-                        }
+                        val current = pillEffective()
+                        showPillRaw = ShowPillLayout.clampPill(
+                            BubbleOffset(current.x + dx, current.y + dy),
+                            safe
+                        )
                     },
                     onDragFinished = {
-                        drag.complete(
-                            when (style) {
-                                TransferWidgetStyle.BUBBLE ->
-                                    bubbleEffective()
-                                TransferWidgetStyle.BOTTOM_STRIP ->
-                                    stripEffective()
-                            }
-                        )?.let {
-                            when (style) {
-                                TransferWidgetStyle.BUBBLE -> {
-                                    val pos = bubbleEffective()
-                                    store.savePosition(pos.x, pos.y)
-                                }
-                                TransferWidgetStyle.BOTTOM_STRIP ->
-                                    stripDelta?.let { delta ->
-                                        store.saveStripPosition(
-                                            delta.x, delta.y
-                                        )
-                                    }
-                            }
+                        drag.complete(pillEffective())?.let { pill ->
+                            applyPillToFace(pill)
+                            persistFace()
                         }
                     },
                     onDragCancelled = {
                         drag.cancel()?.let { restore ->
-                            when (style) {
-                                TransferWidgetStyle.BUBBLE ->
-                                    bubbleRaw = restore
-                                TransferWidgetStyle.BOTTOM_STRIP ->
-                                    stripDelta =
-                                        TransferStripLayout.deltaForOffset(
-                                            BubbleOffset(
-                                                restore.x - safe.left,
-                                                restore.y - safe.top
-                                            ),
-                                            safe.width, safe.height
-                                        )
-                            }
+                            showPillRaw = restore
                         }
                     },
-                    onClick = { store.setHidden(false) }
+                    onClick = {
+                        applyPillToFace(pillEffective())
+                        persistFace()
+                        store.setHidden(false)
+                    }
                 )
             }
             BubbleVisibility.FACE -> when (style) {
@@ -432,9 +499,6 @@ internal fun TransferWidgetShell(
     }
 }
 
-private const val SHOW_PILL_WIDTH_DP = 68f
-private const val SHOW_PILL_HEIGHT_DP = 36f
-
 /**
  * Drag-vs-tap-vs-long-press for the pair, the pre-family
  * gesture: movement past the touch slop is a drag (the
@@ -449,6 +513,7 @@ private const val SHOW_PILL_HEIGHT_DP = 36f
  * state, which is exactly how the family widgets became
  * immovable.
  */
+@Composable
 private fun Modifier.widgetGestures(
     onDragStart: () -> Unit,
     onDragDelta: (Float, Float) -> Unit,
@@ -456,70 +521,93 @@ private fun Modifier.widgetGestures(
     onDragCancelled: () -> Unit,
     onClick: () -> Unit,
     onLongPress: () -> Unit
-): Modifier = pointerInput(Unit) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = true)
-        down.consume()
-        var dragged = false
-        var longPressed = false
-        var upChange: PointerInputChange? = null
-        var cancelled = false
-        val downWallTime = System.currentTimeMillis()
-        while (true) {
-            val remaining = viewConfiguration.longPressTimeoutMillis -
-                (System.currentTimeMillis() - downWallTime)
-            val event = if (!dragged && !longPressed && remaining > 0) {
-                withTimeoutOrNull(remaining) { awaitPointerEvent() }
-            } else {
-                awaitPointerEvent()
-            }
-            if (event == null) {
-                // Held still past the long-press timeout.
-                longPressed = true
-                onLongPress()
-                continue
-            }
-            val change = event.changes.firstOrNull { it.id == down.id }
-            if (change == null) {
-                cancelled = true
-                break
-            }
-            if (!change.pressed) {
-                // A hold that produced no move events (and no
-                // timeout wakeup) still counts as a long-press
-                // by event time, never as a tap.
-                if (!dragged && !longPressed &&
-                    change.uptimeMillis - down.uptimeMillis >=
-                    viewConfiguration.longPressTimeoutMillis
-                ) {
-                    longPressed = true
-                    onLongPress()
+): Modifier {
+    // The gesture coroutine outlives recompositions
+    // (pointerInput(Unit) never restarts), so every callback
+    // is read through rememberUpdatedState: rotation,
+    // keyboard, chrome changes and a style switch while
+    // hidden must drag against the current safe area / style
+    // / anchor, never the values captured when the widget
+    // first composed.
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDragDelta by rememberUpdatedState(onDragDelta)
+    val currentOnDragFinished by rememberUpdatedState(onDragFinished)
+    val currentOnDragCancelled by rememberUpdatedState(onDragCancelled)
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnLongPress by rememberUpdatedState(onLongPress)
+    return pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = true)
+            down.consume()
+            var dragged = false
+            var longPressed = false
+            var upChange: PointerInputChange? = null
+            var cancelled = false
+            val downWallTime = System.currentTimeMillis()
+            while (true) {
+                val remaining = viewConfiguration.longPressTimeoutMillis -
+                    (System.currentTimeMillis() - downWallTime)
+                val event = if (!dragged && !longPressed && remaining > 0) {
+                    withTimeoutOrNull(remaining) { awaitPointerEvent() }
+                } else {
+                    awaitPointerEvent()
                 }
-                upChange = change
-                break
+                if (event == null) {
+                    // Held still past the long-press timeout.
+                    longPressed = true
+                    currentOnLongPress()
+                    continue
+                }
+                val change = event.changes.firstOrNull { it.id == down.id }
+                if (change == null) {
+                    cancelled = true
+                    break
+                }
+                if (!change.pressed) {
+                    // A hold that produced no move events (and no
+                    // timeout wakeup) still counts as a long-press
+                    // by event time, never as a tap.
+                    if (!dragged && !longPressed &&
+                        change.uptimeMillis - down.uptimeMillis >=
+                        viewConfiguration.longPressTimeoutMillis
+                    ) {
+                        longPressed = true
+                        currentOnLongPress()
+                    }
+                    upChange = change
+                    break
+                }
+                if (longPressed) continue
+                val delta = change.position - change.previousPosition
+                if (!dragged &&
+                    (change.position - down.position).getDistance() >
+                    viewConfiguration.touchSlop
+                ) {
+                    dragged = true
+                    currentOnDragStart()
+                    // The accumulated pre-slop displacement lands
+                    // with the first drag step, so the widget
+                    // starts under the finger instead of lagging
+                    // a touch-slop behind it for the whole drag.
+                    val accumulated = change.position - down.position
+                    currentOnDragDelta(
+                        accumulated.x / density, accumulated.y / density
+                    )
+                    change.consume()
+                } else if (dragged && delta != Offset.Zero) {
+                    currentOnDragDelta(delta.x / density, delta.y / density)
+                    change.consume()
+                }
             }
-            if (longPressed) continue
-            val delta = change.position - change.previousPosition
-            if (!dragged &&
-                (change.position - down.position).getDistance() >
-                viewConfiguration.touchSlop
-            ) {
-                dragged = true
-                onDragStart()
+            when {
+                cancelled -> if (dragged) currentOnDragCancelled()
+                upChange != null -> when {
+                    dragged -> currentOnDragFinished()
+                    longPressed -> Unit
+                    else -> currentOnClick()
+                }
+                else -> Unit
             }
-            if (dragged && delta != Offset.Zero) {
-                onDragDelta(delta.x / density, delta.y / density)
-                change.consume()
-            }
-        }
-        when {
-            cancelled -> if (dragged) onDragCancelled()
-            upChange != null -> when {
-                dragged -> onDragFinished()
-                longPressed -> Unit
-                else -> onClick()
-            }
-            else -> Unit
         }
     }
 }
@@ -587,6 +675,10 @@ private fun TransferBubble(
             .semantics {
                 contentDescription = description
                 role = Role.Button
+                onClick(label = "Open Transfers") {
+                    onClick()
+                    true
+                }
                 onLongClick(label = hideLabel) {
                     onLongPress()
                     true
@@ -634,43 +726,16 @@ private fun TransferBubble(
                             .size(26.dp),
                         tint = primary
                     )
-                    BubbleFace.PAUSED -> Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(
-                            Icons.Filled.Pause,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                            tint = primary
-                        )
-                        Text(
-                            text = "${summary.pausedCount} paused",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    BubbleFace.FAILED -> Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(
-                            Icons.Filled.Warning,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                        Text(
-                            text = "${summary.failedCount} failed",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.error,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
+                    BubbleFace.PAUSED -> BubbleStatusFace(
+                        icon = Icons.Filled.Pause,
+                        text = "${summary.pausedCount} paused",
+                        color = primary
+                    )
+                    BubbleFace.FAILED -> BubbleStatusFace(
+                        icon = Icons.Filled.Warning,
+                        text = "${summary.failedCount} failed",
+                        color = MaterialTheme.colorScheme.error
+                    )
                     BubbleFace.COUNTS ->
                         BubbleCountText(summary, primary, secondary)
                 }
@@ -707,6 +772,59 @@ private fun TransferBubble(
                 )
             }
         }
+    }
+}
+
+/**
+ * The paused/failed face: icon over one count line, measured
+ * and shrunk as one column by
+ * [TransferBubbleFit.statusFaceScale] exactly like the counts
+ * face, so "1000 paused" stays whole inside the ring instead
+ * of clipping at fixed type size.
+ */
+@Composable
+private fun BubbleStatusFace(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    text: String,
+    color: androidx.compose.ui.graphics.Color
+) {
+    val style = MaterialTheme.typography.labelSmall.copy(
+        fontWeight = FontWeight.Bold
+    )
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val measured = textMeasurer.measure(
+        text = androidx.compose.ui.text.AnnotatedString(text),
+        style = style,
+        maxLines = 1,
+        softWrap = false
+    )
+    val scale = TransferBubbleFit.statusFaceScale(
+        textWidthDp = measured.size.width / density.density,
+        textHeightDp = measured.size.height / density.density
+    )
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            modifier = Modifier.size((20f * scale).dp),
+            tint = color
+        )
+        Text(
+            text = text,
+            style = style.copy(
+                fontSize = style.fontSize * scale,
+                lineHeight = style.lineHeight * scale
+            ),
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(top = (2f * scale).dp)
+        )
     }
 }
 
@@ -908,6 +1026,10 @@ private fun TransferStrip(
             .semantics {
                 contentDescription = description
                 role = Role.Button
+                onClick(label = "Open Transfers") {
+                    onClick()
+                    true
+                }
                 onLongClick(label = hideLabel) {
                     onLongPress()
                     true
@@ -954,7 +1076,8 @@ private fun TransferStrip(
                 // Running is running only: queued+running+paused
                 // labelled "active" read as that many uploads at
                 // once. Paused/failed ride along in words.
-                text = summary.stageLabel ?: transferRunningWaitingLabel(
+                text = stripHeadlineLabel(
+                    stageLabel = summary.stageLabel,
                     running = summary.runningCount,
                     waiting = summary.queuedCount,
                     paused = summary.pausedCount,
@@ -988,11 +1111,11 @@ private fun TransferStrip(
             Box(
                 modifier = Modifier
                     .size(36.dp)
-                    .clickable(onClick = onHide)
-                    .semantics {
+                    .semantics(mergeDescendants = true) {
                         contentDescription = "Hide transfer widget"
                         role = Role.Button
-                    },
+                    }
+                    .clickable(onClick = onHide),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -1030,7 +1153,7 @@ private fun ShowPill(
                     (offset.y * density).roundToInt()
                 )
             }
-            .size(SHOW_PILL_WIDTH_DP.dp, SHOW_PILL_HEIGHT_DP.dp)
+            .size(ShowPillLayout.WIDTH_DP.dp, ShowPillLayout.HEIGHT_DP.dp)
             .widgetGestures(
                 onDragStart, onDragDelta, onDragFinished,
                 onDragCancelled, onClick,
@@ -1042,6 +1165,10 @@ private fun ShowPill(
                     "Show transfer widget. Tap to show it here. " +
                         "Drag to move it."
                 role = Role.Button
+                onClick(label = "Show transfer widget") {
+                    onClick()
+                    true
+                }
             },
         shape = RoundedCornerShape(percent = 50),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
