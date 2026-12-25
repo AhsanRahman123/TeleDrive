@@ -61,26 +61,29 @@ class BottomStackInsetTest {
     }
 
     @Test
-    fun `widget clearance comes from actual bounds, not a fixed reserve`() {
-        // vc263: coordinator publishes the measured clearance;
-        // no widget in the bottom zone means zero, and a quiet
-        // idle widget reserves only its own height.
+    fun `widget clearance reserves the bubble dock above the inset`() {
+        // vc264 restored pair: nav-visible inset 88, bubble dock
+        // top 252 above the window bottom, clearance 168 floor.
         assertEquals(
-            0.dp,
+            168.dp,
             transferBubbleDockClearance(88.dp, bubblePresent = true)
         )
+        // Nav-hidden inset 0: the full dock height is reserved.
         assertEquals(
-            68.dp,
+            256.dp,
+            transferBubbleDockClearance(0.dp, bubblePresent = true)
+        )
+        // Mini-player lifts the bubble and the reserve with it.
+        assertEquals(
+            168.dp,
             transferBubbleDockClearance(
-                88.dp, bubblePresent = true, actualClearanceDp = 68f
+                200.dp, bubblePresent = true, miniVisible = true
             )
         )
-        // No widget present: nothing, whatever was published.
+        // No widget present: nothing reserved.
         assertEquals(
             0.dp,
-            transferBubbleDockClearance(
-                88.dp, bubblePresent = false, actualClearanceDp = 68f
-            )
+            transferBubbleDockClearance(88.dp, bubblePresent = false)
         )
     }
 }

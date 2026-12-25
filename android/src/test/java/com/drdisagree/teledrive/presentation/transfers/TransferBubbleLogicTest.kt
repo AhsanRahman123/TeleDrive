@@ -1,6 +1,7 @@
 package com.drdisagree.teledrive.presentation.transfers
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
 import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.domain.model.TransferType
@@ -169,7 +170,7 @@ class TransferBubbleLogicTest {
     @Test
     fun `summary of an idle state reports no progress and is not cancellable`() {
         // vc212: idle used to report overallProgress 1f ("complete"), which the
-        // panel header rendered as a stale "100%" over an empty queue. Idle
+        // face rendered as a stale "100%" over an empty queue. Idle
         // now reports 0f and hasOverallProgress false, so the header shows
         // no percentage at all.
         val summary = summarizeTransfers(TransfersUiState(loading = false), nowMillis = 0)
@@ -205,169 +206,8 @@ class TransferBubbleLogicTest {
     fun `visibility priority is switch, then fullscreen, then user hide`() {
         assertEquals(BubbleVisibility.GONE, bubbleVisibility(false, false, false))
         assertEquals(BubbleVisibility.GONE, bubbleVisibility(true, true, false))
-        assertEquals(BubbleVisibility.TAB, bubbleVisibility(true, false, true))
-        assertEquals(BubbleVisibility.BUBBLE, bubbleVisibility(true, false, false))
-    }
-
-    @Test
-    fun `panel open hides the bubble - exactly one overall surface`() {
-        // vc191 S11 (Note 13): with the panel open the visibility decision is
-        // PANEL (panel only) — never BUBBLE, which previously composed panel AND
-        // bubble together, the bubble drawn over the panel's controls.
-        assertEquals(
-            BubbleVisibility.PANEL,
-            bubbleVisibility(enabled = true, fullscreen = false, userHidden = false, panelOpen = true)
-        )
-        // The higher priorities still win over an open panel.
-        assertEquals(
-            BubbleVisibility.GONE,
-            bubbleVisibility(enabled = false, fullscreen = false, userHidden = false, panelOpen = true)
-        )
-        assertEquals(
-            BubbleVisibility.GONE,
-            bubbleVisibility(enabled = true, fullscreen = true, userHidden = false, panelOpen = true)
-        )
-        assertEquals(
-            BubbleVisibility.TAB,
-            bubbleVisibility(enabled = true, fullscreen = false, userHidden = true, panelOpen = true)
-        )
-        // Panel closed: unchanged pre-vc191 behaviour.
-        assertEquals(
-            BubbleVisibility.BUBBLE,
-            bubbleVisibility(enabled = true, fullscreen = false, userHidden = false, panelOpen = false)
-        )
-    }
-
-    @Test
-    fun `queue totals parts carry the field values and no text arrows`() {
-        // vc212 garble root cause: the fragments in every field recording of
-        // this line ("ij 331.5 MB ʹ 46.8 MB" in vc191, "ij 9.9 GB ′ 167.4 MB"
-        // in vc211) sit at the positions of the unicode arrows U+2191/U+2193
-        // the old queueTotalsLine embedded as TEXT — the widget's only
-        // text-drawn arrows; all Icon arrows render cleanly on the same
-        // screens. The totals path therefore supplies byte strings ONLY:
-        // both field values intact, and no arrow glyph for the text layout
-        // to break (the composable draws the arrows as Material Icons).
-        val uploaded = 347_634_176L // exactly 331.5 MiB
-        val downloaded = 49_073_357L // 46.8 MiB to one decimal
-        val (up, down) = queueTotalsParts(uploaded, downloaded)
-        assertEquals("331.5 MB", up)
-        assertEquals("46.8 MB", down)
-        // Zero and GB-scale values go through the same path cleanly.
-        assertEquals("0 B" to "0 B", queueTotalsParts(0L, 0L))
-        assertEquals(
-            "1.0 GB" to "512.0 MB",
-            queueTotalsParts(1_073_741_824L, 536_870_912L)
-        )
-        // The vc211 screenshot's own totals, byte-exact through the path.
-        assertEquals(
-            "9.9 GB" to "167.4 MB",
-            queueTotalsParts(10_630_000_000L, 175_500_000L)
-        )
-        // No text arrow can reach the line from this path, at any magnitude.
-        for (value in listOf(0L, 1L, 999L, 1_048_576L, 10_630_000_000L)) {
-            val (u, d) = queueTotalsParts(value, value)
-            assertFalse(u.contains('↑'))
-            assertFalse(u.contains('↓'))
-            assertFalse(d.contains('↑'))
-            assertFalse(d.contains('↓'))
-        }
-    }
-
-    @Test
-    fun `strip bar is never composed while its panel is open`() {
-        // vc212: the strip shell follows the bubble shell's PANEL rule —
-        // panel open means the bar is not composed at all, so the bar can
-        // never draw over the panel's "Open Transfers" button (the vc211
-        // screenshot's cut-in-half button).
-        assertFalse(TransferStripLayout.stripBarVisible(panelOpen = true, userHidden = false))
-        assertFalse(TransferStripLayout.stripBarVisible(panelOpen = true, userHidden = true))
-        assertFalse(TransferStripLayout.stripBarVisible(panelOpen = false, userHidden = true))
-        assertTrue(TransferStripLayout.stripBarVisible(panelOpen = false, userHidden = false))
-    }
-
-    @Test
-    fun `strip panel stays above the strip band anchored and dragged`() {
-        // vc212 geometry pin: with the panel budget the strip shell hands
-        // the panel (panelWindowHeight), the panel's bottom edge — anchored
-        // OR dragged fully down against its clamp — stays at or above the
-        // strip's top edge minus the panel gap, at every window size. The
-        // same drag under the OLD full-height budget lands the panel's
-        // bottom at windowHeight - margin, INSIDE the strip band: that
-        // contrast is the defect, pinned so it cannot silently return.
-        val margin = TransferBubbleLayout.PANEL_MARGIN_DP
-        for (windowHeight in listOf(500f, 620f, 720f, 900f)) {
-            val windowWidth = 400f
-            val strip = TransferStripLayout.stripOffset(windowWidth, windowHeight)
-            val panelWidth = TransferStripLayout.stripWidth(windowWidth)
-            val budget = TransferStripLayout.panelWindowHeight(windowHeight)
-            assertEquals(
-                windowHeight - TransferStripLayout.BAR_HEIGHT_DP -
-                    TransferStripLayout.BOTTOM_MARGIN_DP - TransferStripLayout.PANEL_GAP_DP,
-                budget, 0.001f
-            )
-            for (panelHeight in listOf(200f, 341f, budget - 2 * margin)) {
-                val anchor = TransferStripLayout.panelOffset(
-                    strip = strip, panelWidth = panelWidth, panelHeight = panelHeight,
-                    windowWidth = windowWidth, windowHeight = windowHeight
-                )
-                // Anchored: bottom sits exactly one gap above the strip.
-                assertEquals(
-                    strip.y - TransferStripLayout.PANEL_GAP_DP,
-                    anchor.y + panelHeight, 0.001f
-                )
-                // Dragged down against its clamp under the vc212 budget:
-                // still disjoint. (The delta is a realistic drag distance —
-                // an absurd one is rejected by sanitizePanelDelta to the
-                // anchor, which is disjoint by the assertion above.)
-                val dragged = TransferPanelLayout.resolvePanelOffset(
-                    anchor = anchor, delta = BubbleOffset(0f, 100f),
-                    panelWidth = panelWidth, panelHeight = panelHeight,
-                    windowWidth = windowWidth, windowHeight = budget
-                )
-                assertTrue(dragged.y + panelHeight <= strip.y - TransferStripLayout.PANEL_GAP_DP)
-                // Planted-failure contrast: the pre-vc212 full-height budget
-                // lets the same drag put the panel bottom inside the strip
-                // band (bottom = windowHeight - margin > strip top).
-                val draggedOld = TransferPanelLayout.resolvePanelOffset(
-                    anchor = anchor, delta = BubbleOffset(0f, 100f),
-                    panelWidth = panelWidth, panelHeight = panelHeight,
-                    windowWidth = windowWidth, windowHeight = windowHeight
-                )
-                assertEquals(windowHeight - margin, draggedOld.y + panelHeight, 0.001f)
-                assertTrue(draggedOld.y + panelHeight > strip.y)
-            }
-        }
-    }
-
-    @Test
-    fun `panel row order is stable while progress changes`() {
-        // vc191 S11: the shared state arrives progress-descending (the Transfers
-        // screen's order), so as progress ticks the panel's rows reshuffled.
-        // panelListedTasks must keep (createdAt, id) order regardless of the
-        // progress values in the incoming lists.
-        fun stateWith(upTransferred: Long, downTransferred: Long) = TransfersUiState(
-            active = listOf(
-                task("down", TransferType.DOWNLOAD, TransferState.RUNNING, 300, downTransferred)
-                    .copy(createdAt = 2),
-                task("up", TransferType.UPLOAD, TransferState.RUNNING, 200, upTransferred)
-                    .copy(createdAt = 1)
-            ),
-            paused = listOf(
-                task("paused", TransferType.DOWNLOAD, TransferState.PAUSED, 100, 40)
-                    .copy(createdAt = 3)
-            ),
-            activeTotal = 2,
-            pausedTotal = 1,
-            completedTotal = 0,
-            loading = false
-        )
-        val early = panelListedTasks(stateWith(upTransferred = 10, downTransferred = 290))
-        val late = panelListedTasks(stateWith(upTransferred = 190, downTransferred = 20))
-        assertEquals(listOf("up", "down", "paused"), early.map { it.id })
-        assertEquals(early.map { it.id }, late.map { it.id })
-        // Content is complete: nothing dropped, nothing added.
-        assertEquals(3, early.size)
+        assertEquals(BubbleVisibility.SHOW, bubbleVisibility(true, false, true))
+        assertEquals(BubbleVisibility.FACE, bubbleVisibility(true, false, false))
     }
 
     @Test
@@ -396,7 +236,7 @@ class TransferBubbleLogicTest {
     }
 
     @Test
-    fun `fullscreen hides the widget even when the user had it collapsed to the tab`() {
+    fun `fullscreen hides the widget even when the user had it collapsed to the Show pill`() {
         // vc188 Note 8: BubbleShell now feeds bubbleVisibility with the
         // viewer-presence signal as `fullscreen`; fullscreen must beat the
         // user-hide tab so no handle survives over a media viewer.
@@ -545,25 +385,6 @@ class TransferBubbleLogicTest {
     }
 
     @Test
-    fun `strip panel follows the bar and matches the old anchor at the default spot`() {
-        // vc208 F3: at the default spot the panel lands exactly where the
-        // pre-drag placement put it; after a drag it follows the bar.
-        val legacy = TransferStripLayout.panelOffset(300f, 300f, 400f, 800f)
-        val atDefault = TransferStripLayout.panelOffset(
-            strip = TransferStripLayout.stripOffset(400f, 800f),
-            panelWidth = 300f, panelHeight = 300f,
-            windowWidth = 400f, windowHeight = 800f
-        )
-        assertEquals(legacy, atDefault)
-        val movedUp = TransferStripLayout.panelOffset(
-            strip = BubbleOffset(16f, 400f),
-            panelWidth = 300f, panelHeight = 300f,
-            windowWidth = 400f, windowHeight = 800f
-        )
-        assertEquals(400f - TransferStripLayout.PANEL_GAP_DP - 300f, movedUp.y, 0.001f)
-    }
-
-    @Test
     fun `color presets resolve like windows`() {
         assertNull(widgetAccent(TransferWidgetColor.APP_ACCENT))
         assertEquals(
@@ -644,128 +465,6 @@ class TransferBubbleLogicTest {
         }
     }
 
-    // --- vc210: the OPENED panel's own drag (TransferPanelLayout) ---
-
-    private val panelAnchor = BubbleOffset(40f, 100f)
-
-    @Test
-    fun `panel clamp keeps the whole panel on screen at all four edges`() {
-        val margin = TransferBubbleLayout.PANEL_MARGIN_DP
-        val topLeft = TransferPanelLayout.clampPanelOffset(
-            -500f, -500f, 300f, 400f, 400f, 800f
-        )
-        assertEquals(margin, topLeft.x, 0.001f)
-        assertEquals(margin, topLeft.y, 0.001f)
-        val bottomRight = TransferPanelLayout.clampPanelOffset(
-            10_000f, 10_000f, 300f, 400f, 400f, 800f
-        )
-        assertEquals(400f - 300f - margin, bottomRight.x, 0.001f)
-        assertEquals(800f - 400f - margin, bottomRight.y, 0.001f)
-    }
-
-    @Test
-    fun `panel zero or missing delta is exactly the anchor`() {
-        assertEquals(
-            panelAnchor,
-            TransferPanelLayout.resolvePanelOffset(
-                panelAnchor, null, 300f, 400f, 400f, 800f
-            )
-        )
-        assertEquals(
-            panelAnchor,
-            TransferPanelLayout.resolvePanelOffset(
-                panelAnchor, BubbleOffset(0f, 0f), 300f, 400f, 400f, 800f
-            )
-        )
-    }
-
-    @Test
-    fun `panel stored delta beyond current bounds is re-clamped on restore`() {
-        val margin = TransferBubbleLayout.PANEL_MARGIN_DP
-        // Partly inside: re-clamped so the whole panel is on screen.
-        val partly = TransferPanelLayout.resolvePanelOffset(
-            panelAnchor, BubbleOffset(200f, 0f), 300f, 400f, 400f, 800f
-        )
-        assertEquals(400f - 300f - margin, partly.x, 0.001f)
-        assertEquals(panelAnchor.y, partly.y, 0.001f)
-        // Wholly outside: falls back to the anchor, never stranded off-screen.
-        val whollyOut = TransferPanelLayout.resolvePanelOffset(
-            panelAnchor, BubbleOffset(10_000f, 0f), 300f, 400f, 400f, 800f
-        )
-        assertEquals(panelAnchor, whollyOut)
-        // Corrupt (non-finite): falls back to the anchor too.
-        val corrupt = TransferPanelLayout.resolvePanelOffset(
-            panelAnchor, BubbleOffset(Float.NaN, Float.POSITIVE_INFINITY),
-            300f, 400f, 400f, 800f
-        )
-        assertEquals(panelAnchor, corrupt)
-    }
-
-    @Test
-    fun `panel delta round-trips through an effective offset`() {
-        val delta = BubbleOffset(20f, -30f)
-        val effective = TransferPanelLayout.resolvePanelOffset(
-            panelAnchor, delta, 300f, 400f, 400f, 800f
-        )
-        assertEquals(BubbleOffset(60f, 70f), effective)
-        assertEquals(
-            delta,
-            TransferPanelLayout.deltaForPanelOffset(effective, panelAnchor)
-        )
-        assertEquals(
-            effective,
-            TransferPanelLayout.resolvePanelOffset(
-                panelAnchor,
-                TransferPanelLayout.deltaForPanelOffset(effective, panelAnchor),
-                300f, 400f, 400f, 800f
-            )
-        )
-        // A drag step lands on the effective offset and stays clamped.
-        val moved = TransferPanelLayout.panelMovedBy(
-            effective, 10f, 10f, 300f, 400f, 400f, 800f
-        )
-        assertEquals(BubbleOffset(70f, 80f), moved)
-        val movedOut = TransferPanelLayout.panelMovedBy(
-            effective, 10_000f, 10_000f, 300f, 400f, 400f, 800f
-        )
-        assertEquals(400f - 300f - TransferBubbleLayout.PANEL_MARGIN_DP, movedOut.x, 0.001f)
-        assertEquals(800f - 400f - TransferBubbleLayout.PANEL_MARGIN_DP, movedOut.y, 0.001f)
-    }
-
-    @Test
-    fun `store round-trips the panel drag delta through datastore`() = runBlocking {
-        // vc210: the panel's persisted delta follows the strip delta's
-        // mechanism exactly — same store, float keys, fresh-store restore.
-        val storeDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-        val scope = CoroutineScope(storeDispatcher + SupervisorJob())
-        try {
-            val dataStore = PreferenceDataStoreFactory.createWithPath(scope = scope) {
-                File(folder.newFolder(), "settings.preferences_pb").toOkioPath()
-            }
-            val store = AndroidTransferBubbleStore(dataStore, scope)
-            assertNull(store.loadPanelDelta())
-
-            store.savePanelDelta(-18f, 42f)
-            withTimeout(STORE_ROUND_TRIP_TIMEOUT_MS) {
-                store.panelDelta.first { it == BubbleOffset(-18f, 42f) }
-            }
-            val fresh = AndroidTransferBubbleStore(dataStore, scope)
-            withTimeout(STORE_ROUND_TRIP_TIMEOUT_MS) {
-                fresh.panelDelta.first { it == BubbleOffset(-18f, 42f) }
-            }
-            assertEquals(BubbleOffset(-18f, 42f), fresh.loadPanelDelta())
-            // Independent keys: bubble position and strip delta undisturbed.
-            assertNull(fresh.loadPosition())
-            assertNull(fresh.loadStripPosition())
-            // A non-finite save is refused, like the other positions'.
-            store.savePanelDelta(0f, Float.NaN)
-            assertEquals(BubbleOffset(-18f, 42f), store.loadPanelDelta())
-        } finally {
-            scope.cancel()
-            storeDispatcher.close()
-        }
-    }
-
     // --- vc214: circular bubble restored — no dock, no pill, no hidden resting form ---
     //
     // Pranto rejected the vc211 edge-docked pill: the resting widget is the
@@ -807,4 +506,59 @@ class TransferBubbleLogicTest {
         assertEquals(moved, reapplied)
     }
 
+
+    @Test
+    fun `store migrates family state once and clears family keys`() = runBlocking {
+        val storeDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(storeDispatcher + SupervisorJob())
+        try {
+            val dataStore = PreferenceDataStoreFactory.createWithPath(scope = scope) {
+                File(folder.newFolder(), "settings.preferences_pb").toOkioPath()
+            }
+            // Seed vc263 family state: Capsule + Clean Card enabled,
+            // Capsule hidden, Clean Card visible low-centre, green card.
+            dataStore.edit { prefs ->
+                prefs[AndroidTransferBubbleStore.KEY_FAMILY_ENABLED] =
+                    "CLEAN_CARD,CAPSULE"
+                prefs[AndroidTransferBubbleStore.KEY_FAMILY_PLACEMENTS] =
+                    "CAPSULE=0.8,0.7,1;CLEAN_CARD=0.5,0.92,0"
+                prefs[AndroidTransferBubbleStore.KEY_FAMILY_COLOURS] =
+                    "CLEAN_CARD=4,0,0,AUTO"
+            }
+            val store = AndroidTransferBubbleStore(dataStore, scope)
+            withTimeout(STORE_ROUND_TRIP_TIMEOUT_MS) {
+                store.loaded.first { it }
+            }
+            // Visible Clean Card wins over hidden Capsule: strip,
+            // shown, green.
+            assertEquals(TransferWidgetStyle.BOTTOM_STRIP, store.widgetStyle())
+            assertEquals(TransferWidgetColor.GREEN, store.widgetColor())
+            assertFalse(store.hidden.value)
+            assertTrue(store.isEnabled())
+            // Family keys cleared so they cannot re-override.
+            withTimeout(STORE_ROUND_TRIP_TIMEOUT_MS) {
+                dataStore.data.first { prefs ->
+                    prefs[AndroidTransferBubbleStore.KEY_FAMILY_ENABLED] == null &&
+                        prefs[AndroidTransferBubbleStore.KEY_FAMILY_PLACEMENTS] == null &&
+                        prefs[AndroidTransferBubbleStore.KEY_FAMILY_COLOURS] == null
+                }
+            }
+            // Hidden persists, and turning the master switch on
+            // shows the face again.
+            store.setHidden(true)
+            withTimeout(STORE_ROUND_TRIP_TIMEOUT_MS) {
+                store.hidden.first { it }
+            }
+            val fresh = AndroidTransferBubbleStore(dataStore, scope)
+            withTimeout(STORE_ROUND_TRIP_TIMEOUT_MS) {
+                fresh.loaded.first { it }
+                fresh.hidden.first { it }
+            }
+            fresh.setEnabled(true)
+            assertFalse(fresh.hidden.value)
+        } finally {
+            scope.cancel()
+            storeDispatcher.close()
+        }
+    }
 }

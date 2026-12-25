@@ -6,18 +6,6 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
-import com.drdisagree.teledrive.domain.model.TransferWidgetKind
-import com.drdisagree.teledrive.domain.model.WidgetColourSpec
-import com.drdisagree.teledrive.domain.model.WidgetPlacement
-import com.drdisagree.teledrive.domain.model.decodeEnabledWidgets
-import com.drdisagree.teledrive.domain.model.decodeWidgetPlacements
-import com.drdisagree.teledrive.domain.model.defaultWidgetPlacement
-import com.drdisagree.teledrive.domain.model.encodeEnabledWidgets
-import com.drdisagree.teledrive.domain.model.matchAllWidgetColours
-import com.drdisagree.teledrive.domain.model.widgetColourFor
-import com.drdisagree.teledrive.domain.model.widgetPlacementFor
-import com.drdisagree.teledrive.domain.model.withWidgetColour
-import com.drdisagree.teledrive.domain.model.withWidgetPlacement
 import com.drdisagree.teledrive.presentation.platform.TransferBubblePreference
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetColor
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetStyle
@@ -30,17 +18,29 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Android store for the floating transfer widget: the master switch from Settings, the
- * shell style (bubble / bottom strip) and colour preset, the bubble's dragged
- * position and (vc208 F3) the strip's dragged delta — the same shape as the
- * Windows store, backed by the app's DataStore settings
- * store with its own keys (the pattern the app's other DataStore-backed stores use).
- * Every value is also exposed as a [StateFlow] so the overlay reacts the moment Settings
- * changes it — style and colour switch live, without a restart.
+ * Android store for the floating transfer widget: the master
+ * switch from Settings, the shell style (bubble / bottom
+ * strip) and colour preset, the bubble's dragged position,
+ * the strip's dragged delta and the hidden-to-Show state —
+ * backed by the app's DataStore settings store with its own
+ * keys. Every value is also exposed as a [StateFlow] so the
+ * overlay reacts the moment Settings changes it — style and
+ * colour switch live, without a restart, even while hidden.
  *
- * Positions are stored as dp offsets of the bubble's top-left corner from the window's
- * top-left, so they survive resolution/DPI changes sanely; the layout layer clamps them
- * into the current window on every frame.
+ * Positions are stored as dp offsets of the bubble's top-left
+ * corner from the window's top-left, so they survive
+ * resolution/DPI changes sanely; the layout layer clamps them
+ * into the current safe area on every frame. The strip stores
+ * a delta from its default centred spot (see
+ * TransferStripLayout), so zero = default behaviour.
+ *
+ * vc264: the vc261-vc263 widget family (Clean Card / Capsule /
+ * Pranto Island) is removed — it could not be dragged by
+ * finger. On the first read, any saved family state migrates
+ * onto this pair (see [migrateFamilyWidgetState]) and the
+ * family keys are cleared in the same edit, so the family
+ * state can never re-override the pair. The family key
+ * definitions stay so a downgrade reads its own keys safely.
  */
 class AndroidTransferBubbleStore(
     private val dataStore: DataStore<Preferences>,
@@ -56,99 +56,139 @@ class AndroidTransferBubbleStore(
     private val _color = MutableStateFlow(TransferWidgetColor.APP_ACCENT)
     val color: StateFlow<TransferWidgetColor> = _color.asStateFlow()
 
+    private val _hidden = MutableStateFlow(false)
+    val hidden: StateFlow<Boolean> = _hidden.asStateFlow()
+
     private val _position = MutableStateFlow<BubbleOffset?>(null)
     val position: StateFlow<BubbleOffset?> = _position.asStateFlow()
 
-    // vc208 F3: the bottom strip's dragged position, persisted the same way
-    // as the bubble's — except the strip stores a DELTA from its default
-    // centred spot (see TransferStripLayout), so zero = default behaviour.
     private val _stripPosition = MutableStateFlow<BubbleOffset?>(null)
     val stripPosition: StateFlow<BubbleOffset?> = _stripPosition.asStateFlow()
 
-    // vc210: the OPENED panel's dragged position, persisted the same way as
-    // the strip's — a DELTA from the panel's anchor spot (see
-    // TransferPanelLayout), so zero = the pre-vc210 anchored behaviour.
-    private val _panelDelta = MutableStateFlow<BubbleOffset?>(null)
-    val panelDelta: StateFlow<BubbleOffset?> = _panelDelta.asStateFlow()
-
-    // vc261 widget family (Clean Card / Capsule / Pranto Island):
-    // enabled set, per-widget colours and per-widget placements,
-    // stored in the same encoded strings the PC family uses.
-    // Empty enabled = migrate the legacy single style; "NONE" =
-    // explicitly all off. The legacy keys stay untouched so the
-    // migration source is never destroyed.
-    private val _familyEnabled = MutableStateFlow("")
-    val familyEnabled: StateFlow<String> = _familyEnabled.asStateFlow()
-
-    private val _familyColours = MutableStateFlow("")
-    val familyColours: StateFlow<String> = _familyColours.asStateFlow()
-
-    private val _familyPlacements = MutableStateFlow("")
-    val familyPlacements: StateFlow<String> = _familyPlacements.asStateFlow()
-
     /**
-     * False until the first DataStore emission lands. The family
+     * False until the first DataStore emission (and the vc264
+     * family migration inside it) has landed. The overlay
      * renders nothing before that: a first frame from defaults
-     * would flash the wrong widget at the wrong place, then jump
-     * to the saved set (the PC cold-start lesson).
+     * would flash the wrong widget at the wrong place.
      */
     private val _loaded = MutableStateFlow(false)
     val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
 
-    private val _familyRevision = MutableStateFlow(0)
-    val familyRevision: StateFlow<Int> = _familyRevision.asStateFlow()
+    /** Bumps when migration or an outside change rewrites values. */
+    private val _revision = MutableStateFlow(0)
+    val revision: StateFlow<Int> = _revision.asStateFlow()
+
+    private var migrationChecked = false
 
     init {
         scope.launch {
             dataStore.data.collect { prefs ->
-                _enabled.value = prefs[KEY_ENABLED] ?: DEFAULT_ENABLED
-                _style.value = prefs[KEY_STYLE]?.let { name ->
+                val legacyEnabled = prefs[KEY_ENABLED] ?: DEFAULT_ENABLED
+                val legacyStyle = prefs[KEY_STYLE]?.let { name ->
                     runCatching { TransferWidgetStyle.valueOf(name) }.getOrNull()
                 } ?: TransferWidgetStyle.BUBBLE
-                _color.value = prefs[KEY_COLOR]?.let { name ->
+                val legacyColor = prefs[KEY_COLOR]?.let { name ->
                     runCatching { TransferWidgetColor.valueOf(name) }.getOrNull()
                 } ?: TransferWidgetColor.APP_ACCENT
-                val x = prefs[KEY_POSITION_X]
-                val y = prefs[KEY_POSITION_Y]
-                // A non-finite stored value is corruption, never a position.
-                _position.value = if (x != null && y != null && x.isFinite() && y.isFinite()) {
-                    BubbleOffset(x, y)
+                val legacyHidden = prefs[KEY_HIDDEN] ?: false
+                val legacyBubble = offsetOrNull(
+                    prefs[KEY_POSITION_X], prefs[KEY_POSITION_Y]
+                )
+                val legacyStrip = offsetOrNull(
+                    prefs[KEY_STRIP_POSITION_X], prefs[KEY_STRIP_POSITION_Y]
+                )
+                if (!migrationChecked) {
+                    migrationChecked = true
+                    val migration = migrateFamilyWidgetState(
+                        familyEnabled = prefs[KEY_FAMILY_ENABLED] ?: "",
+                        familyColours = prefs[KEY_FAMILY_COLOURS] ?: "",
+                        familyPlacements = prefs[KEY_FAMILY_PLACEMENTS] ?: "",
+                        legacyStyle = legacyStyle,
+                        legacyColor = legacyColor,
+                        legacyEnabled = legacyEnabled,
+                        legacyHidden = legacyHidden,
+                        legacyBubblePosition = legacyBubble,
+                        legacyStripDelta = legacyStrip
+                    )
+                    applyValues(
+                        migration.enabled, migration.style, migration.color,
+                        migration.hidden, migration.bubblePosition,
+                        migration.stripDelta
+                    )
+                    if (migration.clearFamilyState) {
+                        _revision.value++
+                        scope.launch {
+                            dataStore.edit { edit ->
+                                edit[KEY_ENABLED] = migration.enabled
+                                edit[KEY_STYLE] = migration.style.name
+                                edit[KEY_COLOR] = migration.color.name
+                                edit[KEY_HIDDEN] = migration.hidden
+                                migration.bubblePosition?.let { pos ->
+                                    edit[KEY_POSITION_X] = pos.x
+                                    edit[KEY_POSITION_Y] = pos.y
+                                }
+                                migration.stripDelta?.let { delta ->
+                                    edit[KEY_STRIP_POSITION_X] = delta.x
+                                    edit[KEY_STRIP_POSITION_Y] = delta.y
+                                }
+                                edit.remove(KEY_FAMILY_ENABLED)
+                                edit.remove(KEY_FAMILY_COLOURS)
+                                edit.remove(KEY_FAMILY_PLACEMENTS)
+                            }
+                        }
+                    }
                 } else {
-                    null
+                    applyValues(
+                        legacyEnabled, legacyStyle, legacyColor,
+                        legacyHidden, legacyBubble, legacyStrip
+                    )
                 }
-                val stripX = prefs[KEY_STRIP_POSITION_X]
-                val stripY = prefs[KEY_STRIP_POSITION_Y]
-                // Same corruption rule as the bubble position above.
-                _stripPosition.value = if (
-                    stripX != null && stripY != null && stripX.isFinite() && stripY.isFinite()
-                ) {
-                    BubbleOffset(stripX, stripY)
-                } else {
-                    null
-                }
-                val panelX = prefs[KEY_PANEL_DELTA_X]
-                val panelY = prefs[KEY_PANEL_DELTA_Y]
-                // Same corruption rule as the bubble/strip positions above.
-                _panelDelta.value = if (
-                    panelX != null && panelY != null && panelX.isFinite() && panelY.isFinite()
-                ) {
-                    BubbleOffset(panelX, panelY)
-                } else {
-                    null
-                }
-                _familyEnabled.value = prefs[KEY_FAMILY_ENABLED] ?: ""
-                _familyColours.value = prefs[KEY_FAMILY_COLOURS] ?: ""
-                _familyPlacements.value = prefs[KEY_FAMILY_PLACEMENTS] ?: ""
                 _loaded.value = true
             }
         }
     }
 
+    private fun applyValues(
+        enabled: Boolean,
+        style: TransferWidgetStyle,
+        color: TransferWidgetColor,
+        hidden: Boolean,
+        bubble: BubbleOffset?,
+        strip: BubbleOffset?
+    ) {
+        _enabled.value = enabled
+        _style.value = style
+        _color.value = color
+        _hidden.value = hidden
+        _position.value = bubble
+        _stripPosition.value = strip
+    }
+
+    /** A non-finite stored value is corruption, never a position. */
+    private fun offsetOrNull(x: Float?, y: Float?): BubbleOffset? =
+        if (x != null && y != null && x.isFinite() && y.isFinite()) {
+            BubbleOffset(x, y)
+        } else {
+            null
+        }
+
     override fun isEnabled(): Boolean = _enabled.value
 
     override fun setEnabled(value: Boolean) {
         _enabled.value = value
-        scope.launch { dataStore.edit { it[KEY_ENABLED] = value } }
+        // Turning the widget on in Settings shows its face,
+        // never a lone Show pill (the vc262 hidden-state trap).
+        if (value && _hidden.value) {
+            _hidden.value = false
+            scope.launch {
+                dataStore.edit {
+                    it[KEY_ENABLED] = value
+                    it[KEY_HIDDEN] = false
+                }
+            }
+        } else {
+            scope.launch { dataStore.edit { it[KEY_ENABLED] = value } }
+        }
     }
 
     override fun widgetStyle(): TransferWidgetStyle = _style.value
@@ -165,7 +205,15 @@ class AndroidTransferBubbleStore(
         scope.launch { dataStore.edit { it[KEY_COLOR] = color.name } }
     }
 
-    /** The remembered bubble position, or null when it was never dragged. */
+    override fun widgetRevision(): StateFlow<Int> = revision
+
+    /** Hidden to the Show pill; persists across restart. */
+    fun setHidden(value: Boolean) {
+        _hidden.value = value
+        scope.launch { dataStore.edit { it[KEY_HIDDEN] = value } }
+    }
+
+    /** The remembered bubble position, or null when never dragged. */
     fun loadPosition(): BubbleOffset? = _position.value
 
     fun savePosition(xDp: Float, yDp: Float) {
@@ -179,7 +227,7 @@ class AndroidTransferBubbleStore(
         }
     }
 
-    /** The remembered strip delta, or null when the bar was never dragged. */
+    /** The remembered strip delta, or null when never dragged. */
     fun loadStripPosition(): BubbleOffset? = _stripPosition.value
 
     fun saveStripPosition(xDp: Float, yDp: Float) {
@@ -193,134 +241,18 @@ class AndroidTransferBubbleStore(
         }
     }
 
-    /** The remembered panel delta, or null when the panel was never dragged. */
-    fun loadPanelDelta(): BubbleOffset? = _panelDelta.value
-
-    fun savePanelDelta(xDp: Float, yDp: Float) {
-        if (!xDp.isFinite() || !yDp.isFinite()) return
-        _panelDelta.value = BubbleOffset(xDp, yDp)
-        scope.launch {
-            dataStore.edit {
-                it[KEY_PANEL_DELTA_X] = xDp
-                it[KEY_PANEL_DELTA_Y] = yDp
-            }
-        }
-    }
-
-    // ---- vc261 family API (settings + overlay share these) ----
-
-    override fun supportsWidgetFamily(): Boolean = true
-
-    override fun enabledWidgetKinds(): Set<TransferWidgetKind> = enabledKinds()
-
-    override fun setWidgetKindEnabled(kind: TransferWidgetKind, enabled: Boolean) =
-        setKindEnabled(kind, enabled)
-
-    override fun widgetColour(kind: TransferWidgetKind): WidgetColourSpec =
-        colourFor(kind)
-
-    override fun setWidgetColour(kind: TransferWidgetKind, spec: WidgetColourSpec) =
-        setColour(kind, spec)
-
-    override fun setWidgetColourForAll(spec: WidgetColourSpec) =
-        setColourForAll(spec)
-
-    override fun widgetFamilyRevision(): StateFlow<Int> = familyRevision
-
-    override fun widgetHidden(kind: TransferWidgetKind): Boolean =
-        placementFor(kind).hidden
-
-    override fun setWidgetHidden(kind: TransferWidgetKind, hidden: Boolean) {
-        savePlacement(kind, placementFor(kind).copy(hidden = hidden))
-        _familyRevision.value++
-    }
-
-    override fun resetWidgetPlacement(kind: TransferWidgetKind) {
-        // Default place, shown — he sees where it went.
-        savePlacement(kind, defaultWidgetPlacement(kind))
-        _familyRevision.value++
-    }
-
-    /** Enabled kinds, legacy style migrated when never chosen. */
-    fun enabledKinds(): Set<TransferWidgetKind> =
-        decodeEnabledWidgets(_familyEnabled.value, legacyWidgetKind(_style.value))
-
-    fun setKindEnabled(kind: TransferWidgetKind, enabled: Boolean) {
-        // vc263: re-enabling unhides — turning a widget on must
-        // show its face, never a name-only corner tab (the vc262
-        // hidden-state trap).
-        if (enabled && placementFor(kind).hidden) {
-            savePlacement(kind, placementFor(kind).copy(hidden = false))
-        }
-        val next = if (enabled) enabledKinds() + kind else enabledKinds() - kind
-        val encoded = encodeEnabledWidgets(next)
-        _familyEnabled.value = encoded
-        _familyRevision.value++
-        scope.launch { dataStore.edit { it[KEY_FAMILY_ENABLED] = encoded } }
-    }
-
-    /** The colour [kind] actually uses (own, migrated legacy, default). */
-    fun colourFor(kind: TransferWidgetKind): WidgetColourSpec = widgetColourFor(
-        _familyColours.value, kind,
-        legacySpec = legacyWidgetColourSpec(_color.value),
-        legacyKind = legacyWidgetKind(_style.value)
-    )
-
-    fun setColour(kind: TransferWidgetKind, spec: WidgetColourSpec) {
-        val encoded = withWidgetColour(_familyColours.value, kind, spec)
-        _familyColours.value = encoded
-        _familyRevision.value++
-        scope.launch { dataStore.edit { it[KEY_FAMILY_COLOURS] = encoded } }
-    }
-
-    /** "Match all colours": one spec written for every kind. */
-    fun setColourForAll(spec: WidgetColourSpec) {
-        val encoded = matchAllWidgetColours(spec)
-        _familyColours.value = encoded
-        _familyRevision.value++
-        scope.launch { dataStore.edit { it[KEY_FAMILY_COLOURS] = encoded } }
-    }
-
-    /** The placement [kind] actually rests at (own, migrated, default). */
-    fun placementFor(kind: TransferWidgetKind): WidgetPlacement =
-        widgetPlacementFor(
-            _familyPlacements.value, kind,
-            legacyAnchor = legacyWidgetAnchor(
-                _style.value, _position.value, _stripPosition.value
-            ),
-            legacyKind = legacyWidgetKind(_style.value)
-        )
-
-    /**
-     * Persist one widget's placement. The legacy kind's migrated
-     * anchor is seeded first when another widget is placed, so
-     * persisting one widget can never move the migrated one back
-     * to its default.
-     */
-    fun savePlacement(kind: TransferWidgetKind, placement: WidgetPlacement) {
-        var encoded = _familyPlacements.value
-        val legacyKind = legacyWidgetKind(_style.value)
-        if (kind != legacyKind && legacyKind !in decodeWidgetPlacements(encoded)) {
-            encoded = withWidgetPlacement(encoded, legacyKind, placementFor(legacyKind))
-        }
-        encoded = withWidgetPlacement(encoded, kind, placement)
-        _familyPlacements.value = encoded
-        _familyRevision.value++
-        scope.launch {
-            dataStore.edit { it[KEY_FAMILY_PLACEMENTS] = encoded }
-        }
-    }
-
     companion object {
         internal val KEY_ENABLED = booleanPreferencesKey("transfer_bubble_enabled")
         internal val KEY_STYLE = stringPreferencesKey("transfer_bubble_style")
         internal val KEY_COLOR = stringPreferencesKey("transfer_bubble_color")
+        internal val KEY_HIDDEN = booleanPreferencesKey("transfer_widget_hidden")
         internal val KEY_POSITION_X = floatPreferencesKey("transfer_bubble_position_x_dp")
         internal val KEY_POSITION_Y = floatPreferencesKey("transfer_bubble_position_y_dp")
         internal val KEY_STRIP_POSITION_X = floatPreferencesKey("transfer_strip_position_x_dp")
         internal val KEY_STRIP_POSITION_Y = floatPreferencesKey("transfer_strip_position_y_dp")
-        internal val KEY_PANEL_DELTA_X = floatPreferencesKey("transfer_panel_delta_x_dp")
-        internal val KEY_PANEL_DELTA_Y = floatPreferencesKey("transfer_panel_delta_y_dp")
+        // vc261-vc263 family keys: read once for the vc264
+        // migration, then cleared. Definitions stay so a
+        // downgrade to a family build reads its own keys.
         internal val KEY_FAMILY_ENABLED = stringPreferencesKey("transfer_widgets_enabled")
         internal val KEY_FAMILY_COLOURS = stringPreferencesKey("transfer_widget_colours")
         internal val KEY_FAMILY_PLACEMENTS = stringPreferencesKey("transfer_widget_placements")

@@ -11,30 +11,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
-import com.drdisagree.teledrive.domain.model.TransferWidgetKind
-import com.drdisagree.teledrive.domain.model.WidgetColourSpec
-import com.drdisagree.teledrive.domain.model.defaultWidgetColour
 import com.drdisagree.teledrive.presentation.platform.TransferBubblePreference
+import com.drdisagree.teledrive.presentation.platform.TransferWidgetColor
+import com.drdisagree.teledrive.presentation.platform.TransferWidgetStyle
 import com.drdisagree.teledrive.presentation.theme.TeleDriveTheme
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.skia.EncodedImageFormat
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
 /**
- * vc263 Settings UI proof at phone width: the hidden state is
- * said out loud with a Show button (the vc262 trap), Reset place
- * exists, and the colour sheet shows the painted-face preview
- * with the Face control above the fold.
+ * vc264 Settings proof at phone width: only the restored pair
+ * is offered — master switch, Bubble / Bottom strip style,
+ * colour preset — every row works, and no family name appears
+ * anywhere user-visible.
  */
 @OptIn(ExperimentalTestApi::class)
 class WidgetSettingsRenderTest {
@@ -43,69 +40,31 @@ class WidgetSettingsRenderTest {
     val rule = createComposeRule()
 
     private class FakePreference : TransferBubblePreference {
-        val enabledKinds = TransferWidgetKind.entries.toMutableSet()
-        val hiddenKinds = mutableSetOf(TransferWidgetKind.CAPSULE)
-        val colours = mutableMapOf<TransferWidgetKind, WidgetColourSpec>()
+        var enabled = true
+        var style = TransferWidgetStyle.BUBBLE
+        var color = TransferWidgetColor.APP_ACCENT
         val revision = MutableStateFlow(0)
-        var resetKind: TransferWidgetKind? = null
 
-        override fun isEnabled(): Boolean = true
-        override fun setEnabled(value: Boolean) {}
-        override fun supportsWidgetFamily(): Boolean = true
-        override fun enabledWidgetKinds(): Set<TransferWidgetKind> =
-            enabledKinds.toSet()
-
-        override fun setWidgetKindEnabled(
-            kind: TransferWidgetKind,
-            enabled: Boolean
-        ) {
-            if (enabled) {
-                enabledKinds += kind
-                hiddenKinds -= kind
-            } else {
-                enabledKinds -= kind
-            }
-            revision.value++
+        override fun isEnabled(): Boolean = enabled
+        override fun setEnabled(value: Boolean) {
+            enabled = value
         }
 
-        override fun widgetColour(kind: TransferWidgetKind): WidgetColourSpec =
-            colours[kind] ?: defaultWidgetColour(kind)
-
-        override fun setWidgetColour(
-            kind: TransferWidgetKind,
-            spec: WidgetColourSpec
-        ) {
-            colours[kind] = spec
-            revision.value++
+        override fun widgetStyle(): TransferWidgetStyle = style
+        override fun setWidgetStyle(style: TransferWidgetStyle) {
+            this.style = style
         }
 
-        override fun setWidgetColourForAll(spec: WidgetColourSpec) {
-            TransferWidgetKind.entries.forEach { colours[it] = spec }
-            revision.value++
+        override fun widgetColor(): TransferWidgetColor = color
+        override fun setWidgetColor(color: TransferWidgetColor) {
+            this.color = color
         }
 
-        override fun widgetHidden(kind: TransferWidgetKind): Boolean =
-            kind in hiddenKinds
-
-        override fun setWidgetHidden(
-            kind: TransferWidgetKind,
-            hidden: Boolean
-        ) {
-            if (hidden) hiddenKinds += kind else hiddenKinds -= kind
-            revision.value++
-        }
-
-        override fun resetWidgetPlacement(kind: TransferWidgetKind) {
-            resetKind = kind
-            hiddenKinds -= kind
-            revision.value++
-        }
-
-        override fun widgetFamilyRevision(): StateFlow<Int> = revision
+        override fun widgetRevision(): StateFlow<Int> = revision
     }
 
     @Test
-    fun hiddenStateIsSaidOutLoudWithShowAndReset() {
+    fun onlyOldPairRowsAndEveryRowWorks() {
         val preference = FakePreference()
         rule.setContent {
             TeleDriveTheme(darkTheme = false, dynamicColor = false) {
@@ -115,48 +74,45 @@ class WidgetSettingsRenderTest {
                 ) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         SettingsGroup {
-                            transferWidgetFamilyRows(preference)
+                            transferWidgetRows(preference)
                         }
                     }
                 }
             }
         }
-        rule.onNodeWithText(
-            "Hidden — Show brings it back", substring = true
-        ).assertIsDisplayed()
-        rule.onNodeWithText("Show").assertIsDisplayed()
-        rule.onNodeWithText("Show").performClick()
+        rule.onNodeWithText("Show transfer widget").assertIsDisplayed()
+        rule.onNodeWithText("Transfer widget style").assertIsDisplayed()
+        rule.onNodeWithText("Bubble").assertIsDisplayed()
+        rule.onNodeWithText("Transfer widget color").assertIsDisplayed()
+        // No family names anywhere user-visible.
+        rule.onNodeWithText("Clean Card", substring = true)
+            .assertDoesNotExist()
+        rule.onNodeWithText("Capsule", substring = true)
+            .assertDoesNotExist()
+        rule.onNodeWithText("Pranto Island", substring = true)
+            .assertDoesNotExist()
+
+        // Style dialog offers exactly the pair and applies.
+        rule.onNodeWithText("Transfer widget style").performClick()
+        rule.onNodeWithText("Bottom strip").assertIsDisplayed()
+        rule.onNodeWithText("Bottom strip").performClick()
         rule.runOnIdle {
-            assertFalse(
-                TransferWidgetKind.CAPSULE in preference.hiddenKinds
+            assertEquals(
+                TransferWidgetStyle.BOTTOM_STRIP, preference.style
             )
         }
-        rule.onAllNodesWithText("Reset place", substring = true)
-            .onFirst().assertIsDisplayed()
-    }
-
-    @Test
-    fun colourSheetShowsPreviewAndFaceAboveFold() {
-        val preference = FakePreference()
-        rule.setContent {
-            TeleDriveTheme(darkTheme = false, dynamicColor = false) {
-                Surface(
-                    color = MaterialTheme.colorScheme.background,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        SettingsGroup {
-                            transferWidgetFamilyRows(preference)
-                        }
-                    }
-                }
-            }
+        // Colour dialog applies a preset.
+        rule.onNodeWithText("Transfer widget color").performClick()
+        rule.onNodeWithText("Green").assertIsDisplayed()
+        rule.onNodeWithText("Green").performClick()
+        rule.runOnIdle {
+            assertEquals(TransferWidgetColor.GREEN, preference.color)
         }
-        rule.onNodeWithText("Capsule colour").performClick()
-        rule.onNodeWithText("Face").assertIsDisplayed()
-        rule.onNodeWithText("App theme").assertIsDisplayed()
-        rule.onNodeWithText("when idle").assertIsDisplayed()
-        rule.onNodeWithText("Uploading").assertIsDisplayed()
+        // Master switch toggles.
+        rule.onNodeWithText("Show transfer widget").performClick()
+        rule.runOnIdle {
+            assertEquals(false, preference.enabled)
+        }
     }
 
     @Test
@@ -169,7 +125,7 @@ class WidgetSettingsRenderTest {
         val preference = FakePreference()
         val scene = ImageComposeScene(
             width = 720,
-            height = 1600,
+            height = 900,
             density = Density(2f)
         ) {
             TeleDriveTheme(darkTheme = dark, dynamicColor = false) {
@@ -180,7 +136,7 @@ class WidgetSettingsRenderTest {
                 ) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         SettingsGroup {
-                            transferWidgetFamilyRows(preference)
+                            transferWidgetRows(preference)
                         }
                     }
                 }

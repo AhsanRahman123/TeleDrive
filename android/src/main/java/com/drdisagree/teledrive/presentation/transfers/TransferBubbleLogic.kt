@@ -4,9 +4,6 @@ import androidx.compose.ui.graphics.Color
 import com.drdisagree.teledrive.domain.model.TransferStage
 import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.domain.model.TransferTask
-import com.drdisagree.teledrive.domain.model.TransferWidgetKind
-import com.drdisagree.teledrive.domain.model.WidgetColourSpec
-import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetColor
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetStyle
 
@@ -20,75 +17,27 @@ import com.drdisagree.teledrive.presentation.platform.TransferWidgetStyle
 /** A dp offset of a top-left corner from the window's top-left. */
 data class BubbleOffset(val x: Float, val y: Float)
 
-/** What the transfer-bubble overlay shows, if anything. */
-enum class BubbleVisibility { GONE, TAB, BUBBLE, PANEL }
+/** What the transfer-widget overlay shows, if anything. */
+enum class BubbleVisibility { GONE, SHOW, FACE }
 
 /**
- * The overlay's visibility decision, in priority order: the Settings master switch wins
- * over everything, fullscreen video hides the widget completely, the user's hide collapses
- * it to the edge pull-tab, otherwise the bubble shows.
- *
- * vc191 S11 (Note 13): while the panel is open the bubble is HIDDEN — the panel is the
- * one overall-% surface on screen. Before this, the panel-open branch composed the
- * panel AND the bubble (bubble last, so drawn over the panel and its pause/close
- * controls), which read as two "overall" bubbles at once. [panelOpen] therefore maps
- * to [BubbleVisibility.PANEL]: panel only, no bubble. Priority stays below the
- * master switch, fullscreen and user-hide: hiding the widget while its panel is open
- * still collapses to the tab (the shell closes the panel on hide anyway).
+ * The overlay's visibility decision, in priority order: the
+ * Settings master switch wins over everything, a viewer hides
+ * the pair completely, the user's hide collapses it to the
+ * Show pill at the same anchor, otherwise the face shows.
+ * vc264: tap goes straight to the Transfers screen, so there
+ * is no panel state anymore.
  */
 fun bubbleVisibility(
     enabled: Boolean,
     fullscreen: Boolean,
-    userHidden: Boolean,
-    panelOpen: Boolean = false
+    userHidden: Boolean
 ): BubbleVisibility = when {
     !enabled -> BubbleVisibility.GONE
     fullscreen -> BubbleVisibility.GONE
-    userHidden -> BubbleVisibility.TAB
-    panelOpen -> BubbleVisibility.PANEL
-    else -> BubbleVisibility.BUBBLE
+    userHidden -> BubbleVisibility.SHOW
+    else -> BubbleVisibility.FACE
 }
-
-/**
- * The panel's row list in a STABLE order (vc191 S11): every active and paused task,
- * ordered by creation time, then id as a tie-break. The shared [TransfersUiState]
- * lists arrive in the Transfers screen's progress-descending order, which reshuffles
- * rows on every progress tick; the panel re-sorts its own copy so rows keep their
- * places while their values update in place. Content is unchanged — same tasks,
- * same fields — only the panel's presentation order is stable.
- */
-fun panelListedTasks(state: TransfersUiState): List<TransferTask> =
-    (state.active + state.paused).sortedWith(
-        compareBy<TransferTask> { it.createdAt }.thenBy { it.id }
-    )
-
-/**
- * The panel queue row's session totals, as the two byte values the row renders —
- * deliberately WITHOUT direction glyphs (vc212).
- *
- * Root cause of the garble that survived vc191's and vc210's rewrites of this
- * line: the old [queueTotalsLine] embedded the unicode arrows U+2191/U+2193 as
- * TEXT inside the panel's single [androidx.compose.material3.Text]. Those two
- * glyphs are the only arrows in the whole widget drawn as text — every other
- * arrow (the strip's ↑/↓, the direction rows', the panel rows') is a Material
- * vector Icon, and in Pranto's vc211 screenshot every Icon arrow renders
- * perfectly while the queue line shows exactly two broken fragments, "ij" and
- * "′", at exactly the two arrow positions, with both byte values intact
- * ("Queue · 0 waiting  ij 9.9 GB  ′ 167.4 MB"). The fragments sat at the arrow
- * positions in the vc190/vc191 recordings too ("ij 331.5 MB ʹ 46.8 MB" — see
- * the vc191 test's own comment), through BOTH line compositions (two-Text Row
- * in vc191, single Text in vc210), because neither rewrite touched the glyphs:
- * the device's text-font fallback renders U+2191/U+2193 as clipped fragments
- * inside this line's text layout. The fix removes the glyphs from the text
- * path entirely: the composable draws the two arrows as the same Material
- * Icons the rest of the widget uses, and this function supplies only the
- * byte strings, formatted by [Formatters.bytes] like every other surface.
- */
-fun queueTotalsParts(
-    uploadedTotalBytes: Long,
-    downloadedTotalBytes: Long
-): Pair<String, String> =
-    Formatters.bytes(uploadedTotalBytes) to Formatters.bytes(downloadedTotalBytes)
 
 /** Pure layout math for the transfer bubble, in dp (ported from the Windows layout). */
 object TransferBubbleLayout {
@@ -106,15 +55,6 @@ object TransferBubbleLayout {
 
     /** Gap kept between the bubble and every window edge. */
     const val EDGE_MARGIN_DP = 16f
-
-    /** Smallest gap the panel/tab keep from window edges. */
-    const val PANEL_MARGIN_DP = 8f
-
-    /** Vertical gap between the bubble and its expanded panel. */
-    const val PANEL_GAP_DP = 10f
-
-    const val TAB_WIDTH_DP = 26f
-    const val TAB_HEIGHT_DP = 56f
 
     /** Material 3 Scaffold FAB: size and margin from the window edges. */
     const val FAB_SIZE_DP = 56f
@@ -203,54 +143,6 @@ object TransferBubbleLayout {
         effective.x + dxDp, effective.y + dyDp, windowWidth, windowHeight
     )
 
-    /**
-     * Where the expanded panel goes: right-aligned with the bubble, above it when that
-     * fits (the bubble lives near the bottom by default), otherwise below it; always
-     * clamped inside the window with [PANEL_MARGIN_DP] to spare.
-     */
-    fun panelOffset(
-        bubble: BubbleOffset,
-        panelWidth: Float,
-        panelHeight: Float,
-        windowWidth: Float,
-        windowHeight: Float
-    ): BubbleOffset {
-        val rightAlignedX = bubble.x + BUBBLE_SIZE_DP - panelWidth
-        val aboveY = bubble.y - PANEL_GAP_DP - panelHeight
-        val belowY = bubble.y + BUBBLE_SIZE_DP + PANEL_GAP_DP
-        val y = if (aboveY >= PANEL_MARGIN_DP) aboveY else belowY
-        return BubbleOffset(
-            x = rightAlignedX.coerceIn(
-                PANEL_MARGIN_DP,
-                (windowWidth - panelWidth - PANEL_MARGIN_DP).coerceAtLeast(PANEL_MARGIN_DP)
-            ),
-            y = y.coerceIn(
-                PANEL_MARGIN_DP,
-                (windowHeight - panelHeight - PANEL_MARGIN_DP).coerceAtLeast(PANEL_MARGIN_DP)
-            )
-        )
-    }
-
-    /**
-     * The hidden state's pull-tab: flush against the window edge nearest the bubble's
-     * centre, vertically centred on the bubble, clamped inside the window.
-     */
-    fun tabOffset(
-        bubble: BubbleOffset,
-        windowWidth: Float,
-        windowHeight: Float
-    ): BubbleOffset {
-        val centerX = bubble.x + BUBBLE_SIZE_DP / 2f
-        val centerY = bubble.y + BUBBLE_SIZE_DP / 2f
-        val x = if (centerX <= windowWidth / 2f) 0f else windowWidth - TAB_WIDTH_DP
-        val y = (centerY - TAB_HEIGHT_DP / 2f)
-            .coerceIn(0f, (windowHeight - TAB_HEIGHT_DP).coerceAtLeast(0f))
-        return BubbleOffset(x, y)
-    }
-
-    /** True when the pull-tab for this bubble position hugs the left edge. */
-    fun tabOnLeftEdge(bubble: BubbleOffset, windowWidth: Float): Boolean =
-        bubble.x + BUBBLE_SIZE_DP / 2f <= windowWidth / 2f
 }
 
 /**
@@ -461,13 +353,6 @@ object TransferStripLayout {
      */
     const val BAR_HEIGHT_DP = 36f
 
-    /** The hidden state's handle tab. */
-    const val TAB_WIDTH_DP = 84f
-    const val TAB_HEIGHT_DP = 24f
-
-    /** Vertical gap between the bar and the panel it expands into. */
-    const val PANEL_GAP_DP = 8f
-
     fun stripWidth(windowWidth: Float): Float =
         minOf(MAX_WIDTH_DP, (windowWidth - SIDE_MARGIN_DP * 2f).coerceAtLeast(0f))
 
@@ -476,54 +361,6 @@ object TransferStripLayout {
         x = (windowWidth - stripWidth(windowWidth)) / 2f,
         y = (windowHeight - BOTTOM_MARGIN_DP - BAR_HEIGHT_DP).coerceAtLeast(0f)
     )
-
-    /** Top-left of the handle tab: centred, flush with the bottom edge. */
-    fun tabOffset(windowWidth: Float, windowHeight: Float): BubbleOffset = BubbleOffset(
-        x = (windowWidth - TAB_WIDTH_DP) / 2f,
-        y = (windowHeight - TAB_HEIGHT_DP).coerceAtLeast(0f)
-    )
-
-    /**
-     * Where the expanded panel goes: centred on the strip, directly above it, clamped
-     * inside the window with [TransferBubbleLayout.PANEL_MARGIN_DP] to spare.
-     */
-    fun panelOffset(
-        panelWidth: Float,
-        panelHeight: Float,
-        windowWidth: Float,
-        windowHeight: Float
-    ): BubbleOffset = panelOffset(
-        strip = stripOffset(windowWidth, windowHeight),
-        panelWidth = panelWidth,
-        panelHeight = panelHeight,
-        windowWidth = windowWidth,
-        windowHeight = windowHeight
-    )
-
-    /**
-     * vc208 F3: the same panel placement, anchored on the strip's CURRENT
-     * top-left (the strip is draggable now, so the panel follows the bar
-     * instead of the first-run spot).
-     */
-    fun panelOffset(
-        strip: BubbleOffset,
-        panelWidth: Float,
-        panelHeight: Float,
-        windowWidth: Float,
-        windowHeight: Float
-    ): BubbleOffset {
-        val margin = TransferBubbleLayout.PANEL_MARGIN_DP
-        return BubbleOffset(
-            x = (strip.x + stripWidth(windowWidth) / 2f - panelWidth / 2f).coerceIn(
-                margin,
-                (windowWidth - panelWidth - margin).coerceAtLeast(margin)
-            ),
-            y = (strip.y - PANEL_GAP_DP - panelHeight).coerceIn(
-                margin,
-                (windowHeight - panelHeight - margin).coerceAtLeast(margin)
-            )
-        )
-    }
 
     // vc208 F3: the strip is FREE — the user drags it wherever they want
     // (field complaint vc207: the fixed spot sat too high to reach
@@ -620,161 +457,6 @@ object TransferStripLayout {
         return BubbleOffset(effective.x - base.x, effective.y - base.y)
     }
 
-    // vc212: the strip and its opened panel are never on screen together.
-    //
-    // Root cause of the vc211 field overlap: StripShell composed the panel
-    // AND, unconditionally after it, the strip bar — composition order is
-    // z-order in the shell's Box, so the bar drew ON TOP of the panel
-    // wherever their bounds intersected, and the panel's own drag clamp
-    // (TransferPanelLayout, window-only) lets the panel's bottom band —
-    // where the "Open Transfers" button lives — slide into the bar's band
-    // ([stripOffset] y .. +BAR_HEIGHT_DP). The screenshot shows exactly
-    // that: the bar cutting the purple button in half, the panel's bottom
-    // continuing below the bar over the bottom navigation. The bubble shell
-    // never had this defect because its visibility machine replaces the
-    // bubble with the panel (BubbleVisibility.PANEL); the strip shell now
-    // follows the same rule.
-
-    /**
-     * Whether the collapsed bar itself is composed: only while the panel is
-     * closed and the widget is not user-hidden. While the panel is open the
-     * bar is NOT composed at all, so no placement of either surface can put
-     * one over the other.
-     */
-    fun stripBarVisible(panelOpen: Boolean, userHidden: Boolean): Boolean =
-        !panelOpen && !userHidden
-
-    /**
-     * The height budget the strip shell hands the opened panel as its
-     * window height: the real (nav-lifted) window height minus the strip's
-     * own home band ([BAR_HEIGHT_DP] + [BOTTOM_MARGIN_DP]) and the
-     * [PANEL_GAP_DP] above it. The panel's anchor already sits above the
-     * bar; with this budget its vc210 drag clamp also cannot pull the
-     * panel's bottom into the band the bar returns to when the panel
-     * closes, nor down over the navigation area the shell's window height
-     * already excludes.
-     */
-    fun panelWindowHeight(windowHeight: Float): Float =
-        (windowHeight - BAR_HEIGHT_DP - BOTTOM_MARGIN_DP - PANEL_GAP_DP)
-            .coerceAtLeast(0f)
-}
-
-/**
- * vc210: pure layout math for the OPENED transfers panel's own drag.
- *
- * vc208 made the collapsed STRIP draggable — the wrong element: the user's
- * clarification (2026-12-05 23:55) is that the OPENED PANEL is what they grab
- * and move. The panel therefore gets the strip's exact discipline, extended:
- * the persisted value is a DELTA from the panel's anchor (the spot the owning
- * shell — bubble or strip — would have placed it at untouched), so a zero /
- * absent delta is exactly the pre-vc210 anchored behaviour, and the delta
- * survives anchor and window-size changes sanely. The visible offset is the
- * sanitized, clamped resolution of anchor + delta on every frame; raw delta
- * state is never snapped by a transient shrink (the vc191 S11 discipline).
- */
-object TransferPanelLayout {
-
-    /** Keeps the whole panel inside the window, with the panel margin to spare. */
-    fun clampPanelOffset(
-        x: Float,
-        y: Float,
-        panelWidth: Float,
-        panelHeight: Float,
-        windowWidth: Float,
-        windowHeight: Float
-    ): BubbleOffset {
-        val margin = TransferBubbleLayout.PANEL_MARGIN_DP
-        return BubbleOffset(
-            x = x.coerceIn(
-                margin,
-                (windowWidth - panelWidth - margin).coerceAtLeast(margin)
-            ),
-            y = y.coerceIn(
-                margin,
-                (windowHeight - panelHeight - margin).coerceAtLeast(margin)
-            )
-        )
-    }
-
-    /**
-     * The panel's effective top-left for a persisted [delta] (null = never
-     * dragged): the [anchor] displaced by the delta, validated by
-     * [sanitizePanelDelta] and clamped fully inside the current window.
-     */
-    fun resolvePanelOffset(
-        anchor: BubbleOffset,
-        delta: BubbleOffset?,
-        panelWidth: Float,
-        panelHeight: Float,
-        windowWidth: Float,
-        windowHeight: Float
-    ): BubbleOffset {
-        if (delta == null) {
-            return clampPanelOffset(
-                anchor.x, anchor.y, panelWidth, panelHeight, windowWidth, windowHeight
-            )
-        }
-        val clean = sanitizePanelDelta(
-            delta, anchor, panelWidth, panelHeight, windowWidth, windowHeight
-        )
-        return clampPanelOffset(
-            anchor.x + clean.x, anchor.y + clean.y,
-            panelWidth, panelHeight, windowWidth, windowHeight
-        )
-    }
-
-    /**
-     * Read-time validation for a persisted panel delta, the panel analogue of
-     * [TransferStripLayout.sanitizeStripDelta]: a non-finite delta is
-     * corruption, and a delta that would put the panel wholly outside the
-     * current window falls back to zero — the anchored spot — instead of
-     * stranding the panel off-screen. A delta landing the panel at least
-     * partly inside passes through, re-clamped so the whole panel is on
-     * screen, expressed again as a delta from [anchor].
-     */
-    fun sanitizePanelDelta(
-        raw: BubbleOffset,
-        anchor: BubbleOffset,
-        panelWidth: Float,
-        panelHeight: Float,
-        windowWidth: Float,
-        windowHeight: Float
-    ): BubbleOffset {
-        if (!raw.x.isFinite() || !raw.y.isFinite()) return BubbleOffset(0f, 0f)
-        val candidateX = anchor.x + raw.x
-        val candidateY = anchor.y + raw.y
-        val partlyInside = candidateX + panelWidth > 0f && candidateX < windowWidth &&
-            candidateY + panelHeight > 0f && candidateY < windowHeight
-        if (!partlyInside) return BubbleOffset(0f, 0f)
-        val clamped = clampPanelOffset(
-            candidateX, candidateY, panelWidth, panelHeight, windowWidth, windowHeight
-        )
-        return BubbleOffset(clamped.x - anchor.x, clamped.y - anchor.y)
-    }
-
-    /**
-     * One drag step for the panel: the delta lands on the *effective*
-     * (visible, clamped) offset, never on raw stored state — the same
-     * discipline as [TransferBubbleLayout.movedBy].
-     */
-    fun panelMovedBy(
-        effective: BubbleOffset,
-        dxDp: Float,
-        dyDp: Float,
-        panelWidth: Float,
-        panelHeight: Float,
-        windowWidth: Float,
-        windowHeight: Float
-    ): BubbleOffset = clampPanelOffset(
-        effective.x + dxDp, effective.y + dyDp,
-        panelWidth, panelHeight, windowWidth, windowHeight
-    )
-
-    /** The delta to persist for an effective (visible) top-left. */
-    fun deltaForPanelOffset(
-        effective: BubbleOffset,
-        anchor: BubbleOffset
-    ): BubbleOffset = BubbleOffset(effective.x - anchor.x, effective.y - anchor.y)
 }
 
 /**
@@ -815,9 +497,9 @@ data class TransferBubbleSummary(
     val anyRunning: Boolean,
     val anyQueued: Boolean,
     /**
-     * vc261 widget family: exact counts for the honest chips —
-     * running is rows actually running, failed is the DB failed
-     * count, never capped-list sizes when the aggregate landed.
+     * Exact counts for the honest faces — running is rows
+     * actually running, failed is the DB failed count, never
+     * capped-list sizes when the aggregate landed.
      */
     val runningCount: Int = 0,
     val failedCount: Int = 0,
@@ -830,9 +512,17 @@ data class TransferBubbleSummary(
         get() = anyRunning || anyQueued || pausedCount > 0
 
     /**
+     * vc264: the bubble badge — files actually moving plus
+     * files waiting, exact and uncapped (never "99+"). The
+     * pill widens to fit the whole number.
+     */
+    val badgeCount: Int
+        get() = runningCount + queuedCount
+
+    /**
      * vc212: whether an overall percentage means anything right now. It does
      * only while unfinished work exists; in the idle state (nothing active,
-     * nothing paused, no unfinished totals) the panel header shows NO
+     * nothing paused, no unfinished totals) the face shows NO
      * percentage at all instead of the stale "100%" the old summary produced
      * by reporting idle as complete (see [summarizeTransfers]).
      */
@@ -1004,94 +694,344 @@ fun widgetAccent(preset: TransferWidgetColor): WidgetAccent? = when (preset) {
 fun transferRunningWaitingLabel(
     running: Int,
     waiting: Int,
-    paused: Int
-): String = when {
-    running > 0 && waiting > 0 -> "$running running · $waiting waiting"
-    running > 0 -> "$running running"
-    waiting > 0 -> "$waiting waiting"
-    paused > 0 -> "$paused paused"
-    else -> "No active transfers"
+    paused: Int,
+    failed: Int = 0
+): String {
+    val parts = mutableListOf<String>()
+    if (running > 0) parts += "$running running"
+    if (waiting > 0) parts += "$waiting waiting"
+    if (paused > 0) parts += "$paused paused"
+    if (failed > 0) parts += "$failed failed"
+    return if (parts.isEmpty()) {
+        "No active transfers"
+    } else {
+        parts.joinToString(" · ")
+    }
 }
 
 /**
- * vc261: the family faces' plain facts from this summary. Done is
- * the current batch's finished count (vc234 session), percent is
- * the batch count fraction, speeds stay per-direction apart for
- * the Island. Byte totals are unfinished-only (queue included)
- * and feed only the ETA / panel totals line.
+ * What the bubble face shows in its centre (vc264): the tick
+ * only when nothing is unfinished and nothing failed — a tick
+ * over failed work would lie. Paused-only and failed-only get
+ * their own faces so those states stay findable; live work
+ * keeps the counts + percent face.
  */
-fun TransferBubbleSummary.toWidgetFacts(): WidgetSummaryFacts =
-    WidgetSummaryFacts(
-        activeCount = runningCount + queuedCount,
-        runningCount = runningCount,
-        queuedCount = queuedCount,
-        pausedCount = pausedCount,
-        failedCount = failedCount,
-        doneCount = counts.overall.done,
-        uploadingRunning = uploadingActive,
-        downloadingRunning = downloadingActive,
-        progress = overallProgress,
-        hasProgress = hasOverallProgress && counts.overall.hasWork,
-        transferredBytes = uploadingTransferredBytes + downloadingTransferredBytes,
-        totalBytes = uploadingTotalBytes + downloadingTotalBytes,
-        speedBytesPerSecond =
-            uploadingSpeedBytesPerSecond + downloadingSpeedBytesPerSecond,
-        uploadSpeedBytesPerSecond = uploadingSpeedBytesPerSecond,
-        downloadSpeedBytesPerSecond = downloadingSpeedBytesPerSecond,
-        stageLabel = stageLabel
+enum class BubbleFace { TICK, COUNTS, PAUSED, FAILED }
+
+fun bubbleFace(summary: TransferBubbleSummary): BubbleFace = when {
+    summary.runningCount > 0 || summary.queuedCount > 0 ->
+        BubbleFace.COUNTS
+    summary.pausedCount > 0 -> BubbleFace.PAUSED
+    summary.failedCount > 0 -> BubbleFace.FAILED
+    summary.hasUnfinishedWork -> BubbleFace.COUNTS
+    else -> BubbleFace.TICK
+}
+
+/**
+ * The rectangle the pair may rest in, in window dp: inside the
+ * system insets (status, 3-button nav, display cutout, IME)
+ * and above the app chrome stack (bottom nav pill zone,
+ * mini-player, selection bar, snackbar). The shell computes it
+ * from WindowInsets + reported chrome; the maths here is pure.
+ */
+data class WidgetSafeArea(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+) {
+    val width: Float get() = (right - left).coerceAtLeast(0f)
+    val height: Float get() = (bottom - top).coerceAtLeast(0f)
+}
+
+/**
+ * The + (create) button zone: bottom-end of the safe area.
+ * The pair never rests on it — the bubble's default dock sits
+ * above it (vc238) and a drag that would land there is pushed
+ * clear instead of covering the button.
+ */
+fun fabObstacleRect(safe: WidgetSafeArea): TransferBubbleFit.Rect =
+    TransferBubbleFit.Rect(
+        left = safe.right - 88f,
+        top = safe.bottom - 64f,
+        right = safe.right,
+        bottom = safe.bottom
     )
 
-/** Legacy single style -> the family kind it migrates to. */
-fun legacyWidgetKind(style: TransferWidgetStyle): TransferWidgetKind =
-    when (style) {
-        TransferWidgetStyle.BOTTOM_STRIP -> TransferWidgetKind.CLEAN_CARD
-        TransferWidgetStyle.BUBBLE -> TransferWidgetKind.CAPSULE
-    }
-
 /**
- * Legacy single colour -> the sixteen presets, so an existing
- * colour choice survives the family upgrade. APP_ACCENT followed
- * the theme, so it becomes the kind's default accent (null).
+ * Clamp a widget top-left into [safe], clear of the + zone.
+ * Inside the safe area the widget stays exactly where it was
+ * dropped (no snap-to-edge); only the safe bounds and the +
+ * zone push it, by the smallest move that clears them.
  */
-fun legacyWidgetColourSpec(color: TransferWidgetColor): WidgetColourSpec? =
-    when (color) {
-        TransferWidgetColor.APP_ACCENT -> null
-        TransferWidgetColor.ORANGE -> WidgetColourSpec(preset = 0)
-        TransferWidgetColor.BLUE -> WidgetColourSpec(preset = 7)
-        TransferWidgetColor.GREEN -> WidgetColourSpec(preset = 4)
-        TransferWidgetColor.PURPLE -> WidgetColourSpec(preset = 9)
-        TransferWidgetColor.GRAPHITE -> WidgetColourSpec(preset = 13)
-    }
-
-/**
- * Legacy dragged spot -> centre-fraction anchor for the migrated
- * kind. The bubble stored an absolute dp top-left, the strip a
- * delta from its centred home; both are approximated against a
- * nominal phone content rect for one restart, then the first
- * drag/snap writes an exact centre. Null = never dragged, the
- * kind's default anchor applies.
- */
-fun legacyWidgetAnchor(
-    style: TransferWidgetStyle,
-    bubblePosition: BubbleOffset?,
-    stripDelta: BubbleOffset?,
-    contentWidthDp: Float = 400f,
-    contentHeightDp: Float = 700f
-): Pair<Float, Float>? {
-    val width = contentWidthDp.coerceAtLeast(1f)
-    val height = contentHeightDp.coerceAtLeast(1f)
-    return when (style) {
-        TransferWidgetStyle.BUBBLE -> bubblePosition?.let { pos ->
-            val size = TransferBubbleLayout.BUBBLE_SIZE_DP
-            ((pos.x + size / 2f) / width).coerceIn(0f, 1f) to
-                ((pos.y + size / 2f) / height).coerceIn(0f, 1f)
-        }
-        TransferWidgetStyle.BOTTOM_STRIP -> stripDelta?.let { delta ->
-            val home = TransferStripLayout.stripOffset(width, height)
-            val barWidth = TransferStripLayout.stripWidth(width)
-            ((home.x + delta.x + barWidth / 2f) / width).coerceIn(0f, 1f) to
-                ((home.y + delta.y + TransferStripLayout.BAR_HEIGHT_DP / 2f) /
-                    height).coerceIn(0f, 1f)
+fun clampWidgetInSafeArea(
+    offset: BubbleOffset,
+    widthDp: Float,
+    heightDp: Float,
+    safe: WidgetSafeArea
+): BubbleOffset {
+    val maxX = (safe.right - widthDp).coerceAtLeast(safe.left)
+    val maxY = (safe.bottom - heightDp).coerceAtLeast(safe.top)
+    var x = offset.x.coerceIn(safe.left, maxX)
+    var y = offset.y.coerceIn(safe.top, maxY)
+    val fab = fabObstacleRect(safe)
+    val overlaps = x < fab.right && fab.left < x + widthDp &&
+        y < fab.bottom && fab.top < y + heightDp
+    if (overlaps) {
+        // Candidate escapes: above the zone, or left of it.
+        // Take the smaller displacement that stays in the safe
+        // area; a wide strip can only go above.
+        val aboveY = fab.top - 8f - heightDp
+        val leftX = fab.left - 8f - widthDp
+        val aboveOk = aboveY >= safe.top
+        val leftOk = leftX >= safe.left
+        when {
+            aboveOk && leftOk ->
+                if (y - aboveY <= x - leftX) y = aboveY else x = leftX
+            aboveOk -> y = aboveY
+            leftOk -> x = leftX
+            else -> y = aboveY.coerceAtLeast(safe.top)
         }
     }
+    return BubbleOffset(x, y)
+}
+
+/**
+ * vc264 migration: the saved vc261-vc263 widget-family state
+ * (Clean Card / Capsule / Pranto Island — removed because the
+ * family could not be dragged by finger on the phone) folded
+ * back onto the restored bubble / bottom-strip pair.
+ *
+ * Map: Capsule and Island become the bubble, Clean Card
+ * becomes the bottom strip. Several kinds enabled: precedence
+ * Capsule > Island > Clean Card, preferring a visible kind;
+ * hidden only when every enabled kind was hidden. "NONE"
+ * (explicitly all off) turns the master switch off and clears
+ * hidden, so turning it back on shows the face. Blank family
+ * state leaves the legacy pair untouched. The anchor comes
+ * from the chosen kind's saved placement (centre fractions of
+ * the content area) transformed onto the pair's own stored
+ * form; the colour comes from the chosen kind when one was
+ * saved, mapped onto the pair's six presets, else the legacy
+ * colour. Malformed encodings are dropped, never crash, and
+ * never produce an invisible or stuck-hidden widget: the
+ * caller clears the family keys after applying the result so
+ * the family state cannot re-override the pair.
+ */
+data class FamilyWidgetMigration(
+    val style: TransferWidgetStyle,
+    val color: TransferWidgetColor,
+    val enabled: Boolean,
+    val hidden: Boolean,
+    val bubblePosition: BubbleOffset?,
+    val stripDelta: BubbleOffset?,
+    val clearFamilyState: Boolean
+)
+
+private data class FamilyPlacement(
+    val centreX: Float,
+    val centreY: Float,
+    val hidden: Boolean
+)
+
+private fun parseFamilyPlacements(
+    encoded: String
+): Map<String, FamilyPlacement> {
+    if (encoded.isBlank()) return emptyMap()
+    val result = mutableMapOf<String, FamilyPlacement>()
+    for (entry in encoded.split(';')) {
+        val parts = entry.split('=')
+        if (parts.size != 2) continue
+        val kind = parts[0].trim()
+        if (kind !in FAMILY_KIND_PRECEDENCE) continue
+        val fields = parts[1].split(',')
+        if (fields.size != 3) continue
+        val x = fields[0].toFloatOrNull() ?: continue
+        val y = fields[1].toFloatOrNull() ?: continue
+        if (!x.isFinite() || !y.isFinite()) continue
+        result[kind] = FamilyPlacement(
+            centreX = x.coerceIn(0f, 1f),
+            centreY = y.coerceIn(0f, 1f),
+            hidden = fields[2].trim() == "1"
+        )
+    }
+    return result
+}
+
+private fun parseFamilyColours(encoded: String): Map<String, Pair<Int, Int>> {
+    if (encoded.isBlank()) return emptyMap()
+    val result = mutableMapOf<String, Pair<Int, Int>>()
+    for (entry in encoded.split(';')) {
+        val parts = entry.split('=')
+        if (parts.size != 2) continue
+        val kind = parts[0].trim()
+        if (kind !in FAMILY_KIND_PRECEDENCE) continue
+        val fields = parts[1].split(',')
+        if (fields.size != 4) continue
+        val preset = fields[0].toIntOrNull() ?: continue
+        val custom = fields[1].toIntOrNull() ?: continue
+        result[kind] = preset.coerceIn(-1, 15) to custom
+    }
+    return result
+}
+
+/** Family precedence when several kinds were enabled. */
+private val FAMILY_KIND_PRECEDENCE = listOf("CAPSULE", "ISLAND", "CLEAN_CARD")
+
+/**
+ * The sixteen family presets onto the pair's six colours, by
+ * hue family. A custom colour maps to the nearest preset.
+ */
+private fun familyColourToLegacy(
+    preset: Int,
+    customArgb: Int
+): TransferWidgetColor? = when {
+    preset in 0..15 -> when (preset) {
+        // Orange, Amber, Yellow, Red, Brown.
+        0, 1, 2, 11, 12 -> TransferWidgetColor.ORANGE
+        // Lime, Green, Teal.
+        3, 4, 5 -> TransferWidgetColor.GREEN
+        // Cyan, Blue, Indigo.
+        6, 7, 8 -> TransferWidgetColor.BLUE
+        // Purple, Pink.
+        9, 10 -> TransferWidgetColor.PURPLE
+        // Slate, Black, White.
+        else -> TransferWidgetColor.GRAPHITE
+    }
+    customArgb != 0 -> nearestLegacyColour(customArgb)
+    else -> null
+}
+
+private fun nearestLegacyColour(argb: Int): TransferWidgetColor {
+    val palette = listOf(
+        TransferWidgetColor.ORANGE to 0xFFFF7000.toInt(),
+        TransferWidgetColor.BLUE to 0xFF2563EB.toInt(),
+        TransferWidgetColor.GREEN to 0xFF16A34A.toInt(),
+        TransferWidgetColor.PURPLE to 0xFF7C3AED.toInt(),
+        TransferWidgetColor.GRAPHITE to 0xFF4B5563.toInt()
+    )
+    fun channel(value: Int, shift: Int): Int = (value shr shift) and 0xFF
+    return palette.minByOrNull { (_, candidate) ->
+        var distance = 0
+        for (shift in listOf(16, 8, 0)) {
+            val delta = channel(argb, shift) - channel(candidate, shift)
+            distance += delta * delta
+        }
+        distance
+    }!!.first
+}
+
+fun migrateFamilyWidgetState(
+    familyEnabled: String,
+    familyColours: String,
+    familyPlacements: String,
+    legacyStyle: TransferWidgetStyle,
+    legacyColor: TransferWidgetColor,
+    legacyEnabled: Boolean,
+    legacyHidden: Boolean,
+    legacyBubblePosition: BubbleOffset?,
+    legacyStripDelta: BubbleOffset?,
+    // Nominal phone content rect the family centre fractions
+    // were saved against; the shell clamps into the real safe
+    // area on the first frame, so this only needs to be close.
+    contentWidthDp: Float = 360f,
+    contentHeightDp: Float = 680f
+): FamilyWidgetMigration {
+    val hasFamilyState = familyEnabled.isNotBlank() ||
+        familyColours.isNotBlank() || familyPlacements.isNotBlank()
+    if (!hasFamilyState) {
+        return FamilyWidgetMigration(
+            style = legacyStyle,
+            color = legacyColor,
+            enabled = legacyEnabled,
+            hidden = legacyHidden,
+            bubblePosition = legacyBubblePosition,
+            stripDelta = legacyStripDelta,
+            clearFamilyState = false
+        )
+    }
+    val placements = parseFamilyPlacements(familyPlacements)
+    val colours = parseFamilyColours(familyColours)
+    val legacyKind = when (legacyStyle) {
+        TransferWidgetStyle.BUBBLE -> "CAPSULE"
+        TransferWidgetStyle.BOTTOM_STRIP -> "CLEAN_CARD"
+    }
+
+    if (familyEnabled.trim() == "NONE") {
+        return FamilyWidgetMigration(
+            style = legacyStyle,
+            color = legacyColor,
+            enabled = false,
+            hidden = false,
+            bubblePosition = legacyBubblePosition,
+            stripDelta = legacyStripDelta,
+            clearFamilyState = true
+        )
+    }
+
+    val enabledKinds = familyEnabled.split(',')
+        .map { it.trim() }
+        .filter { it in FAMILY_KIND_PRECEDENCE }
+        .toSet()
+    // Blank (never chosen) or garbage-only: the legacy kind is
+    // the chosen one, so its saved placement/colour — written
+    // when the family rendered the migrated legacy widget —
+    // still survives; style and master switch stay legacy.
+    val chosen = if (enabledKinds.isEmpty()) {
+        legacyKind
+    } else {
+        FAMILY_KIND_PRECEDENCE.firstOrNull { kind ->
+            kind in enabledKinds && placements[kind]?.hidden != true
+        } ?: FAMILY_KIND_PRECEDENCE.first { it in enabledKinds }
+    }
+    val style = when (chosen) {
+        "CLEAN_CARD" -> TransferWidgetStyle.BOTTOM_STRIP
+        else -> TransferWidgetStyle.BUBBLE
+    }
+    val placement = placements[chosen]
+    val hidden = when {
+        enabledKinds.isEmpty() -> legacyHidden
+        placement != null -> placement.hidden
+        else -> false
+    }
+    val colour = colours[chosen]?.let { (preset, custom) ->
+        familyColourToLegacy(preset, custom)
+    } ?: legacyColor
+
+    var bubblePosition = legacyBubblePosition
+    var stripDelta = legacyStripDelta
+    if (placement != null) {
+        val width = contentWidthDp.coerceAtLeast(1f)
+        val height = contentHeightDp.coerceAtLeast(1f)
+        when (style) {
+            TransferWidgetStyle.BUBBLE -> {
+                val size = TransferBubbleLayout.BUBBLE_SIZE_DP
+                bubblePosition = BubbleOffset(
+                    x = placement.centreX * width - size / 2f,
+                    y = placement.centreY * height - size / 2f
+                )
+            }
+            TransferWidgetStyle.BOTTOM_STRIP -> {
+                val home = TransferStripLayout.stripOffset(width, height)
+                val barWidth = TransferStripLayout.stripWidth(width)
+                val topLeft = BubbleOffset(
+                    x = placement.centreX * width - barWidth / 2f,
+                    y = placement.centreY * height -
+                        TransferStripLayout.BAR_HEIGHT_DP / 2f
+                )
+                stripDelta = BubbleOffset(
+                    topLeft.x - home.x, topLeft.y - home.y
+                )
+            }
+        }
+    }
+    return FamilyWidgetMigration(
+        style = style,
+        color = colour,
+        enabled = legacyEnabled,
+        hidden = hidden,
+        bubblePosition = bubblePosition,
+        stripDelta = stripDelta,
+        clearFamilyState = true
+    )
 }

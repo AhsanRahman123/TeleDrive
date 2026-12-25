@@ -552,7 +552,7 @@
     <string name="preview_archive_remote_hint">This %1$s is stored online. Tap an image or audio file to open it here, or any other file to download just that file — downloads are saved to Downloads like a normal download. Long-press and drag to select several files to download at once.</string>
     <string name="preview_archive_entry_saved">Saved %1$s to Downloads</string>
     <string name="settings_show_transfer_bubble">Show transfer widget</string>
-    <string name="settings_show_transfer_bubble_subtitle">Floating widget with live transfer progress and pause, resume and cancel controls</string>
+    <string name="settings_show_transfer_bubble_subtitle">Floating bubble or bottom strip with live transfer progress. Tap it to open Transfers, drag it anywhere, long-press to hide it</string>
     <string name="settings_transfer_widget_style">Transfer widget style</string>
     <string name="settings_transfer_widget_style_bubble">Bubble</string>
     <string name="settings_transfer_widget_style_strip">Bottom strip</string>
@@ -580,6 +580,7 @@
     <string name="bubble_more">+ %1$d more</string>
     <string name="bubble_active_count">%1$d active</string>
     <string name="bubble_hide">Hide widget</string>
+    <string name="bubble_show">Show</string>
     <string name="bubble_cancel_all">Cancel all</string>
     <string name="bubble_show_transfers">Show transfers</string>
     <string name="bubble_open_transfers">Open Transfers</string>

@@ -6,6 +6,8 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.drdisagree.teledrive.presentation.transfers.MiniPlayerPresence
+import com.drdisagree.teledrive.presentation.transfers.SelectionBarPresence
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,23 +79,50 @@ fun miniPlayerBottomPadding(navVisible: Boolean): Dp =
     if (navVisible) 12.dp + 64.dp + MiniPlayerGap else 12.dp
 
 /**
- * vc263: list clearance above the bottom-bar inset is derived
- * from the transfer widgets' ACTUAL visible bounds, published by
- * the widget coordinator (WidgetChromePresence.bottomClearanceDp).
- * The bubble-era fixed 168dp reserve (and its 100dp shell lift /
- * 88dp FAB zone / 64dp bubble model) is deleted: when no widget
- * sits in the bottom zone the clearance is zero, and a quiet
- * idle-minimal widget reserves only its own small height.
+ * vc238 slice E + checker fix, restored vc264 with the pair:
+ * bottom content clearance a list reserves ABOVE its
+ * bottom-bar inset so its last row can scroll fully clear of
+ * the transfer bubble at its default dock (bottom-right,
+ * above the FAB zone) — the bubble must never rest over row
+ * controls or text.
+ *
+ * The clearance follows the bubble's presence and lift, never
+ * the nav inset: Transfers/Search/Collection/Trash/Recent
+ * are nav-hidden, so their inset is 0 while the bubble dock
+ * top still sits 252dp above the window bottom (100 shell
+ * lift + 88 FAB zone + 64 bubble). The bubble also lifts by
+ * the mini-player (112dp) and the Files selection bar, and
+ * those lifts do NOT grow the inset by the same amount on
+ * nav-hidden screens, so the reserved total is computed from
+ * the actual lift stack: total = 100 lift + mini/selection
+ * lifts + 88 FAB zone + 64 bubble + 4 air; clearance above
+ * the inset = max(168 floor, total - inset).
  */
+val TransferBubbleDockClearance: Dp = 168.dp
+
+/** Shell lift the Android overlay always applies. */
+val TransferBubbleShellLift: Dp = 100.dp
+
+/** FAB zone under the bubble's default dock (16 margin + 56 FAB + 16 air). */
+val TransferBubbleFabZone: Dp = 88.dp
+
+/** The bubble itself. */
+val TransferBubbleSize: Dp = 64.dp
+
 fun transferBubbleDockClearance(
     bottomBarInset: Dp,
     bubblePresent: Boolean,
-    actualClearanceDp: Float = 0f
+    miniVisible: Boolean = false,
+    selectionLift: Dp = 0.dp
 ): Dp {
     if (!bubblePresent) return 0.dp
-    // The coordinator already measured against the bottom stack;
-    // the inset argument stays for call-site compatibility.
-    return actualClearanceDp.coerceAtLeast(0f).dp
+    val bubbleTopFromWindowBottom = TransferBubbleShellLift +
+        (if (miniVisible) MiniPlayerStackHeight else 0.dp) +
+        selectionLift + TransferBubbleFabZone + TransferBubbleSize + 4.dp
+    return maxOf(
+        TransferBubbleDockClearance,
+        bubbleTopFromWindowBottom - bottomBarInset
+    )
 }
 
 /**
@@ -126,11 +155,12 @@ object TransferBubblePresence {
 @Composable
 fun transferBubbleDockClearanceNow(): Dp {
     val bubblePresent by TransferBubblePresence.present.collectAsState()
-    val actual by com.drdisagree.teledrive.presentation.transfers
-        .WidgetChromePresence.bottomClearanceDp.collectAsState()
+    val miniVisible by MiniPlayerPresence.visible.collectAsState()
+    val selectionLift by SelectionBarPresence.liftDp.collectAsState()
     return transferBubbleDockClearance(
         bottomBarInset = LocalBottomBarInset.current,
         bubblePresent = bubblePresent,
-        actualClearanceDp = actual
+        miniVisible = miniVisible,
+        selectionLift = selectionLift.dp
     )
 }
