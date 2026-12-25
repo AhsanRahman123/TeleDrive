@@ -236,7 +236,7 @@ class ArcMoreClickEffectTest {
 
         // Offset row expands; steps and reset fire exact values
         // from the 300ms starting offset.
-        composeRule.onNodeWithText("Lyrics sync offset")
+        composeRule.onNodeWithText("Lyrics sync offset (all songs)")
             .performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("+0.5s").performScrollTo()

@@ -412,11 +412,15 @@ class AltPlayerStylesSmokeTest {
      * clip painted nothing.)
      */
     private fun lyricLinePixels(): IntArray {
-        val bitmap = composeRule.onAllNodesWithText("Alpha beta gamma delta")
-            .fetchSemanticsNodes().first().let {
-                composeRule.onAllNodesWithText("Alpha beta gamma delta")[0]
-                    .captureToImage().asAndroidBitmap()
-            }
+        val nodes = composeRule
+            .onAllNodesWithText("Alpha beta gamma delta")
+            .fetchSemanticsNodes()
+        val tallest = nodes.indices.maxByOrNull {
+            nodes[it].boundsInWindow.height
+        } ?: 0
+        val bitmap = composeRule
+            .onAllNodesWithText("Alpha beta gamma delta")[tallest]
+            .captureToImage().asAndroidBitmap()
         val pixels = IntArray(bitmap.width * bitmap.height)
         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
         return pixels
