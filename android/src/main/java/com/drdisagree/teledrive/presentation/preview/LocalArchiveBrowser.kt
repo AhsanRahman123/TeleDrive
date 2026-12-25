@@ -565,7 +565,20 @@ internal fun LocalArchiveBrowser(
                 lyricsSyncOffsetMs = prefs.lyricsSyncOffsetMs,
                 onLyricsSyncOffsetChange = { offset ->
                     onPrefsChange { it.copy(lyricsSyncOffsetMs = offset) }
-                }
+                },
+                // vc267 HIGH-2: without these the overlay defaults
+                // (autoplay on, Aa 100%, adapt on) won — the queue
+                // Autoplay switch and Aa stepper were dead here and a
+                // finished song always advanced past a global OFF.
+                lyricsTextScale = prefs.lyricsTextScale,
+                onLyricsTextScaleChange = { scale ->
+                    onPrefsChange { it.copy(lyricsTextScale = scale) }
+                },
+                queueAutoplay = prefs.queueAutoplay,
+                onQueueAutoplayChange = { enabled ->
+                    onPrefsChange { it.copy(queueAutoplay = enabled) }
+                },
+                adaptColorsToArtwork = prefs.adaptColorsToArtwork
             )
         }
     }

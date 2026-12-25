@@ -370,6 +370,25 @@ fun LocalPreviewScreen(
                         lyricsPickerActions = localLyrics.actions,
                         lyricsRomanizationLanguages =
                             localPrefs.lyricsRomanizationLanguages,
+                        // vc267 HIGH-2: Aa / Autoplay / adapt-colours
+                        // were the player defaults here — dead controls.
+                        lyricsTextScale = localPrefs.lyricsTextScale,
+                        onLyricsTextScaleChange = { scale ->
+                            localScope.launch {
+                                settingsRepository.update {
+                                    it.copy(lyricsTextScale = scale)
+                                }
+                            }
+                        },
+                        queueAutoplay = localPrefs.queueAutoplay,
+                        onQueueAutoplayChange = { enabled ->
+                            localScope.launch {
+                                settingsRepository.update {
+                                    it.copy(queueAutoplay = enabled)
+                                }
+                            }
+                        },
+                        adaptColorsToArtwork = localPrefs.adaptColorsToArtwork,
                         session = playerSession
                     )
                 } else MediaPlayer(
@@ -463,6 +482,25 @@ fun LocalPreviewScreen(
                     lyricsPickerActions = localLyrics.actions,
                     lyricsRomanizationLanguages =
                         localPrefs.lyricsRomanizationLanguages,
+                    // vc267 HIGH-2: Aa / Autoplay were the player
+                    // defaults here — dead controls. (Stock chrome has
+                    // no adapt-colours surface; Alt carries that pref.)
+                    lyricsTextScale = localPrefs.lyricsTextScale,
+                    onLyricsTextScaleChange = { scale ->
+                        localScope.launch {
+                            settingsRepository.update {
+                                it.copy(lyricsTextScale = scale)
+                            }
+                        }
+                    },
+                    queueAutoplay = localPrefs.queueAutoplay,
+                    onQueueAutoplayChange = { enabled ->
+                        localScope.launch {
+                            settingsRepository.update {
+                                it.copy(queueAutoplay = enabled)
+                            }
+                        }
+                    },
                     // vc235 Arc video theme; host file actions stay
                     // null on this route (no DriveFile record), back
                     // is this screen's own close action.
