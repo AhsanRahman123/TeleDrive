@@ -32,7 +32,6 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -967,12 +966,9 @@ private fun TransferStrip(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            LinearProgressIndicator(
-                progress = { summary.overallProgress },
-                modifier = Modifier.width(44.dp).height(4.dp),
-                color = accentCol,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
-            )
+            // No progress bar: at 360dp it starved the
+            // running/waiting label into ellipsis (seen in
+            // vc264 evidence renders); done/total carries it.
             if (summary.counts.hasWork) {
                 Text(
                     // Compact done/total: the full wording
