@@ -44,10 +44,29 @@ class TransferQueueWorker(
             appNotifications.createChannels()
             runCatching { setForeground(getForegroundInfo()) }
 
+            val finishedNames = mutableListOf<String>()
             val result = coroutineScope {
                 val progress = launch { showProgress() }
                 drainer.drain(
                     isStopped = { isStopped },
+                    onCompleted = { transfer ->
+                        val total = synchronized(finishedNames) {
+                            finishedNames += transfer.displayName
+                            finishedNames.size
+                        }
+                        val verb = when (transfer.type) {
+                            TransferType.UPLOAD, TransferType.BACKUP ->
+                                "Upload done"
+                            TransferType.DOWNLOAD, TransferType.RESTORE,
+                            TransferType.ARCHIVE_DOWNLOAD -> "Download done"
+                        }
+                        appNotifications.notifyTransferFinished(
+                            title = if (total == 1) verb
+                                else "$total transfers done",
+                            message = if (total == 1) transfer.displayName
+                                else "$verb: ${transfer.displayName}"
+                        )
+                    },
                     onTerminalFailure = { transfer ->
                         if (settingsRepository.preferences.first().failureNotifications) {
                             appNotifications.notifyFailure(

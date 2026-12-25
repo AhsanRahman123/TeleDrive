@@ -860,6 +860,32 @@ internal fun IslandPlayer(
                     onOpen = onOpen,
                     playerStyle = playerStyle
                 )
+                var islandVolume by remember(parked) {
+                    mutableFloatStateOf(parked.volume().coerceIn(0f, 1f))
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("island-volume"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Volume",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ComposeColor.White
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    androidx.compose.material3.Slider(
+                        value = islandVolume,
+                        onValueChange = { value ->
+                            islandVolume = value
+                            parked.setVolume(value.coerceIn(0f, 1f))
+                        },
+                        valueRange = 0f..1f,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 } else {
                     Column(
                         modifier = Modifier

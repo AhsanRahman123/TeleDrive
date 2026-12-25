@@ -92,10 +92,13 @@ class TransferQueueDrainer(
 
     suspend fun drain(
         isStopped: () -> Boolean,
-        onTerminalFailure: suspend (TransferEntity) -> Unit
+        onTerminalFailure: suspend (TransferEntity) -> Unit,
+        onCompleted: suspend (TransferEntity) -> Unit = {}
     ): TransferDrainResult {
         if (effectivePauseHold()) return TransferDrainResult.COMPLETED
-        val result = drainMutex.withLock { drainLocked(isStopped, onTerminalFailure) }
+        val result = drainMutex.withLock {
+            drainLocked(isStopped, onTerminalFailure, onCompleted)
+        }
         if (result == TransferDrainResult.COMPLETED) {
             // vc188 Note 6 §3: the queue draining to idle is a state change —
             // TDLib is no longer busy, so pending upload-copy cleanups get a
@@ -117,7 +120,8 @@ class TransferQueueDrainer(
 
     private suspend fun drainLocked(
         isStopped: () -> Boolean,
-        onTerminalFailure: suspend (TransferEntity) -> Unit
+        onTerminalFailure: suspend (TransferEntity) -> Unit,
+        onCompleted: suspend (TransferEntity) -> Unit = {}
     ): TransferDrainResult {
         if (effectivePauseHold()) return TransferDrainResult.COMPLETED
         var interrupted = false
@@ -159,7 +163,7 @@ class TransferQueueDrainer(
                             return@launch
                         }
                         try {
-                            runTransfer(next, prefs.transferRetryCount, onTerminalFailure)
+                            runTransfer(next, prefs.transferRetryCount, onTerminalFailure, onCompleted)
                         } finally {
                             withContext(NonCancellable) {
                                 claimLock.withLock { executing.remove(next) }
@@ -259,7 +263,8 @@ class TransferQueueDrainer(
     private suspend fun runTransfer(
         transferId: String,
         maxRetries: Int,
-        onTerminalFailure: suspend (TransferEntity) -> Unit
+        onTerminalFailure: suspend (TransferEntity) -> Unit,
+        onCompleted: suspend (TransferEntity) -> Unit = {}
     ) {
         var attempt = 0
         while (true) {
@@ -292,6 +297,7 @@ class TransferQueueDrainer(
             when (outcome) {
                 is TransferOutcome.Completed -> {
                     refreshSession(current.backupSessionId)
+                    runCatching { onCompleted(current) }
                     return
                 }
 

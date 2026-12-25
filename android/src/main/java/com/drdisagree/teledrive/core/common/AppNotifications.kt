@@ -36,6 +36,32 @@ class AppNotifications(
         }
     }
 
+    /**
+     * vc270: transfer-finished like Windows — says what finished,
+     * tap opens Transfers. Grouped into ONE updating notification
+     * (same id + group + only-alert-once), so a 168-file batch is
+     * one quiet entry, never 168 pings. No permission = silent.
+     */
+    @SuppressLint("MissingPermission")
+    fun notifyTransferFinished(title: String, message: String) {
+        if (!hasPermission()) return
+        createChannels()
+        val notification = NotificationCompat.Builder(context, CHANNEL_TRANSFERS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setContentIntent(screenIntent(DESTINATION_TRANSFERS, REQUEST_FINISHED))
+            .setAutoCancel(true)
+            .setGroup(GROUP_TRANSFERS_FINISHED)
+            .setOnlyAlertOnce(true)
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context)
+                .notify(NOTIFICATION_ID_TRANSFER_FINISHED, notification)
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun notifyBackupResult(title: String, message: String) {
         if (!hasPermission()) return
@@ -366,6 +392,9 @@ class AppNotifications(
         const val NOTIFICATION_ID_UPDATE = 1004
         const val NOTIFICATION_ID_PUBLISH = 1005
         const val NOTIFICATION_ID_THUMBNAILS = 1006
+        const val NOTIFICATION_ID_TRANSFER_FINISHED = 1007
+        private const val GROUP_TRANSFERS_FINISHED = "transfers-finished"
+        private const val REQUEST_FINISHED = 10
         const val EXTRA_ARCHIVE_ID = "archive_id"
         const val ACTION_THUMBNAIL_PAUSE = "com.drdisagree.teledrive.THUMBNAILS_PAUSE"
         const val ACTION_THUMBNAIL_RESUME = "com.drdisagree.teledrive.THUMBNAILS_RESUME"
