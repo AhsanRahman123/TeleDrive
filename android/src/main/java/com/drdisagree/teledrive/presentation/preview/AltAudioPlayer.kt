@@ -99,6 +99,9 @@ internal data class AltPlayerState(
     val backgroundPlayback: Boolean,
     val queueItems: List<String>,
     val currentQueueIndex: Int,
+    /** vc270: folder/album name for the header file count
+     * ("1/168 Tina Kitsune"); blank on routes with no folder. */
+    val folderName: String = "",
     /**
      * vc238 item 12: whether a previous FILE target exists (shuffle
      * history / linear / repeat-all wrap). It feeds the engine's
@@ -139,6 +142,10 @@ internal data class AltPlayerActions(
     val onPrevious: () -> Unit,
     val onSeekTo: (Long) -> Unit,
     val onSeekBy: (Long) -> Unit,
+    /** vc270: tap a lyric line = seek there AND play that part
+     * (ytm-rs/Metrolist behaviour), even from pause/end. Defaults
+     * to the plain seek for hosts that do not wire playback. */
+    val onSeekToAndPlay: (Long) -> Unit = onSeekTo,
     val onToggleShuffle: () -> Unit,
     val onToggleRepeatAll: () -> Unit,
     val onToggleRepeatOne: () -> Unit,
@@ -183,6 +190,20 @@ internal data class AltPlayerActions(
     val onRetryPlayback: () -> Unit = {}
 )
 
+/**
+ * vc270: seek target clamp. A known duration clamps into the track;
+ * an unknown duration (stream still resolving) must not swallow the
+ * seek — vc269 ignored every seek until duration loaded, so tapping
+ * a lyric line (or the seek bar) did nothing at all on streamed
+ * files. The player itself bounds a seek past the real end.
+ */
+internal fun altSeekClampMs(targetMs: Long, durationMs: Long): Long =
+    if (durationMs > 0L) {
+        targetMs.coerceIn(0L, durationMs)
+    } else {
+        targetMs.coerceAtLeast(0L)
+    }
+
 @OptIn(UnstableApi::class)
 @Composable
 internal fun AltAudioPlayer(
@@ -201,6 +222,7 @@ internal fun AltAudioPlayer(
     hasNextFile: Boolean = false,
     queueItems: List<String> = emptyList(),
     currentQueueIndex: Int = 0,
+    folderName: String = "",
     onSelectQueueItem: (Int) -> Unit = {},
     onPlaybackFinished: () -> Unit = {},
     allowBackgroundPlayback: Boolean = false,
@@ -726,6 +748,7 @@ internal fun AltAudioPlayer(
         backgroundPlayback = allowBackgroundPlayback,
         queueItems = queueItems,
         currentQueueIndex = currentQueueIndex,
+        folderName = folderName,
         hasPrevious = hasPreviousFile,
         hasNext = hasNextFile,
         lyricsState = lyricsState,
@@ -776,15 +799,25 @@ internal fun AltAudioPlayer(
             }
         },
         onSeekTo = { target ->
-            // vc218 D7/D15: while the duration is not loaded yet a seek has
-            // no honest target — the old clamp squeezed every seek to 0
-            // and reset the position. Ignore the seek until the duration
-            // exists; the views show the placeholder readout meanwhile.
-            if (durationMs > 0L) {
-                val clamped = target.coerceIn(0L, durationMs)
-                player?.seekTo(clamped)
-                // vc265 speed rules: an explicit seek snaps the lyric
-                // clock, however small the jump.
+            // vc270: clamp with altSeekClampMs — unknown duration no
+            // longer swallows the seek (vc218's squeeze-to-0 is still
+            // impossible: the target itself is honoured).
+            val clamped = altSeekClampMs(target, durationMs)
+            player?.seekTo(clamped)
+            // vc265 speed rules: an explicit seek snaps the lyric
+            // clock, however small the jump.
+            lyricsClock.onTruth(
+                clamped, SystemClock.elapsedRealtime(),
+                playing = playing, speed = session.speed, seek = true
+            )
+            positionMs = clamped
+        },
+        onSeekBy = { delta ->
+            player?.let {
+                val clamped = altSeekClampMs(
+                    it.currentPosition + delta, durationMs
+                )
+                it.seekTo(clamped)
                 lyricsClock.onTruth(
                     clamped, SystemClock.elapsedRealtime(),
                     playing = playing, speed = session.speed, seek = true
@@ -792,19 +825,17 @@ internal fun AltAudioPlayer(
                 positionMs = clamped
             }
         },
-        onSeekBy = { delta ->
-            if (durationMs > 0L) {
-                player?.let {
-                    val clamped =
-                        (it.currentPosition + delta).coerceIn(0L, durationMs)
-                    it.seekTo(clamped)
-                    lyricsClock.onTruth(
-                        clamped, SystemClock.elapsedRealtime(),
-                        playing = playing, speed = session.speed, seek = true
-                    )
-                    positionMs = clamped
-                }
+        onSeekToAndPlay = { target ->
+            val clamped = altSeekClampMs(target, durationMs)
+            player?.let {
+                it.seekTo(clamped)
+                it.play()
             }
+            lyricsClock.onTruth(
+                clamped, SystemClock.elapsedRealtime(),
+                playing = true, speed = session.speed, seek = true
+            )
+            positionMs = clamped
         },
         onToggleShuffle = { session.shuffle = !session.shuffle },
         onToggleRepeatAll = {

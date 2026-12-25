@@ -388,6 +388,15 @@ class MainActivity : FragmentActivity() {
                     }
                     val miniVisible = floatingPlayer == null &&
                         parkedSurfaceNow == ParkedSurface.MINI_BAR &&
+                        !backgroundPlaybackController.miniBarHidden &&
+                        backgroundPlaybackController.miniPlayerVisible(
+                            toggleOn = appPrefs.backgroundPlayback
+                        )
+                    // vc270: the (x) hid the mini bar; playback
+                    // continues and this pill is the clear way back.
+                    val miniShowPillVisible = floatingPlayer == null &&
+                        parkedSurfaceNow == ParkedSurface.MINI_BAR &&
+                        backgroundPlaybackController.miniBarHidden &&
                         backgroundPlaybackController.miniPlayerVisible(
                             toggleOn = appPrefs.backgroundPlayback
                         )
@@ -406,6 +415,14 @@ class MainActivity : FragmentActivity() {
                             onDestinationHandled = { destination.value = null },
                             miniPlayerVisible = miniVisible,
                             miniPlayer = { navVisible ->
+                                if (miniShowPillVisible) {
+                                    MiniPlayerShowPill(
+                                        controller = backgroundPlaybackController,
+                                        navVisible = navVisible,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                    )
+                                }
                                 AnimatedVisibility(
                                     visible = miniVisible,
                                     enter = slideInVertically(
@@ -575,6 +592,52 @@ internal fun MiniSeekRow(
 }
 
 /**
+ * vc270: the way back after the mini bar's (x) hid it — a small
+ * pill above the nav pill, same stack spot the bar used. Playback
+ * never stopped; tapping brings the bar back exactly as it was.
+ */
+@Composable
+internal fun MiniPlayerShowPill(
+    controller: com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController,
+    navVisible: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(50.dp),
+        tonalElevation = 3.dp,
+        shadowElevation = 6.dp,
+        modifier = modifier
+            .navigationBarsPadding()
+            .padding(bottom = miniPlayerBottomPadding(navVisible))
+            .testTag("mini-player-show-pill")
+    ) {
+        Row(
+            modifier = Modifier
+                .clickable { controller.showMiniBar() }
+                .semantics {
+                    contentDescription = "Show mini player"
+                }
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Filled.MusicNote,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = "Show player",
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.padding(start = 8.dp),
+                maxLines = 1
+            )
+        }
+    }
+}
+
+/**
  * vc200 Item 8, vc238 stack: the persistent now-playing bar for a
  * parked track — title, play/pause, close (stop + release), and
  * (vc263, replacing vc257's volume row on Pranto's order) a
@@ -610,6 +673,15 @@ internal fun MiniPlayerBar(
     // has no close button (Metrolist shape) — stop is long-press
     // on the title row, plus the playback notification.
     val metrolistMini = playerStyle == "METROLIST" && parked.isAudio
+    // vc270: a parked VIDEO in the mini bar shows the video itself
+    // playing (live PlayerView filling the bar behind its controls),
+    // never a thumbnail on a tiny round icon. Same bar height, same
+    // control places; only the cover circle goes away for video.
+    val videoMiniPlayer = if (!parked.isAudio) {
+        parked.player as? ExoPlayer
+    } else {
+        null
+    }
     var playing by remember(parked) { mutableStateOf(parked.isPlaying()) }
     // vc240: mini state — buffering spinner / error words, polled with
     // the play state (the parked player is an opaque handle here).
@@ -694,6 +766,44 @@ internal fun MiniPlayerBar(
         // MiniPlayerHeight (104dp, unchanged) is the one constant
         // every inset/lift derives from.
         Box(modifier = Modifier.fillMaxSize()) {
+        if (videoMiniPlayer != null) {
+            AndroidView(
+                factory = { viewContext ->
+                    (android.view.LayoutInflater.from(viewContext).inflate(
+                        com.drdisagree.teledrive.R.layout.player_view_texture,
+                        null
+                    ) as PlayerView).apply {
+                        useController = false
+                        player = videoMiniPlayer
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    }
+                },
+                update = { view ->
+                    if (view.player !== videoMiniPlayer) {
+                        view.player = videoMiniPlayer
+                    }
+                },
+                onRelease = { view -> view.player = null },
+                modifier = Modifier.fillMaxSize()
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(36.dp))
+                    .background(ComposeColor.Black)
+                    .testTag("mini-player-video-surface")
+            )
+            // Scrim so title/transport/seek stay readable over
+            // bright frames, left-to-right and bottom-weighted.
+            Box(
+                modifier = Modifier.fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                ComposeColor.Black.copy(alpha = 0.72f),
+                                ComposeColor.Black.copy(alpha = 0.25f),
+                                ComposeColor.Black.copy(alpha = 0.55f)
+                            )
+                        )
+                    )
+            )
+        }
         Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -705,19 +815,16 @@ internal fun MiniPlayerBar(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .then(
-                        if (metrolistMini) {
-                            Modifier.combinedClickable(
-                                onClick = { onOpen(parked.fileId) },
-                                onLongClick = { controller.stopParked() }
-                            ).semantics {
-                                contentDescription =
-                                    "Open player. Long-press to stop"
-                            }
-                        } else {
-                            Modifier.clickable { onOpen(parked.fileId) }
-                        }
-                    ),
+                    // vc270: long-press stops in every style (the
+                    // (x) now hides, so stop needs its own path
+                    // beside the notification).
+                    .combinedClickable(
+                        onClick = { onOpen(parked.fileId) },
+                        onLongClick = { controller.stopParked() }
+                    ).semantics {
+                        contentDescription =
+                            "Open player. Long-press to stop"
+                    },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // vc265: the actual item, not a generic music note —
@@ -729,7 +836,7 @@ internal fun MiniPlayerBar(
                 // ring around it. The ring redraws only at the mini
                 // browsing poll (500 ms) and is static while paused —
                 // speed rules keep the expressive shape cheap.
-                Box(
+                if (videoMiniPlayer == null) Box(
                     // Guardian visual: the box is the cover's own
                     // size — Metrolist's 52dp cover was clipped by
                     // construction inside a 48dp box.
@@ -901,6 +1008,11 @@ internal fun MiniPlayerBar(
                         style = MaterialTheme.typography.bodyMedium.copy(
                             lineHeight = 18.sp
                         ),
+                        color = if (videoMiniPlayer != null) {
+                            ComposeColor.White
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
                         maxLines = MINI_TITLE_MAX_LINES,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -909,7 +1021,11 @@ internal fun MiniPlayerBar(
                         style = MaterialTheme.typography.labelSmall.copy(
                             lineHeight = 14.sp
                         ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (videoMiniPlayer != null) {
+                            ComposeColor.White.copy(alpha = 0.75f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         maxLines = 1
                     )
                 }
@@ -937,7 +1053,12 @@ internal fun MiniPlayerBar(
             ) {
                 Icon(
                     imageVector = Icons.Filled.SkipPrevious,
-                    contentDescription = stringResource(Res.string.preview_previous)
+                    contentDescription = stringResource(Res.string.preview_previous),
+                    tint = if (videoMiniPlayer != null) {
+                        ComposeColor.White
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
                 )
             }
             IconButton(
@@ -954,7 +1075,12 @@ internal fun MiniPlayerBar(
                     imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                     contentDescription = stringResource(
                         if (playing) Res.string.player_pause else Res.string.player_play
-                    )
+                    ),
+                    tint = if (videoMiniPlayer != null) {
+                        ComposeColor.White
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
                 )
             }
             // vc265: Next — missing in vc263 (previous/pause/close
@@ -969,15 +1095,30 @@ internal fun MiniPlayerBar(
             ) {
                 Icon(
                     imageVector = Icons.Filled.SkipNext,
-                    contentDescription = stringResource(Res.string.preview_next)
+                    contentDescription = stringResource(Res.string.preview_next),
+                    tint = if (videoMiniPlayer != null) {
+                        ComposeColor.White
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
                 )
             }
-            if (!metrolistMini) IconButton(
-                onClick = { controller.stopParked() }
+            // vc270: the (x) hides the mini bar in EVERY style
+            // (Metrolist had none) and playback continues; the
+            // Show pill brings it back. Stop is long-press on
+            // the title row / the notification.
+            IconButton(
+                onClick = { controller.hideMiniBar() },
+                modifier = Modifier.testTag("mini-player-hide")
             ) {
                 Icon(
                     imageVector = Icons.Filled.Close,
-                    contentDescription = stringResource(Res.string.player_stop_background_playback)
+                    contentDescription = "Hide mini player",
+                    tint = if (videoMiniPlayer != null) {
+                        ComposeColor.White
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
                 )
             }
         }
@@ -991,7 +1132,17 @@ internal fun MiniPlayerBar(
             rawDurationMs = durationMs,
             onSeekTo = { target -> parked.seekToMs(target) },
             resetKey = parked,
-            testTag = "mini-player-seek"
+            testTag = "mini-player-seek",
+            contentColor = if (videoMiniPlayer != null) {
+                ComposeColor.White
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+            mutedColor = if (videoMiniPlayer != null) {
+                ComposeColor.White.copy(alpha = 0.7f)
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
         )
         }
         if (ytmRsMini) {

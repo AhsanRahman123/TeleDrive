@@ -1257,7 +1257,7 @@ internal fun AltLyricsBody(
                 sourceLabel = null,
                 modifier = Modifier.weight(1f),
                 onSeekToLine = { lineMs ->
-                    actions.onSeekTo(lyricsSeekPositionMs(lineMs, state.lyricsSyncOffsetMs))
+                    actions.onSeekToAndPlay(lyricsSeekPositionMs(lineMs, state.lyricsSyncOffsetMs))
                 },
                 onSourceLabelClick = null,
                 romanizationLanguages = actions.lyricsRomanizationLanguages,

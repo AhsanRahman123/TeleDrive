@@ -415,4 +415,106 @@ class MiniFloatingStackTest {
             target!! in 130_000L..170_000L
         )
     }
+
+    /**
+     * vc270: the (x) hides the mini bar in every style (Metrolist
+     * had none), playback continues (parked, not released), and
+     * the Show pill brings the bar back.
+     */
+    @Test
+    fun hideButtonHidesBarPlaybackContinuesShowPillReturns() {
+        for (style in listOf("", "METROLIST", "YTM_RS")) {
+            val controller = BackgroundPlaybackController()
+            var released = false
+            var paused = false
+            controller.park(
+                BackgroundPlaybackController.ParkedPlayback(
+                    fileId = "file-a",
+                    title = "Test Song.mp3",
+                    isAudio = true,
+                    player = Any(),
+                    isPlaying = { true },
+                    play = { },
+                    pause = { paused = true },
+                    release = { released = true }
+                )
+            )
+            composeRule.setContent {
+                MaterialTheme {
+                    Box(modifier = Modifier.size(DpSize(360.dp, 800.dp))) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                        ) {
+                            if (controller.miniBarHidden) {
+                                MiniPlayerShowPill(
+                                    controller = controller,
+                                    navVisible = true
+                                )
+                            } else {
+                                MiniPlayerBar(
+                                    controller = controller,
+                                    navVisible = true,
+                                    onOpen = { },
+                                    playerStyle = style
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("mini-player-hide").performClick()
+            composeRule.waitForIdle()
+            assertTrue("style $style hidden", controller.miniBarHidden)
+            assertTrue("style $style still parked", controller.parked != null)
+            assertTrue("style $style not released", !released)
+            assertTrue("style $style not paused", !paused)
+            composeRule.onAllNodesWithTag("mini-player").assertCountEquals(0)
+            composeRule.onNodeWithTag("mini-player-show-pill").performClick()
+            composeRule.waitForIdle()
+            assertTrue("style $style shown again", !controller.miniBarHidden)
+            composeRule.onAllNodesWithTag("mini-player").assertCountEquals(1)
+        }
+    }
+
+    /**
+     * vc270: a parked video in the mini bar renders the live
+     * PlayerView surface, not a thumbnail circle.
+     */
+    @Test
+    fun videoMiniBarShowsLiveSurfaceNotThumbnail() {
+        val controller = BackgroundPlaybackController()
+        composeRule.setContent {
+            MaterialTheme {
+                val context = LocalContext.current
+                val player = remember { ExoPlayer.Builder(context).build() }
+                DisposableEffect(player) {
+                    onDispose { player.release() }
+                }
+                remember {
+                    fakeParked(controller, isAudio = false, player = player)
+                    true
+                }
+                Box(modifier = Modifier.size(DpSize(360.dp, 800.dp))) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                    ) {
+                        MiniPlayerBar(
+                            controller = controller,
+                            navVisible = true,
+                            onOpen = { }
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("mini-player-video-surface")
+            .assertCountEquals(1)
+        composeRule.onAllNodesWithTag("mini-player-hide").assertCountEquals(1)
+    }
 }

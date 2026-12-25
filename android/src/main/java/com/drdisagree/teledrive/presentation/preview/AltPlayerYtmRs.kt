@@ -258,6 +258,20 @@ internal fun AltPlayerYtmRs(
         actions.onSeekTo(targetMs)
     }
 
+    // vc270: tapping a lyric line seeks AND plays that part, and
+    // the display clock lands on the tapped line in the same frame
+    // (seekTo above), exactly as a seek in Pranto's recording.
+    fun seekToAndPlay(targetMs: Long) {
+        generation.next()
+        pendingSeekMs = targetMs
+        pendingSeekAtMs = SystemClock.uptimeMillis()
+        publishedMs = targetMs
+        publishedAtMs = pendingSeekAtMs
+        clock.reset()
+        displayMs = targetMs
+        actions.onSeekToAndPlay(targetMs)
+    }
+
     // Equalizer (Pranto Drive feature, Arc seam): re-attach an
     // enabled EQ when the audio session changes under this style.
     LaunchedEffect(state.audioSessionId) {
@@ -343,7 +357,7 @@ internal fun AltPlayerYtmRs(
                             accent = accent,
                             lyricsClockMs = lyricsClockMs,
                             lyricsPickerSignal = lyricsPickerSignal,
-                            onSeekTo = ::seekTo,
+                            onSeekTo = ::seekToAndPlay,
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         )
                     }
@@ -397,7 +411,7 @@ internal fun AltPlayerYtmRs(
                         accent = accent,
                         lyricsClockMs = lyricsClockMs,
                         lyricsPickerSignal = lyricsPickerSignal,
-                        onSeekTo = ::seekTo,
+                        onSeekTo = ::seekToAndPlay,
                         modifier = Modifier.weight(1f).fillMaxWidth()
                     )
                     Spacer(Modifier.height(12.dp))
@@ -477,7 +491,21 @@ private fun YtmRsHeader(
         IconButton(onClick = actions.onBack) {
             Icon(Icons.Filled.ExpandMore, "Back", tint = contentColor)
         }
-        Spacer(Modifier.weight(1f))
+        // vc270: header file count in the header's empty centre.
+        fileCountLabel(
+            state.currentQueueIndex, state.queueItems.size, state.folderName
+        )?.let { countLabel ->
+            Text(
+                text = countLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = contentColor.copy(alpha = 0.75f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                    .testTag("file-count-label")
+            )
+        } ?: Spacer(Modifier.weight(1f))
         Box {
             Box(
                 modifier = Modifier
@@ -1686,10 +1714,18 @@ private fun YtmRsKaraokeLines(
                         .padding(vertical = 4.dp)
                 ) {
                     val words = line.words
-                    if (active && words != null) {
+                    if (active && synced) {
+                        // vc270: the active line always carries the
+                        // animated sweep — word timings when the
+                        // source has them, the line interval when
+                        // it only has line timings. Before, a
+                        // line-synced song showed a static white
+                        // line: no animated sync at all.
                         Text(
                             text = ytmRsSweepText(
                                 line = line,
+                                nextLineStartMs = lines
+                                    .getOrNull(index + 1)?.timeMs,
                                 positionMs = positionMs,
                                 litColor = contentColor,
                                 dimColor = contentColor.copy(alpha = 0.38f)
@@ -1825,11 +1861,40 @@ private fun YtmRsKaraokeLines(
  */
 private fun ytmRsSweepText(
     line: LyricLine,
+    nextLineStartMs: Long?,
     positionMs: Long,
     litColor: Color,
     dimColor: Color
 ): AnnotatedString {
-    val words = line.words ?: return AnnotatedString(line.text)
+    val words = line.words
+    if (words.isNullOrEmpty()) {
+        // Line-synced: gradient fill travels the line across its
+        // own interval (ytmRsLineSweepFraction), soft band at the
+        // edge, same ramp shape as the word sweep.
+        val fraction = ytmRsLineSweepFraction(
+            line, nextLineStartMs, positionMs
+        )
+        val text = line.text
+        if (text.isEmpty()) return AnnotatedString(text)
+        return buildAnnotatedString {
+            text.forEachIndexed { charIndex, ch ->
+                val charFraction = if (text.length <= 1) {
+                    0.5f
+                } else {
+                    charIndex.toFloat() / (text.length - 1)
+                }
+                val lit = ((fraction + 0.175f - charFraction) / 0.35f)
+                    .coerceIn(0f, 1f)
+                val alpha = dimColor.alpha +
+                    (litColor.alpha - dimColor.alpha) * lit
+                withStyle(
+                    SpanStyle(color = litColor.copy(alpha = alpha))
+                ) {
+                    append(ch)
+                }
+            }
+        }
+    }
     return buildAnnotatedString {
         words.forEachIndexed { wordIndex, word ->
             val wordEnd = word.endMs

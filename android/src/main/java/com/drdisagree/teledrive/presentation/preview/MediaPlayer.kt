@@ -155,6 +155,8 @@ fun MediaPlayer(
     hasNextFile: Boolean = false,
     queueItems: List<String> = emptyList(),
     currentQueueIndex: Int = 0,
+    /** vc270: folder/album name for the header file count. */
+    folderName: String = "",
     onSelectQueueItem: (Int) -> Unit = {},
     onPlaybackFinished: () -> Unit = {},
     controlsVisible: Boolean = true,
@@ -1784,6 +1786,7 @@ fun MediaPlayer(
                 onFloatingWindowChange = onFloatingWindowChange,
                 onBack = onBack,
                 title = title,
+                folderName = folderName,
                 isFavourite = isFavourite,
                 onToggleFavourite = onToggleFavourite,
                 onShare = onShare,

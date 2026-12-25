@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import com.drdisagree.teledrive.domain.model.TransferStage
 import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.domain.model.TransferTask
+import com.drdisagree.teledrive.presentation.navigation.BottomBarHeight
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetColor
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetStyle
 
@@ -38,6 +39,23 @@ fun bubbleVisibility(
     userHidden -> BubbleVisibility.SHOW
     else -> BubbleVisibility.FACE
 }
+
+/**
+ * vc270: the bottom chrome the widget's safe area clears — the nav
+ * pill zone, the mini-player stack and the Files selection bar, the
+ * exact vc260 stable-pair set. Transient chrome (a snackbar toast,
+ * the keyboard) is deliberately NOT in this sum: vc264 added a
+ * snackbar lift and an IME inset, so every toast and every keyboard
+ * open teleported the bubble/strip up and back down — the ghost /
+ * flicker Pranto reported on vc269. A toast may briefly sit under
+ * the widget, exactly as it did on the stable pair; the widget
+ * itself never moves unless the user drags it or a lasting stack
+ * (mini-player / selection bar) appears.
+ */
+fun widgetChromeBottomDp(miniVisible: Boolean, selectionLiftDp: Float): Float =
+    BottomBarHeight.value +
+        (if (miniVisible) MINI_PLAYER_LIFT_DP else 0f) +
+        selectionLiftDp.coerceAtLeast(0f)
 
 /** Pure layout math for the transfer bubble, in dp (ported from the Windows layout). */
 object TransferBubbleLayout {

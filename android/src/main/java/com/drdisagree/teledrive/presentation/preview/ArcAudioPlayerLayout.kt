@@ -829,7 +829,21 @@ private fun ArcAudioTopRow(
                 )
             }
         }
-        Spacer(Modifier.weight(1f))
+        // vc270: header file count in the top row's empty centre.
+        fileCountLabel(
+            state.currentQueueIndex, state.queueItems.size, state.folderName
+        )?.let { countLabel ->
+            Text(
+                text = countLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = content.copy(alpha = 0.75f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                    .testTag("file-count-label")
+            )
+        } ?: Spacer(Modifier.weight(1f))
         if (actions.onToggleFavourite != null) {
             IconButton(onClick = { actions.onToggleFavourite?.invoke() }) {
                 Icon(

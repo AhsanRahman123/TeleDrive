@@ -402,6 +402,28 @@ class BackgroundPlaybackController(
     }
 
     /**
+     * vc270: the mini bar's (x) hides the bar while playback
+     * continues (Pranto vc269: no hide button at all in the
+     * Metrolist mini, and the other styles' (x) stopped playback).
+     * Hide is per parked track: parking a new track, reclaiming,
+     * or stopping clears it, so the next song's bar always shows.
+     * The way back is the Show pill MainActivity renders while
+     * this is true (plus the notification / reopening the song).
+     * The two Playback switches keep their meaning: this state
+     * only exists while a mini bar would otherwise show.
+     */
+    var miniBarHidden: Boolean by mutableStateOf(false)
+        private set
+
+    fun hideMiniBar() {
+        if (parked != null) miniBarHidden = true
+    }
+
+    fun showMiniBar() {
+        miniBarHidden = false
+    }
+
+    /**
      * A full player for [fileId] appeared. A parked playback for a
      * DIFFERENT file is stopped and released: the user has moved on to
      * something else, so the parked track must not keep playing under it.
@@ -481,6 +503,7 @@ class BackgroundPlaybackController(
             old.release()
         }
         parked = playback
+        miniBarHidden = false
         attachEndedWatcher(playback)
         startGuard(playback)
         // vc258: parking implies the toggle was ON; make sure the
@@ -504,6 +527,7 @@ class BackgroundPlaybackController(
         stopGuard()
         detachEndedWatcher(current)
         parked = null
+        miniBarHidden = false
         return current
     }
 
@@ -536,6 +560,7 @@ class BackgroundPlaybackController(
         if (current != null) detachEndedWatcher(current)
         if (current != null && !fullPlayerOwnsIt) current.release()
         parked = null
+        miniBarHidden = false
         if (clearPendingPager) {
             pendingPagerIndex = null
             pendingPagerFileId = null

@@ -496,9 +496,25 @@ object LyricsCandidateScorer {
         }
 
         val coverageBonus = coverageBonus(content, query)
+        // vc270: word/syllable timings are what the animated sync
+        // sweep runs on. Between equally proven candidates (same
+        // duration bucket and identity tier — ranking order above
+        // score), prefer the word-timed one so the sweep actually
+        // arrives instead of a static line highlight. The bonus
+        // lives inside score only: it can never outrank a better
+        // duration bucket or identity tier.
+        val wordTimedBonus = if (
+            content?.synced == true &&
+            content.lines.any { !it.words.isNullOrEmpty() }
+        ) {
+            6.0
+        } else {
+            0.0
+        }
         val score = titleSimilarity * 40.0 +
             (artistSimilarity ?: 0.5) * 20.0 +
             (if (content?.synced == true) 8.0 else 0.0) +
+            wordTimedBonus +
             (1.0 - (quality?.fillerRatio ?: 1.0)) * 10.0 +
             minOf(quality?.uniqueRealLines ?: 0, 20) / 20.0 * 5.0 +
             coverageBonus -

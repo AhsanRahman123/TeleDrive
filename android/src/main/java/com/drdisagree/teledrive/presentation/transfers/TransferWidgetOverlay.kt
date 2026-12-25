@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -68,7 +67,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.drdisagree.teledrive.presentation.common.Formatters
-import com.drdisagree.teledrive.presentation.navigation.BottomBarHeight
 import com.drdisagree.teledrive.presentation.navigation.TransferBubblePresence
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetStyle
 import com.drdisagree.teledrive.resources.Res
@@ -92,8 +90,10 @@ import org.koin.compose.viewmodel.koinViewModel
  * reports). The faces, drag gesture and persisted spots are
  * the pre-family pair's (vc260), adapted only at the seams
  * that changed since: exact transfer counts, the safe area
- * (system insets + nav / mini-player / selection / snackbar
- * chrome + the + button zone), and viewer suppression.
+ * (system insets + nav / mini-player / selection chrome +
+ * the + button zone), and viewer suppression. vc270: anchors
+ * seed synchronously and transient chrome (snackbar,
+ * keyboard) never moves the widget — no ghost, no flicker.
  *
  * Tap either face opens the full Transfers screen directly.
  * Long-press hides to the Show pill; the strip also carries a
@@ -122,9 +122,17 @@ fun TransferWidgetOverlay(
     val viewModel: TransfersViewModel = koinViewModel()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     // One-second clock — the cadence the Transfers screen uses
-    // for its stale-speed display.
+    // for its stale-speed display. vc270: it ticks only while
+    // unfinished work exists. Ticking forever recomposed the
+    // whole shell every second even idle (the vc269 flicker on
+    // a low-end phone); idle/paused/failed faces are static.
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
+    val ticking = state.active.isNotEmpty()
+    LaunchedEffect(ticking) {
+        if (!ticking) {
+            nowMillis = System.currentTimeMillis()
+            return@LaunchedEffect
+        }
         while (true) {
             nowMillis = System.currentTimeMillis()
             delay(1_000L)
@@ -171,8 +179,16 @@ internal fun TransferWidgetShell(
     // transient shrink (keyboard, rotation): only the clamped
     // display offset moves, and it returns when the safe area
     // grows back.
-    var bubbleRaw by remember { mutableStateOf<BubbleOffset?>(null) }
-    var bubbleApplied by remember { mutableStateOf(false) }
+    // vc270: seed the anchors synchronously from the store's
+    // current values. Seeding only in LaunchedEffect composed
+    // the first frame at the default spot and jumped to the
+    // stored spot a frame later — a visible ghost on every
+    // cold start / master-toggle. The effects below remain for
+    // a value that genuinely arrives after first composition.
+    var bubbleRaw by remember { mutableStateOf(store.position.value) }
+    var bubbleApplied by remember {
+        mutableStateOf(store.position.value != null)
+    }
     val storedBubble by store.position.collectAsState()
     LaunchedEffect(storedBubble) {
         if (!bubbleApplied && storedBubble != null) {
@@ -180,8 +196,10 @@ internal fun TransferWidgetShell(
             bubbleApplied = true
         }
     }
-    var stripDelta by remember { mutableStateOf<BubbleOffset?>(null) }
-    var stripApplied by remember { mutableStateOf(false) }
+    var stripDelta by remember { mutableStateOf(store.stripPosition.value) }
+    var stripApplied by remember {
+        mutableStateOf(store.stripPosition.value != null)
+    }
     val storedStrip by store.stripPosition.collectAsState()
     LaunchedEffect(storedStrip) {
         if (!stripApplied && storedStrip != null) {
@@ -206,11 +224,7 @@ internal fun TransferWidgetShell(
         val layoutDirection = LocalLayoutDirection.current
         val selectionLiftDp by SelectionBarPresence.liftDp.collectAsState()
         val miniVisible by MiniPlayerPresence.visible.collectAsState()
-        val snackbarLiftDp by WidgetChromePresence.snackbarLiftDp.collectAsState()
         val safeInsets = WindowInsets.safeDrawing
-        val imeBottomDp = with(density) {
-            WindowInsets.ime.getBottom(density).toDp().value
-        }
         val insetLeft = with(density) {
             safeInsets.getLeft(density, layoutDirection).toDp().value
         }
@@ -220,22 +234,18 @@ internal fun TransferWidgetShell(
         val insetRight = with(density) {
             safeInsets.getRight(density, layoutDirection).toDp().value
         }
-        val insetBottom = maxOf(
-            with(density) { safeInsets.getBottom(density).toDp().value },
-            imeBottomDp
-        )
-        // App chrome below the safe area: the bottom nav pill
-        // zone, the mini-player stack, the Files selection bar
-        // and a showing snackbar. The keyboard replaces the
-        // bottom stack (the IME inset already covers it).
-        val keyboardOpen = imeBottomDp > 0f
-        val chromeBottom = if (keyboardOpen) {
-            8f
-        } else {
-            BottomBarHeight.value +
-                (if (miniVisible) MINI_PLAYER_LIFT_DP else 0f) +
-                selectionLiftDp + snackbarLiftDp
+        val insetBottom = with(density) {
+            safeInsets.getBottom(density).toDp().value
         }
+        // App chrome below the safe area: the vc260 stable set
+        // only (nav pill, mini-player stack, selection bar).
+        // vc270: no snackbar lift and no IME inset — transient
+        // chrome must never move the widget (see
+        // widgetChromeBottomDp).
+        val chromeBottom = widgetChromeBottomDp(
+            miniVisible = miniVisible,
+            selectionLiftDp = selectionLiftDp
+        )
         val safe = WidgetSafeArea(
             left = insetLeft,
             top = insetTop,

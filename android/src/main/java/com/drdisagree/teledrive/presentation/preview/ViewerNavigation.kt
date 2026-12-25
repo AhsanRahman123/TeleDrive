@@ -390,3 +390,20 @@ fun archiveHeaderStepPairVisible(
  */
 fun settledTextScale(currentScale: Float, transientFactor: Float): Float =
     clampTextPreviewScale(currentScale * transientFactor)
+
+/**
+ * vc270 (Pranto 2026-12-26): the header file count, exact format
+ * "1/168 Tina Kitsune" — position/total, then the folder/album
+ * name. Position is the file's place in the list it was opened
+ * from (album folder, files folder, filtered list), so next/
+ * previous/swipe/shuffle steps land on a file and the count
+ * shows that file's true place; total is that list's size.
+ * Null when there is no sequence (total <= 0); a blank folder
+ * name leaves just "1/168". Out-of-range positions clamp.
+ */
+fun fileCountLabel(positionIndex: Int, total: Int, folderName: String): String? {
+    if (total <= 0) return null
+    val position = positionIndex.coerceIn(0, total - 1) + 1
+    val folder = folderName.trim()
+    return if (folder.isEmpty()) "$position/$total" else "$position/$total $folder"
+}

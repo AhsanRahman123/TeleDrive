@@ -147,6 +147,25 @@ internal fun AltPlayerImmersive(
                 )
             }
 
+            // vc270: header file count under the grabber.
+            fileCountLabel(
+                state.currentQueueIndex,
+                state.queueItems.size,
+                state.folderName
+            )?.let { countLabel ->
+                Text(
+                    text = countLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(top = 6.dp, start = 24.dp, end = 24.dp)
+                        .testTag("file-count-label")
+                )
+            }
+
             // Body.
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (view) {

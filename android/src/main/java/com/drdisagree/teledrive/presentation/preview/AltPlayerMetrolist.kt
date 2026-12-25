@@ -161,11 +161,30 @@ internal fun AltPlayerMetrolist(
                     .padding(top = 8.dp, bottom = 16.dp)
             ) {
                 MetrolistHeader(
+                    state = state,
                     view = view,
                     onBack = actions.onBack,
                     onView = { view = it },
                     onMore = { showMoreSheet = true }
                 )
+                // vc270: header file count under the header row.
+                fileCountLabel(
+                    state.currentQueueIndex,
+                    state.queueItems.size,
+                    state.folderName
+                )?.let { countLabel ->
+                    Text(
+                        text = countLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .testTag("file-count-label")
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 if (landscape && view == AltView.Player) {
                     Row(modifier = Modifier.fillMaxSize()) {
@@ -296,6 +315,7 @@ internal fun AltPlayerMetrolist(
 
 @Composable
 private fun MetrolistHeader(
+    state: AltPlayerState,
     view: AltView,
     onBack: () -> Unit,
     onView: (AltView) -> Unit,
@@ -1335,8 +1355,10 @@ private fun MetrolistLyricsLines(
                         .then(
                             if (seekTarget != null) {
                                 Modifier.clickable {
+                                    // vc270: tap a line = seek there
+                                    // and play that part.
                                     follow = lyricsFollowOnLineSeek(follow)
-                                    actions.onSeekTo(
+                                    actions.onSeekToAndPlay(
                                         lyricsSeekPositionMs(
                                             seekTarget,
                                             state.lyricsSyncOffsetMs

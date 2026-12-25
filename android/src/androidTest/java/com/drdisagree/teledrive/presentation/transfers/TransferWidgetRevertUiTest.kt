@@ -408,4 +408,44 @@ class TransferWidgetRevertUiTest {
             "Transfer widget strip", substring = true
         ).assertIsDisplayed()
     }
+
+    /**
+     * vc270 motion proof: the bubble sits at its stored spot from
+     * the first settled frame and does not move across frames or
+     * when transient chrome (a snackbar claim) comes and goes —
+     * the ghost/flicker/misbehave class. Bounds sampled over
+     * time must be identical.
+     */
+    @Test
+    fun bubbleStableAcrossFramesAndSnackbarClaim() {
+        val store = newStore()
+        store.setWidgetStyle(TransferWidgetStyle.BUBBLE)
+        store.savePosition(200f, 300f)
+        setShell(store)
+        fun bounds() = composeRule.onNodeWithContentDescription(
+            "Transfer widget bubble", substring = true
+        ).fetchSemanticsNode().boundsInRoot
+        val first = bounds()
+        val samples = mutableListOf(first)
+        repeat(5) {
+            composeRule.mainClock.advanceTimeBy(250L)
+            composeRule.waitForIdle()
+            samples += bounds()
+        }
+        val token = com.drdisagree.teledrive.presentation.transfers
+            .WidgetChromePresence.acquireSnackbar(76f)
+        composeRule.waitForIdle()
+        samples += bounds()
+        com.drdisagree.teledrive.presentation.transfers
+            .WidgetChromePresence.releaseSnackbar(token)
+        composeRule.waitForIdle()
+        samples += bounds()
+        samples.forEach { sample ->
+            assertEquals(
+                "bubble must never move: $first vs $sample",
+                first.left, sample.left, 0.5f
+            )
+            assertEquals(first.top, sample.top, 0.5f)
+        }
+    }
 }

@@ -51,6 +51,7 @@ class YtmRsPlayerSmokeTest {
         var next = 0
         var previous = 0
         var seeks = mutableListOf<Long>()
+        var seeksAndPlay = mutableListOf<Long>()
         var queuePicks = mutableListOf<Int>()
     }
 
@@ -108,6 +109,7 @@ class YtmRsPlayerSmokeTest {
             "Eminem - Godzilla.mp3"
         ),
         currentQueueIndex = 0,
+        folderName = "Tina Kitsune",
         hasPrevious = true,
         hasNext = true,
         lyricsState = lyrics(),
@@ -123,6 +125,7 @@ class YtmRsPlayerSmokeTest {
             onNext = { counter.next++ },
             onPrevious = { counter.previous++ },
             onSeekTo = { counter.seeks += it },
+            onSeekToAndPlay = { counter.seeksAndPlay += it },
             onSeekBy = { },
             onToggleShuffle = { },
             onToggleRepeatAll = { },
@@ -293,5 +296,24 @@ class YtmRsPlayerSmokeTest {
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
         }
+    }
+
+    /**
+     * vc270: header count "1/3 Tina Kitsune" (exact format), and
+     * tapping a synced lyric line seeks AND plays that part.
+     */
+    @Test
+    fun headerCountAndTapLyricLineSeeksAndPlays() {
+        val counter = Counter()
+        composeYtmRs(counter)
+        composeRule.onNodeWithText("1/3 Tina Kitsune").assertIsDisplayed()
+        composeRule.onNodeWithTag("ytmrs-tab-Lyrics").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(
+            "Another line after that", substring = true
+        ).performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(40_000L), counter.seeksAndPlay)
+        saveEvidenceScreenshot("ytmrs-lyrics-tap-count.png")
     }
 }

@@ -1106,6 +1106,7 @@ fun PreviewScreen(
                             (playerSession.repeatAll && state.files.size > 1),
                     queueItems = previewQueue,
                     currentQueueIndex = page,
+                    folderName = previewFolderName,
                     onSelectQueueItem = { index ->
                         // vc260 slice D: a queue pick mid-advance would
                         // fight the swap for the pager/player; the
@@ -1287,7 +1288,7 @@ fun PreviewScreen(
                     docGoTo = docGoToActions,
                     docFind = docFindController,
                     currentFile = currentFile,
-                    subtitle = "$previewFolderName · ${chromeOwnerPage + 1}/${state.files.size}",
+                    subtitle = fileCountLabel(chromeOwnerPage, state.files.size, previewFolderName) ?: previewFolderName,
                     onBack = stepBack,
                     onEditNote = onEditNote,
                     onShowInfo = { viewModel.showInfo(currentFile) },
@@ -1384,6 +1385,7 @@ fun PreviewScreen(
                     archiveLoadingName = state.archivePreviewLoadingName,
                     pagerCount = state.archivePreviewEntries.size.coerceAtLeast(1),
                     pagerPosition = state.archivePreviewPosition.coerceAtLeast(0),
+                    archiveFolderName = previewFolderName,
                     pagerResyncCount = state.archivePreviewResyncCount,
                     onPageSelected = viewModel::onArchivePreviewPageSelected,
                     onStepVideo = viewModel::stepArchiveVideo,
@@ -2094,7 +2096,9 @@ private fun PreviewPage(
     lyricsPickerState: LyricsPickerUiState = LyricsPickerUiState(),
     lyricsPickerActions: LyricsPickerActions = LyricsPickerActions(),
     /** vc215: romanization language toggles, threaded to the player. */
-    lyricsRomanizationLanguages: Set<String> = emptySet()
+    lyricsRomanizationLanguages: Set<String> = emptySet(),
+    /** vc270: folder/album name for the header file count. */
+    folderName: String = ""
 ) {
     // One state for the screen's life: re-creating it on save would leave the gesture writing to a
     // state nothing renders.
@@ -2294,6 +2298,7 @@ private fun PreviewPage(
                     hasNextFile = hasNextFile,
                     queueItems = queueItems,
                     currentQueueIndex = currentQueueIndex,
+                    folderName = folderName,
                     onSelectQueueItem = onSelectQueueItem,
                     onPlaybackFinished = onPlaybackFinished,
                     allowBackgroundPlayback = allowBackgroundPlayback,
@@ -2714,6 +2719,8 @@ internal fun ArchiveEntryPreviewOverlay(
     pagerCount: Int,
     pagerPosition: Int,
     pagerResyncCount: Int,
+    /** vc270: containing folder/archive name for the header count. */
+    archiveFolderName: String = "",
     onPageSelected: (Int) -> Unit,
     onStepVideo: (Int) -> Unit = {},
     videoQueuePosition: Int = -1,
@@ -3092,6 +3099,7 @@ internal fun ArchiveEntryPreviewOverlay(
                                 hasNextFile = archiveHasNext,
                                 queueItems = queueItems,
                                 currentQueueIndex = pagerPosition,
+                                folderName = archiveFolderName,
                                 onSelectQueueItem = selectArchiveEntry,
                                 onPlaybackFinished = finishedEntry,
                                 allowBackgroundPlayback = allowBackgroundPlayback,
@@ -3141,6 +3149,7 @@ internal fun ArchiveEntryPreviewOverlay(
                             hasNextFile = archiveHasNext,
                             queueItems = queueItems,
                             currentQueueIndex = pagerPosition,
+                                folderName = archiveFolderName,
                             onSelectQueueItem = selectArchiveEntry,
                             onPlaybackFinished = finishedEntry,
                             controlsVisible = overlayControlsVisible,
@@ -3270,6 +3279,7 @@ internal fun ArchiveEntryPreviewOverlay(
                             (overlaySession.repeatAll && pagerCount > 1),
                         queueItems = queueItems,
                         currentQueueIndex = pagerPosition,
+                                folderName = archiveFolderName,
                         onSelectQueueItem = { index ->
                             if (index in 0 until pagerCount) {
                                 if (overlaySession.shuffle &&
@@ -3661,7 +3671,9 @@ internal fun ArchiveEntryPreviewOverlay(
                     )
                     if (pagerCount > 1) {
                         Text(
-                            text = "${pagerPosition + 1}/$pagerCount",
+                            text = fileCountLabel(
+                                pagerPosition, pagerCount, archiveFolderName
+                            ) ?: "${pagerPosition + 1}/$pagerCount",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1

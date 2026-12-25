@@ -46,6 +46,7 @@ class MetrolistStyleSmokeTest {
         var previous = 0
         var queuePicks = mutableListOf<Int>()
         var shuffle = 0
+        var seeksAndPlay = mutableListOf<Long>()
     }
 
     private fun state(isPlaying: Boolean = false): AltPlayerState =
@@ -73,6 +74,7 @@ class MetrolistStyleSmokeTest {
                 "First Song.mp3", "Bruises.mp3", "Third Song.mp3"
             ),
             currentQueueIndex = 1,
+            folderName = "Tina Kitsune",
             hasPrevious = true,
             hasNext = true,
             lyricsState = LyricsState.Found(
@@ -106,6 +108,7 @@ class MetrolistStyleSmokeTest {
             onNext = { counter.next++ },
             onPrevious = { counter.previous++ },
             onSeekTo = { },
+            onSeekToAndPlay = { counter.seeksAndPlay += it },
             onSeekBy = { },
             onToggleShuffle = { counter.shuffle++ },
             onToggleRepeatAll = { },
@@ -240,5 +243,30 @@ class MetrolistStyleSmokeTest {
         }
         assertTrue(file.exists() && file.length() > 0)
         println("MetrolistStyle[screenshot] $name path=${file.absolutePath}")
+    }
+
+    /**
+     * vc270: header count "2/3 Tina Kitsune" and tapping a synced
+     * lyric line seeks AND plays that part.
+     */
+    @Test
+    fun headerCountAndTapLyricLineSeeksAndPlays() {
+        val counter = Counter()
+        composeRule.setContent {
+            MaterialTheme {
+                Box(Modifier.requiredSize(360.dp, 740.dp)) {
+                    AltPlayerMetrolist(state(), actions(counter))
+                }
+            }
+        }
+        composeRule.onNodeWithText("2/3 Tina Kitsune").assertIsDisplayed()
+        composeRule.onNodeWithTag("metrolist-lyrics-toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(
+            "I go through six moods", substring = true
+        ).performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(20_000L), counter.seeksAndPlay)
+        saveEvidenceScreenshot("06-lyrics-tap-count.png")
     }
 }

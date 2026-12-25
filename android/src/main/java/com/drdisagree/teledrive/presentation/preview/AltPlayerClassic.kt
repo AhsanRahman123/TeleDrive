@@ -158,7 +158,11 @@ internal fun AltPlayerClassic(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = "Now Playing",
+                        text = fileCountLabel(
+                            state.currentQueueIndex,
+                            state.queueItems.size,
+                            state.folderName
+                        ) ?: "Now Playing",
                         style = MaterialTheme.typography.labelMedium,
                         color = secondaryColor
                     )

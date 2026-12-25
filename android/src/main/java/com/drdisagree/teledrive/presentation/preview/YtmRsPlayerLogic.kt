@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import com.drdisagree.teledrive.core.media.LyricLine
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -217,6 +218,47 @@ fun ytmRsSweepRamp(p: Float): Pair<Float, Float> {
     // lit fraction grows with p, with a soft band of 0.35 of the box.
     val lit = (x * 1.35f - 0.175f).coerceIn(-0.35f, 1f)
     return lit to (lit + 0.35f)
+}
+
+/**
+ * vc270: animated sweep fraction for one lyric line — the share of
+ * the line already sung, for the gradient fill. Word-timed lines
+ * sweep word by word (partial word proportional to its own timing,
+ * the source's own numbers). Line-synced lines sweep across
+ * [line start, next line start): before vc270 they rendered static
+ * full-white with no animated sync at all, which is what Pranto
+ * reported missing on vc269 (most sources serve line timings).
+ * Timings are never fabricated per word; the fill edge simply
+ * travels the line's own interval, exactly as Metrolist's
+ * glyph-mask sweep does.
+ */
+fun ytmRsLineSweepFraction(
+    line: LyricLine,
+    nextLineStartMs: Long?,
+    positionMs: Long
+): Float {
+    val start = line.timeMs ?: return 0f
+    if (positionMs < start) return 0f
+    val words = line.words
+    if (!words.isNullOrEmpty()) {
+        val totalChars = words.sumOf { it.text.length }
+        if (totalChars <= 0) return 0f
+        var sungChars = 0f
+        words.forEachIndexed { index, word ->
+            val wordEnd = word.endMs
+                ?: words.getOrNull(index + 1)?.startMs
+                ?: nextLineStartMs
+                ?: (word.startMs + 1L)
+            sungChars += lyricWordSweepFraction(
+                word.startMs, wordEnd, positionMs
+            ) * word.text.length
+        }
+        return (sungChars / totalChars).coerceIn(0f, 1f)
+    }
+    val end = nextLineStartMs ?: return 1f
+    if (end <= start) return 1f
+    return ((positionMs - start).toFloat() / (end - start))
+        .coerceIn(0f, 1f)
 }
 
 // ---- Cache budgets (images.rs / backdrop.rs / shader.rs) ----

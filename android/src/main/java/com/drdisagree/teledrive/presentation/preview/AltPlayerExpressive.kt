@@ -131,7 +131,11 @@ internal fun AltPlayerExpressive(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = "NOW PLAYING",
+                        text = fileCountLabel(
+                            state.currentQueueIndex,
+                            state.queueItems.size,
+                            state.folderName
+                        ) ?: "NOW PLAYING",
                         style = MaterialTheme.typography.labelSmall,
                         color = secondaryColor
                     )

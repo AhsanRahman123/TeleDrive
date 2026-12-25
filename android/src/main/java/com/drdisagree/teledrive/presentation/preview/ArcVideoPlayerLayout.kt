@@ -194,6 +194,8 @@ fun ArcVideoControls(
     // Null = the route has no such action and the cell is hidden.
     onBack: () -> Unit = {},
     title: String = "",
+    /** vc270: folder/album name for the header file count. */
+    folderName: String = "",
     isFavourite: Boolean? = null,
     onToggleFavourite: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null,
@@ -517,6 +519,24 @@ fun ArcVideoControls(
                         .padding(horizontal = 88.dp)
                         .testTag("arc-video-title")
                 )
+                // vc270: "1/168 Tina Kitsune" under the filename,
+                // live from the queue position/total + folder.
+                fileCountLabel(currentQueueIndex, queueItems.size, folderName)
+                    ?.let { countLabel ->
+                        Text(
+                            text = countLabel,
+                            fontSize = ArcVideoExact.filenameSp.sp,
+                            color = ArcVideoExact.filename,
+                            style = arcVideoTextShadowStyle(),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 88.dp)
+                                .testTag("file-count-label")
+                        )
+                    }
                 val navInsets = WindowInsets.navigationBars.asPaddingValues()
                 val layoutDirection = LocalLayoutDirection.current
                 val (rowStartDp, rowEndDp) = ArcVideoExact.topRowInsetsDp(
