@@ -237,10 +237,18 @@ class TransferWidgetEvidenceTest {
             android.content.pm.ActivityInfo
                 .SCREEN_ORIENTATION_LANDSCAPE
         Thread.sleep(1200)
-        val store = AndroidTransferBubbleStore(
-            InstrumentationRegistry.getInstrumentation()
-                .targetContext
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStore = PreferenceDataStoreFactory.createWithPath(
+            scope = scope,
+            produceFile = {
+                File(folder.root, "landscape.preferences_pb")
+                    .toOkioPath()
+            }
         )
+        val store = AndroidTransferBubbleStore(dataStore, scope)
+        runBlocking {
+            withTimeout(5_000) { store.loaded.first { it } }
+        }
         val uploading = summary(
             running = 6, queued = 119,
             upDone = 12, upLeft = 119, upSpeed = 8_000_000
