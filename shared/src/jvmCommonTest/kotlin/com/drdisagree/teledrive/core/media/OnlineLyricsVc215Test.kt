@@ -255,15 +255,29 @@ class OnlineLyricsVc215Test {
         val order = LyricsSourcePrefs.parseOrder("QQ Music,LRCLIB")
         assertEquals(
             listOf(
-                "QQ Music", "LRCLIB", "NetEase", "KuGou", "Lyrics.ovh",
-                "Limusic", "Unison", "LyricsPlus", "Lrc.Red", "YouTube"
+                "QQ Music", "LRCLIB", "Unison", "Limusic", "LyricsPlus",
+                "Lrc.Red", "NetEase", "KuGou", "YouTube", "Lyrics.ovh"
             ),
             order
         )
-        // A fresh install's default keeps the vc209/vc210 five on top.
+        // vc271: a fresh install's default is synced-first —
+        // word-timed sources on top, plain-only Lyrics.ovh last.
         assertEquals(
-            listOf("LRCLIB", "NetEase", "KuGou", "QQ Music", "Lyrics.ovh"),
+            listOf("Unison", "Limusic", "LyricsPlus", "Lrc.Red", "LRCLIB"),
             LyricsSourcePrefs.parseOrder("").take(5)
+        )
+        assertEquals(
+            "Lyrics.ovh",
+            LyricsSourcePrefs.parseOrder("").last()
+        )
+        // A stored order identical to the pre-vc271 default was
+        // never a user choice: it migrates to synced-first.
+        assertEquals(
+            LyricsSourcePrefs.DEFAULT_ORDER,
+            LyricsSourcePrefs.parseOrder(
+                "LRCLIB,NetEase,KuGou,QQ Music,Lyrics.ovh," +
+                    "Limusic,Unison,LyricsPlus,Lrc.Red,YouTube"
+            )
         )
         // Serialising a parsed order is a fixed point.
         assertEquals(order, LyricsSourcePrefs.parseOrder(LyricsSourcePrefs.serializeOrder(order)))

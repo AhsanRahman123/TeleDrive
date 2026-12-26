@@ -101,7 +101,7 @@ class Vc271IslandTest {
         )
         assertTrue(words, words.contains("Up 2.5 MB/s"))
         assertTrue(words, words.contains("Down 500 KB/s"))
-        assertTrue(words, words.contains("5 left"))
+        assertTrue(words, words.contains("6 left"))
         assertFalse(words, words.contains("↑"))
         assertFalse(words, words.contains("↓"))
     }

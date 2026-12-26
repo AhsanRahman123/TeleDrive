@@ -247,7 +247,21 @@ object LyricsSourcePrefs {
      * a stored user order keeps its arrangement and gains the new
      * labels at the end (enabled), exactly like every earlier addition.
      */
+    // vc271 synced-first (ytm-rs/Better Lyrics chain shape):
+    // word-timed sources first (Unison = Better Lyrics
+    // community TTML, Limusic, LyricsPlus, Lrc.Red), then
+    // line-synced (LRCLIB, NetEase, KuGou, QQ Music, YouTube),
+    // plain-only Lyrics.ovh LAST. vc270 order put plain-only
+    // Lyrics.ovh fifth, ahead of every word-timed source.
     val DEFAULT_ORDER: List<String> =
+        listOf(
+            "Unison", "Limusic", "LyricsPlus", "Lrc.Red",
+            "LRCLIB", "NetEase", "KuGou", "QQ Music", "YouTube",
+            "Lyrics.ovh"
+        )
+
+    /** The pre-vc271 built-in order, for stored-order migration. */
+    private val LEGACY_DEFAULT_ORDER: List<String> =
         listOf(
             "LRCLIB", "NetEase", "KuGou", "QQ Music", "Lyrics.ovh",
             "Limusic", "Unison", "LyricsPlus", "Lrc.Red", "YouTube"
@@ -255,6 +269,12 @@ object LyricsSourcePrefs {
 
     fun parseOrder(stored: String?): List<String> {
         if (stored.isNullOrBlank()) return DEFAULT_ORDER
+        // A stored order identical to the old built-in default
+        // was never a user choice: migrate it to synced-first.
+        // Any genuinely reordered list is kept exactly.
+        val storedList = stored.split(',').map { it.trim() }
+            .filter { it in DEFAULT_ORDER }.distinct()
+        if (storedList == LEGACY_DEFAULT_ORDER) return DEFAULT_ORDER
         val parsed = stored.split(',')
             .map { it.trim() }
             .filter { it in DEFAULT_ORDER }
@@ -1981,7 +2001,13 @@ data class CachedOnlineLyrics(
     fun revalidatedContent(query: LyricsQuery): LyricsContent? {
         val content = toContent() ?: return null
         if (!content.synced) return content
-        val track = matchedTrack ?: return null
+        // vc271: unproven synced serves from cache too (the
+        // cache key is this song's identity; deleting and
+        // refetching the same synced entry every play was the
+        // plain-forever loop for identity-unverified sources
+        // like Limusic, whose matched metadata is honestly
+        // null). A known drifting gap still rejects below.
+        val track = matchedTrack ?: return content
         val assessment = LyricsCandidateScorer.assess(
             OnlineLyricsCandidate(
                 trackName = track,
@@ -1994,7 +2020,9 @@ data class CachedOnlineLyrics(
             ),
             query
         )
-        return if (assessment.acceptable && assessment.syncedProven) {
+        return if (assessment.acceptable &&
+            (assessment.syncedProven || !assessment.demotedToPlain)
+        ) {
             assessment.content
         } else {
             null
@@ -2367,12 +2395,29 @@ class OnlineLyricsLookup(
                 // available lyrics, never dead, never drifting synced
                 // when an honest plain candidate exists in the chain.
                 val currentHeld = heldAssessment
+                // vc271: among held (unproven) candidates synced
+                // beats plain and word-timed beats line-synced
+                // before duration bucket — a close plain text
+                // must never beat available synced lyrics.
+                fun heldRank(a: LyricsCandidateAssessment): Int = when {
+                    a.content?.synced == true &&
+                        a.content.lines.any { it.words != null } -> 3
+                    a.content?.synced == true -> 2
+                    else -> 1
+                }
                 if (currentHeld == null ||
-                    assessment.durationGapBucket < currentHeld.durationGapBucket ||
-                    (assessment.durationGapBucket == currentHeld.durationGapBucket &&
-                        (assessment.identityTier > currentHeld.identityTier ||
-                            (assessment.identityTier == currentHeld.identityTier &&
-                                assessment.score > currentHeld.score)))
+                    heldRank(assessment) > heldRank(currentHeld) ||
+                    (heldRank(assessment) == heldRank(currentHeld) &&
+                        (assessment.durationGapBucket <
+                            currentHeld.durationGapBucket ||
+                            (assessment.durationGapBucket ==
+                                currentHeld.durationGapBucket &&
+                                (assessment.identityTier >
+                                    currentHeld.identityTier ||
+                                    (assessment.identityTier ==
+                                        currentHeld.identityTier &&
+                                        assessment.score >
+                                            currentHeld.score)))))
                 ) {
                     held = found
                     heldCache = entry

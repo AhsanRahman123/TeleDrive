@@ -427,7 +427,20 @@ object LyricsCandidateScorer {
             }
             val drifting = durationGap != null && durationGap > gate
             val unproven = durationGap == null
-            if (drifting || unproven) {
+            // vc271 (Pranto vc270 video: ours plain unsynced on
+            // every real song while ytm-rs word-syncs the same
+            // songs): unproven synced is SERVED synced. The
+            // vc265 demotion stripped timestamps whenever the
+            // duration gap was unknown — which is every
+            // word-timed source whose identity/duration the
+            // payload does not carry (Limusic always, Unison/
+            // LyricsPlus often) and every durationless file.
+            // Identity floors above still reject wrong songs,
+            // a KNOWN drifting gap still demotes to plain, and
+            // the lookup still holds unproven candidates while
+            // later sources are checked for a proven one.
+            // Plain only when truly no synced exists.
+            if (drifting) {
                 val plainRaw = candidate.plainLyrics
                     ?.takeIf { it.isNotBlank() }
                     ?.let { LyricsContent.fromText(it) }
@@ -436,17 +449,7 @@ object LyricsCandidateScorer {
                     // Unproven synced-only: derive plain text from
                     // the synced lines themselves (timings and word
                     // timings stripped, never shown as sync).
-                    ?: if (unproven) {
-                        LyricsContent(
-                            lines = syncedContent.lines.map { line ->
-                                LyricLine(timeMs = null, text = line.text)
-                            },
-                            synced = false,
-                            credit = candidate.credit
-                        )
-                    } else {
-                        null
-                    }
+                    ?: null
                 val plainQuality = plainRaw?.let { LyricsJunkFilter.assess(it) }
                 val plainCleaned = plainQuality?.cleanedContent
                 if (plainCleaned != null && plainQuality?.usable == true &&

@@ -175,7 +175,9 @@ data class LyricsChoiceRecord(
         if (sourceLabel == null || sourceLabel == LYRICS_SOURCE_FILE) return false
         val content = rememberedContent() ?: return false
         if (!content.synced) return false
-        if (query == null) return matchedDurationSeconds == null
+        // vc271: unknown duration is unproven, not drifting —
+        // only a known gap beyond the gate demotes.
+        if (query == null) return false
         val assessment = LyricsCandidateScorer.assess(
             OnlineLyricsCandidate(
                 trackName = matchedTrack ?: editedTrack ?: query.track,
@@ -189,7 +191,7 @@ data class LyricsChoiceRecord(
             ),
             query
         )
-        return !assessment.syncedProven
+        return assessment.demotedToPlain || !assessment.acceptable
     }
 
     /** The remembered online content, junk-cleaned; null for file/none. */

@@ -755,7 +755,7 @@ internal fun TransferIsland(
     if (!visible) return
     val progress = islandTransferProgress(summary)
     Surface(
-        color = ComposeColor.Black.copy(alpha = 0.92f),
+        color = ComposeColor.Black,
         contentColor = ComposeColor.White,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(
             if (expanded) 28.dp else 50.dp
@@ -1058,7 +1058,7 @@ internal fun IslandPlayer(
         null
     }
     Surface(
-        color = ComposeColor.Black.copy(alpha = 0.92f),
+        color = ComposeColor.Black,
         contentColor = ComposeColor.White,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(
             if (expanded) 28.dp else 50.dp

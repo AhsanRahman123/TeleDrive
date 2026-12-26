@@ -939,8 +939,17 @@ class PreviewViewModel(
             )
         }
 
-        // 2. Embedded, unless junk-dominated or rejected.
-        if (embeddedCleaned != null && assessment?.fillerDominated != true &&
+        // 2. Embedded SYNCED, unless junk-dominated or rejected.
+        // vc271: embedded PLAIN lyrics used to win here, before
+        // the online search ever ran — so real songs with plain
+        // tags showed unsynced lyrics forever and the synced
+        // sources were never asked (Pranto vc270: "lyrics plain
+        // unsynced"). Plain embedded text is now the fallback
+        // at step 4; the online synced search runs first. A
+        // remembered "From file" choice above still wins, and
+        // the picker still offers the file text.
+        if (embeddedCleaned != null && embeddedCleaned.synced &&
+            assessment?.fillerDominated != true &&
             embeddedFingerprint !in rejected
         ) {
             return foundFromFile(embeddedCleaned)

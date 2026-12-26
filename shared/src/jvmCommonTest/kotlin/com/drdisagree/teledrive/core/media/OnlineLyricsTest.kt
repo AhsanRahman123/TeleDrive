@@ -828,13 +828,13 @@ class OnlineLyricsTest {
         // the append rule itself is unchanged from vc210.
         assertEquals(
             listOf(
-                "KuGou", "LRCLIB", "NetEase", "QQ Music", "Lyrics.ovh",
-                "Limusic", "Unison", "LyricsPlus", "Lrc.Red", "YouTube"
+                "KuGou", "LRCLIB", "Unison", "Limusic", "LyricsPlus",
+                "Lrc.Red", "NetEase", "QQ Music", "YouTube", "Lyrics.ovh"
             ),
             LyricsSourcePrefs.parseOrder("KuGou, Bogus ,LRCLIB")
         )
         assertEquals(
-            "KuGou,LRCLIB,NetEase,QQ Music,Lyrics.ovh,Limusic,Unison,LyricsPlus,Lrc.Red,YouTube",
+            "KuGou,LRCLIB,Unison,Limusic,LyricsPlus,Lrc.Red,NetEase,QQ Music,YouTube,Lyrics.ovh",
             LyricsSourcePrefs.serializeOrder(listOf("KuGou", "LRCLIB"))
         )
     }
@@ -1221,8 +1221,8 @@ class OnlineLyricsTest {
         // parseOrder (enabled), so the vc215 five appear at the end.
         assertEquals(
             listOf(
-                "KuGou", "LRCLIB", "Lyrics.ovh",
-                "Limusic", "Unison", "LyricsPlus", "Lrc.Red", "YouTube"
+                "KuGou", "LRCLIB", "Lyrics.ovh", "Unison", "Limusic",
+                "LyricsPlus", "Lrc.Red", "YouTube"
             ),
             LyricsSourcePrefs.enabledLabels(
                 listOf("KuGou", "LRCLIB", "NetEase", "QQ Music", "Lyrics.ovh"),
@@ -1233,8 +1233,8 @@ class OnlineLyricsTest {
         // vc215: the appended vc215 labels are enabled picker entries too.
         assertEquals(
             listOf(
-                "NetEase", "LRCLIB", "KuGou", "Lyrics.ovh",
-                "Limusic", "Unison", "LyricsPlus", "Lrc.Red", "YouTube"
+                "NetEase", "LRCLIB", "Unison", "Limusic", "LyricsPlus",
+                "Lrc.Red", "KuGou", "YouTube", "Lyrics.ovh"
             ),
             LyricsSourcePrefs.enabledLabels(
                 LyricsSourcePrefs.parseOrder("NetEase,LRCLIB"),

@@ -70,23 +70,23 @@ class LyricsSyncVc265Test {
     }
 
     @Test
-    fun unknownQueryDurationDemotesSyncedToPlainAndHoldsUnproven() {
+    fun unknownQueryDurationServesSyncedUnproven() {
+        // vc271 (Pranto vc270 video): unproven synced is served
+        // synced, never stripped to plain. Only a KNOWN drifting
+        // gap demotes. syncedProven stays false (honest label).
         val query = LyricsQuery("Song", "Artist", null)
         val both = candidate(duration = 180.0, plainText = plain("Both"))
         val assessment = LyricsCandidateScorer.assess(both, query)
         assertTrue(assessment.acceptable)
-        assertTrue(assessment.demotedToPlain)
-        assertFalse(assessment.content!!.synced)
+        assertFalse(assessment.demotedToPlain)
+        assertTrue(assessment.content!!.synced)
         assertFalse(assessment.syncedProven)
-        // Synced-only with unknown query duration: plain-demoted
-        // (bug-hunt H3 — unproven synced is never served as sync),
-        // acceptable as honest plain text, never proven.
         val syncedOnly = LyricsCandidateScorer.assess(
             candidate(duration = 180.0), query
         )
         assertTrue(syncedOnly.acceptable)
-        assertTrue(syncedOnly.demotedToPlain)
-        assertFalse(syncedOnly.content!!.synced)
+        assertFalse(syncedOnly.demotedToPlain)
+        assertTrue(syncedOnly.content!!.synced)
         assertFalse(syncedOnly.syncedProven)
     }
 
@@ -113,9 +113,10 @@ class LyricsSyncVc265Test {
         // Old plain pick serves (no timestamps to drift).
         val oldPlain = old.copy(syncedText = null, plainText = plain("Old"))
         assertFalse(oldPlain.needsRevalidationDemotion(query))
-        // Old synced with unknown matched duration is unproven.
+        // vc271: old synced with unknown matched duration is
+        // unproven, served synced — only known drift demotes.
         val oldUnknown = old.copy(matchedDurationSeconds = null)
-        assertTrue(oldUnknown.needsRevalidationDemotion(query))
+        assertFalse(oldUnknown.needsRevalidationDemotion(query))
     }
 
     @Test
@@ -161,13 +162,15 @@ class LyricsSyncVc265Test {
     }
 
     @Test
-    fun cacheRevalidationRejectsUnprovenSynced() {
+    fun cacheRevalidationServesUnprovenSyncedRejectsDrifting() {
+        // vc271: cached unproven synced serves (no delete-and-
+        // refetch plain loop); a known drifting gap rejects.
         val query = LyricsQuery("Song", "Artist", 180)
         val noMetadata = CachedOnlineLyrics(
             sourceLabel = "LRCLIB",
             syncedText = lrc("Cached")
         )
-        assertNull(noMetadata.revalidatedContent(query))
+        assertTrue(noMetadata.revalidatedContent(query)!!.synced)
         val wrongCut = CachedOnlineLyrics(
             sourceLabel = "LRCLIB",
             syncedText = lrc("Cached"),
@@ -218,9 +221,9 @@ class LyricsSyncVc265Test {
     fun fallbackChainKeepsBestUnprovenNotFirst() = runBlocking {
         // No proven candidate anywhere: first source plain demoted
         // (gap 18), second source unknown-duration synced, third
-        // plain with known close duration. Best held by ranking
-        // (duration bucket) is the close plain — honest text over
-        // unproven timestamps, and never dead lyrics.
+        // plain with known close duration. vc271: synced beats
+        // plain among held candidates — plain only when truly
+        // no synced exists.
         val query = LyricsQuery("Song", "Artist", 180)
         fun source(label: String, c: OnlineLyricsCandidate) =
             object : OnlineLyricsSource {
@@ -244,18 +247,19 @@ class LyricsSyncVc265Test {
         val outcome = lookup.lookup(
             query, sourceOrder = listOf("First", "Second", "Third")
         ) as OnlineLyricsOutcome.Found
-        assertEquals("Third", outcome.sourceLabel)
-        assertFalse(outcome.content.synced)
+        assertEquals("Second", outcome.sourceLabel)
+        assertTrue(outcome.content.synced)
     }
 
     @Test
-    fun limusicUnverifiedSyncedDemotedToPlainHonestMetadataNoCacheLoop() =
+    fun limusicUnverifiedSyncedServedSyncedHonestMetadataNoCacheLoop() =
         runBlocking {
-            // Bug-hunt H3: Limusic's name fallback echoes the query
-            // as its identity. That proves nothing: the word-timed
-            // text must be plain-demoted, matched metadata must be
-            // unknown (null), and the cached plain entry must
-            // revalidate next play instead of delete-and-refetch.
+            // vc271: Limusic's word-timed text is served SYNCED
+            // (vc265 plain-demotion made every Limusic result
+            // unsynced on the phone). Matched metadata stays
+            // honestly unknown (null), syncedProven stays false,
+            // and the cached synced entry revalidates next play
+            // instead of delete-and-refetch.
             val query = LyricsQuery("Song", "Artist", 180)
             val limusic = object : OnlineLyricsSource {
                 override val label = "Limusic"
@@ -281,20 +285,20 @@ class LyricsSyncVc265Test {
             val outcome = lookup.lookup(
                 query, sourceOrder = listOf("Limusic")
             ) as OnlineLyricsOutcome.Found
-            assertFalse("unproven sync served as plain", outcome.content.synced)
-            assertTrue(outcome.demotedToPlain)
+            assertTrue("unproven sync served synced", outcome.content.synced)
+            assertFalse(outcome.demotedToPlain)
             assertFalse(outcome.syncedProven)
             assertNull("matched track unknown, not echoed", outcome.matchedTrack)
             assertNull(outcome.matchedArtist)
             assertNull(outcome.matchedDurationSeconds)
             assertTrue(outcome.content.lines.isNotEmpty())
-            // Second play: cache serves the demoted plain entry, no
+            // Second play: cache serves the synced entry, no
             // refetch, no delete-every-play loop.
             val cached = lookup.lookup(
                 query, sourceOrder = listOf("Limusic")
             ) as OnlineLyricsOutcome.Found
             assertEquals(1, searches)
-            assertFalse(cached.content.synced)
+            assertTrue(cached.content.synced)
             assertNull(cached.matchedTrack)
         }
 
@@ -305,5 +309,56 @@ class LyricsSyncVc265Test {
         assertFalse(lyricsVariantMismatch("Song (Nightcore)", "Song (Nightcore)"))
         assertFalse(lyricsVariantMismatch("Song", "Song"))
         assertFalse(lyricsVariantMismatch("Liverpool Song", "Liverpool Song"))
+    }
+
+    @Test
+    fun realSongFixtureWordSyncedBeatsPlain() = runBlocking {
+        // vc271 fixture from Pranto's vc270 video: Stray Kids
+        // "Chk Chk Boom" (2:28) showed plain unsynced from file
+        // while ytm-rs word-synced it. Here LRCLIB offers plain
+        // only and Unison offers word-timed enhanced LRC with
+        // unknown duration: the word-synced candidate must win
+        // and stay synced (plain only when no synced exists).
+        val query = LyricsQuery("Chk Chk Boom", "Stray Kids", 148)
+        val wordLrc = (0 until 12).joinToString("\n") { i ->
+            val at = 8 + i * 10
+            "[%02d:%02d.00]<%02d:%02d.00>Boom <%02d:%02d.50>chk line %d"
+                .format(at / 60, at % 60, at / 60, at % 60, at / 60, at % 60, i + 1)
+        }
+        fun source(label: String, c: OnlineLyricsCandidate) =
+            object : OnlineLyricsSource {
+                override val label = label
+                override suspend fun search(q: LyricsQuery) = listOf(c)
+            }
+        val lookup = OnlineLyricsLookup(
+            InMemoryOnlineLyricsCache(),
+            listOf(
+                source(
+                    "LRCLIB",
+                    OnlineLyricsCandidate(
+                        trackName = "Chk Chk Boom",
+                        artistName = "Stray Kids",
+                        durationSeconds = 148.0,
+                        plainLyrics = plain("Boom")
+                    )
+                ),
+                source(
+                    "Unison",
+                    OnlineLyricsCandidate(
+                        trackName = "Chk Chk Boom",
+                        artistName = "Stray Kids",
+                        durationSeconds = null,
+                        syncedLyrics = wordLrc
+                    )
+                )
+            )
+        )
+        val outcome = lookup.lookup(query) as OnlineLyricsOutcome.Found
+        assertEquals("Unison", outcome.sourceLabel)
+        assertTrue("synced served", outcome.content.synced)
+        assertTrue(
+            "word timings kept",
+            outcome.content.lines.any { !it.words.isNullOrEmpty() }
+        )
     }
 }
