@@ -227,7 +227,10 @@ internal class LocalLyricsController(
             when (val outcome = lookup.lookup(
                 query,
                 sourceOrder = LyricsSourcePrefs.parseOrder(prefs.lyricsSourceOrder),
-                disabledSources = prefs.lyricsDisabledSources,
+                // vc271 approved: skip NetEase on Android
+                // (unofficial API, never backbone). PC
+                // wiring untouched.
+                disabledSources = prefs.lyricsDisabledSources + "NetEase",
                 rejectedFingerprints = rejected
             )) {
                 is OnlineLyricsOutcome.Found -> {
@@ -260,7 +263,7 @@ internal class LocalLyricsController(
         val prefs = settingsRepository.preferences.first()
         return LyricsSourcePrefs.enabledLabels(
             order = LyricsSourcePrefs.parseOrder(prefs.lyricsSourceOrder),
-            disabled = prefs.lyricsDisabledSources
+            disabled = prefs.lyricsDisabledSources + "NetEase"
         )
     }
 
@@ -365,8 +368,25 @@ internal class LocalLyricsController(
             if (loadKey != key) return@launch
             _pickerState.value = _pickerState.value.copy(
                 candidatesLoading = false,
+                // vc271 slice 8 (Android picker): timing kind
+                // orders within acceptable candidates —
+                // Word > Line > Plain, plain never offered as
+                // if equal. Shared comparator untouched (PC
+                // behaviour identical).
                 candidates = merged.distinctBy { it.fingerprint }
-                    .sortedWith(LYRICS_CANDIDATE_OPTION_ORDER)
+                    .sortedWith(
+                        compareByDescending<LyricsCandidateOption> {
+                            it.acceptable
+                        }.thenByDescending { option ->
+                            when {
+                                option.content.lines.any {
+                                    !it.words.isNullOrEmpty()
+                                } -> 2
+                                option.synced -> 1
+                                else -> 0
+                            }
+                        }.then(LYRICS_CANDIDATE_OPTION_ORDER)
+                    )
                     .take(30)
             )
             refreshPicker()

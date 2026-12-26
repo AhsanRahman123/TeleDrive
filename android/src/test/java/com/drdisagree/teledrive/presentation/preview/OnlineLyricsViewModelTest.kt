@@ -405,8 +405,10 @@ class OnlineLyricsViewModelTest {
         // order); NetEase and QQ Music stay out — they are disabled.
         assertEquals(
             listOf(
-                "KuGou", "LRCLIB", "Lyrics.ovh",
-                "Limusic", "Unison", "LyricsPlus", "Lrc.Red", "YouTube"
+                // vc271 synced-first default order appends
+                // word sources before plain-only Lyrics.ovh.
+                "KuGou", "LRCLIB", "Unison", "Limusic",
+                "LyricsPlus", "Lrc.Red", "YouTube", "Lyrics.ovh"
             ),
             options.await()
         )

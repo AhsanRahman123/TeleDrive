@@ -131,7 +131,12 @@ class LyricsSourceVc258Test {
         val viewModel = viewModel(source)
         viewModel.loadLyricsFromText(
             "sheesh-2",
-            (1..16).joinToString("\n") { "Embedded line $it" },
+            // vc271 synced-first: clean embedded SYNCED wins
+            // instantly/offline; embedded plain defers to
+            // online synced (covered by the junk/plain path).
+            (1..16).joinToString("\n") {
+                "[00:%02d.00]Embedded line %d".format(it * 3, it)
+            },
             LyricsQuery("SHEESH", "BABYMONSTER", 170)
         )
         val found = awaitSettled(viewModel) as LyricsState.Found
@@ -188,7 +193,12 @@ class LyricsSourceVc258Test {
         val first = viewModel(source, store)
         first.loadLyricsFromText(
             "sheesh-4",
-            (1..16).joinToString("\n") { "Embedded line $it" },
+            // vc271 synced-first: clean embedded SYNCED wins
+            // instantly/offline; embedded plain defers to
+            // online synced (covered by the junk/plain path).
+            (1..16).joinToString("\n") {
+                "[00:%02d.00]Embedded line %d".format(it * 3, it)
+            },
             LyricsQuery("SHEESH", "BABYMONSTER", 170)
         )
         awaitSettled(first)
@@ -203,7 +213,12 @@ class LyricsSourceVc258Test {
         val second = viewModel(source, store)
         second.loadLyricsFromText(
             "sheesh-4",
-            (1..16).joinToString("\n") { "Embedded line $it" },
+            // vc271 synced-first: clean embedded SYNCED wins
+            // instantly/offline; embedded plain defers to
+            // online synced (covered by the junk/plain path).
+            (1..16).joinToString("\n") {
+                "[00:%02d.00]Embedded line %d".format(it * 3, it)
+            },
             LyricsQuery("SHEESH", "BABYMONSTER", 170)
         )
         val found = awaitSettled(second) as LyricsState.Found
@@ -239,7 +254,12 @@ class LyricsSourceVc258Test {
         val viewModel = viewModel(source)
         viewModel.loadLyricsFromText(
             "sheesh-6",
-            (1..16).joinToString("\n") { "Embedded line $it" },
+            // vc271 synced-first: clean embedded SYNCED wins
+            // instantly/offline; embedded plain defers to
+            // online synced (covered by the junk/plain path).
+            (1..16).joinToString("\n") {
+                "[00:%02d.00]Embedded line %d".format(it * 3, it)
+            },
             LyricsQuery("SHEESH", "BABYMONSTER", 170)
         )
         awaitSettled(viewModel)
