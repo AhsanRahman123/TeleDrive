@@ -571,6 +571,28 @@ data class TransferBubbleSummary(
     val hasOverallProgress: Boolean
         get() = hasUnfinishedWork
 
+    /**
+     * vc271 slice 1 (audit root cause #1): byte progress of the
+     * unfinished work — the same transferred/total bytes the
+     * Transfers list rows show, so island and list can never
+     * disagree. One large file at half its bytes reads 50% here
+     * while the count fraction still reads 0/1. Batch truth is
+     * shown as count AND this percent together ("3/12 · 46%"),
+     * never one number pretending to be both.
+     */
+    val byteProgress: Float
+        get() {
+            val transferred = uploadingTransferredBytes +
+                downloadingTransferredBytes
+            val total = uploadingTotalBytes + downloadingTotalBytes
+            return if (total > 0L) {
+                (transferred.toFloat() / total.toFloat())
+                    .coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+        }
+
     /** vc234: count fraction of the uploading batch (done / total). */
     val uploadingProgress: Float
         get() = counts.uploading.progress

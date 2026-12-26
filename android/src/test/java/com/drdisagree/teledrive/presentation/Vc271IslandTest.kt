@@ -69,7 +69,9 @@ class Vc271IslandTest {
 
     @Test
     fun batchProgressCountsItemsPlusCurrentShare() {
-        // 42 of 100 done, current bytes half: between 42% and 43%.
+        // vc271 slice 1: percent is byte progress of unfinished
+        // work (same as list rows); batch count rides in words.
+        // 42 of 100 done, unfinished bytes half -> 50%.
         val batch = summary(
             counts = TransferProgressCounts(
                 uploading = TransferDirectionCounts(done = 42, left = 58)
@@ -79,7 +81,7 @@ class Vc271IslandTest {
             queued = 57
         )
         val progress = islandTransferProgress(batch)
-        assertTrue("progress $progress", progress in 0.42f..0.43f)
+        assertEquals(0.5f, progress, 0.001f)
     }
 
     @Test

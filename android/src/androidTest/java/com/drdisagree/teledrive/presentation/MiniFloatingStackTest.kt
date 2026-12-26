@@ -704,7 +704,7 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-open-transfers")
             .performTouchInput { click(center) }
         assertEquals(1, transfersOpened)
-        composeRule.onNodeWithTag("island-tab-media")
+        composeRule.onNodeWithTag("island-dot-media")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
         // Media controls never blocked by the transfer row.
@@ -714,26 +714,44 @@ class MiniFloatingStackTest {
     }
 
     @Test
-    fun islandTabsSwitchAndRemembered() {
+    fun islandDotsSwitchAndRemembered() {
         val controller = BackgroundPlaybackController().also { fakeParked(it) }
+        val summary = com.drdisagree.teledrive.presentation.transfers
+            .TransferBubbleSummary(
+                hasUnfinishedWork = true,
+                counts = com.drdisagree.teledrive.presentation.transfers
+                    .TransferProgressCounts(),
+                overallProgress = 0f,
+                uploadingActive = 1, uploadingSpeedBytesPerSecond = 1000,
+                uploadingTransferredBytes = 500, uploadingTotalBytes = 1000,
+                downloadingActive = 0, downloadingSpeedBytesPerSecond = 0,
+                downloadingTransferredBytes = 0, downloadingTotalBytes = 0,
+                queuedCount = 0, pausedCount = 0,
+                uploadedTotalBytes = 0, downloadedTotalBytes = 0,
+                anyRunning = true, anyQueued = false,
+                runningCount = 1
+            )
         composeRule.setContent {
             IslandPlayer(controller = controller, playerStyle = "ARC",
-                onOpen = {})
+                onOpen = {}, transferSummary = summary)
         }
+        // vc271: satellite bubble present beside the pill.
+        composeRule.onNodeWithTag("island-bubble", useUnmergedTree = true)
+            .assertIsDisplayed()
         composeRule.onNodeWithTag("island-pill")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("island-tab-transfers")
+        composeRule.onNodeWithTag("island-dot-transfers")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-transfers-tab").assertIsDisplayed()
         saveIslandScreenshot("island-transfers-tab.png")
-        composeRule.onNodeWithTag("island-tab-media")
+        composeRule.onNodeWithTag("island-dot-media")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("mini-player-hide").assertIsDisplayed()
         // Tab remembered across collapse/expand.
-        composeRule.onNodeWithTag("island-tab-transfers")
+        composeRule.onNodeWithTag("island-dot-transfers")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-collapse-handle")
