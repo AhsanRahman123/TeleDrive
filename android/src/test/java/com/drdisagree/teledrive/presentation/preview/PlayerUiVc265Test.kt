@@ -41,24 +41,24 @@ class PlayerUiVc265Test {
             ParkedSurface.HIDDEN_PLAYING,
             parkedSurface(isAudio = true, videoFloatingOn = false, audioMiniBarOn = false)
         )
-        // Video parked: floating window wins when on, whatever the
-        // audio switch says; off falls to the video's own bar. The
-        // AUDIO switch never hides or resurrects a video surface
-        // (bug-hunt H7: the switches are independent).
+        // Video parked (vc271): the video island shows when its
+        // switch is on, whatever the audio switch says; off hides
+        // it while playback continues. The AUDIO switch never
+        // hides or resurrects a video surface (bug-hunt H7).
         assertEquals(
-            ParkedSurface.FLOATING_VIDEO,
+            ParkedSurface.MINI_BAR,
             parkedSurface(isAudio = false, videoFloatingOn = true, audioMiniBarOn = true)
         )
         assertEquals(
-            ParkedSurface.FLOATING_VIDEO,
+            ParkedSurface.MINI_BAR,
             parkedSurface(isAudio = false, videoFloatingOn = true, audioMiniBarOn = false)
         )
         assertEquals(
-            ParkedSurface.MINI_BAR,
+            ParkedSurface.HIDDEN_PLAYING,
             parkedSurface(isAudio = false, videoFloatingOn = false, audioMiniBarOn = true)
         )
         assertEquals(
-            ParkedSurface.MINI_BAR,
+            ParkedSurface.HIDDEN_PLAYING,
             parkedSurface(isAudio = false, videoFloatingOn = false, audioMiniBarOn = false)
         )
     }

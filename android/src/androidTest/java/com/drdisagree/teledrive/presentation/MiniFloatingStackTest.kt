@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +36,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.media3.exoplayer.ExoPlayer
@@ -643,12 +647,16 @@ class MiniFloatingStackTest {
             // vc270 guardian: visual evidence of the island itself
             // (pill + expanded card), first style only.
             if (style.isEmpty()) saveIslandScreenshot("island-pill.png")
-            composeRule.onNodeWithTag("island-pill").performClick()
+            // vc271: coordinate tap, never semantics performClick
+            // (that bypassed touch and let dead taps ship).
+            composeRule.onNodeWithTag("island-pill")
+                .performTouchInput { click(center) }
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("island-expanded").assertIsDisplayed()
             if (style.isEmpty()) saveIslandScreenshot("island-expanded.png")
             composeRule.onNodeWithTag("mini-player-hide").assertIsDisplayed()
-            composeRule.onNodeWithTag("mini-player-hide").performClick()
+            composeRule.onNodeWithTag("mini-player-hide")
+                .performTouchInput { click(center) }
             assertTrue("style=$style hide", controller.miniBarHidden)
             assertTrue("style=$style playback continues", controller.parked != null)
         }
@@ -683,12 +691,25 @@ class MiniFloatingStackTest {
             )
         }
         composeRule.onNodeWithTag("island-transfer-badge", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("island-pill").performClick()
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-transfers").assertIsDisplayed()
-        composeRule.onNodeWithTag("island-transfers").performClick()
+        // vc271: the transfer row opens the Transfers TAB (media
+        // stays one tap away); Open Transfers there navigates.
+        composeRule.onNodeWithTag("island-transfers")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-transfers-tab").assertIsDisplayed()
+        composeRule.onNodeWithTag("island-open-transfers")
+            .performTouchInput { click(center) }
         assertEquals(1, transfersOpened)
+        composeRule.onNodeWithTag("island-tab-media")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
         // Media controls never blocked by the transfer row.
-        composeRule.onNodeWithTag("mini-player-hide").performClick()
+        composeRule.onNodeWithTag("mini-player-hide")
+            .performTouchInput { click(center) }
         assertTrue(controller.miniBarHidden)
     }
 
@@ -699,11 +720,30 @@ class MiniFloatingStackTest {
             IslandPlayer(controller = controller, playerStyle = "ARC",
                 onOpen = {})
         }
-        composeRule.onNodeWithTag("island-pill").performClick()
-        composeRule.onNodeWithTag("island-tab-transfers").performClick()
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-tab-transfers")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-transfers-tab").assertIsDisplayed()
-        composeRule.onNodeWithTag("island-tab-media").performClick()
+        saveIslandScreenshot("island-transfers-tab.png")
+        composeRule.onNodeWithTag("island-tab-media")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("mini-player-hide").assertIsDisplayed()
+        // Tab remembered across collapse/expand.
+        composeRule.onNodeWithTag("island-tab-transfers")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-transfers-tab").assertIsDisplayed()
     }
 
     @Test
@@ -728,8 +768,303 @@ class MiniFloatingStackTest {
         }
         composeRule.onNodeWithTag("transfer-island").assertIsDisplayed()
         saveIslandScreenshot("island-transfer.png")
-        composeRule.onNodeWithTag("transfer-island").performClick()
+        // vc271: tap expands first (vc270 tap only navigated,
+        // a visible no-op on the Transfers screen = dead pill).
+        composeRule.onNodeWithTag("transfer-island")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("transfer-island-expanded")
+            .assertIsDisplayed()
+        saveIslandScreenshot("island-transfer-expanded.png")
+        assertEquals(0, opened)
+        composeRule.onNodeWithTag("transfer-island-open")
+            .performTouchInput { click(center) }
         assertEquals(1, opened)
+        composeRule.onNodeWithTag("transfer-island-collapse")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("transfer-island").assertIsDisplayed()
+    }
+
+    /**
+     * vc271: EVERY island control by real coordinate touch —
+     * pill tap expand, play/pause single toggle, prev/next,
+     * seekbar seek, volume, sleep chip, tab swipe + taps,
+     * collapse handle, pill horizontal swipe next/prev, swipe
+     * up hide + Show pill way back, title tap return. Semantics
+     * performClick is banned here: it bypassed touch in vc270
+     * and dead controls passed.
+     */
+    @Test
+    fun islandEveryControlByCoordinates() {
+        val controller = BackgroundPlaybackController()
+        var playing = true
+        var seekTarget: Long? = null
+        var volumeSet: Float? = null
+        var opened: String? = null
+        val directions = mutableListOf<String>()
+        val session = com.drdisagree.teledrive.presentation.preview
+            .PlayerSession().apply {
+                sleepTimerDeadlineMillis =
+                    System.currentTimeMillis() + 5 * 60_000L
+            }
+        controller.park(
+            BackgroundPlaybackController.ParkedPlayback(
+                fileId = "file-a",
+                title = "A Very Long Song Title That Must Ellipsise " +
+                    "Cleanly Inside The Island Pill.mp3",
+                isAudio = true,
+                player = Any(),
+                isPlaying = { playing },
+                play = { playing = true },
+                pause = { playing = false },
+                release = { },
+                session = session,
+                currentPositionMs = { 30_000L },
+                seekToMs = { seekTarget = it },
+                durationMs = { 200_000L },
+                volume = { 0.8f },
+                setVolume = { volumeSet = it }
+            )
+        )
+        controller.registerAdvanceHandler(
+            com.drdisagree.teledrive.presentation.preview
+                .QueueAdvanceHandler(
+                    queueFileIds = setOf("file-a", "file-b"),
+                    currentFileId = { "file-a" },
+                    advance = { direction ->
+                        directions += direction.name
+                        com.drdisagree.teledrive.presentation.preview
+                            .AdvanceOutcome.ADVANCED
+                    }
+                )
+        )
+        var dark by mutableStateOf(false)
+        composeRule.setContent {
+            MaterialTheme(
+                colorScheme = if (dark) {
+                    androidx.compose.material3.darkColorScheme()
+                } else {
+                    androidx.compose.material3.lightColorScheme()
+                }
+            ) {
+                Box(
+                    modifier = Modifier.size(DpSize(360.dp, 800.dp))
+                        .background(MaterialTheme.colorScheme.background)
+                ) {
+                    if (controller.miniBarHidden) {
+                        MiniPlayerShowPill(
+                            controller = controller, navVisible = false,
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
+                    } else {
+                        IslandPlayer(
+                            controller = controller,
+                            playerStyle = "METROLIST",
+                            onOpen = { opened = it },
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("island-sleep-timer", useUnmergedTree = true)
+            .assertIsDisplayed()
+        saveIslandScreenshot("island-pill-long-title-light.png")
+        dark = true
+        composeRule.waitForIdle()
+        saveIslandScreenshot("island-pill-long-title-dark.png")
+        dark = false
+        composeRule.waitForIdle()
+
+        // Pill horizontal swipes: left = next, right = previous.
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        composeRule.waitUntil(5_000) { directions.contains("NEXT") }
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        composeRule.waitUntil(5_000) { directions.contains("PREVIOUS") }
+
+        // Tap pill expands; card stays (no 6s auto-collapse).
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-expanded").assertIsDisplayed()
+        saveIslandScreenshot("island-expanded-long-title.png")
+
+        // Single play/pause toggle both ways.
+        composeRule.onNodeWithTag("island-play-pause")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertEquals(false, playing)
+        composeRule.onNodeWithTag("island-play-pause")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertEquals(true, playing)
+
+        // Prev / next buttons.
+        directions.clear()
+        composeRule.onNodeWithTag("mini-player-next")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.waitUntil(5_000) { directions.contains("NEXT") }
+        composeRule.onNodeWithTag("mini-player-prev")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.waitUntil(5_000) { directions.contains("PREVIOUS") }
+
+        // Seekbar tap at 75% seeks near 150s of 200s.
+        composeRule.onNodeWithContentDescription("Seek")
+            .performTouchInput {
+                click(Offset(width * 0.75f, height / 2f))
+            }
+        composeRule.waitForIdle()
+        val target = seekTarget
+        assertTrue("seek tap landed, got $target",
+            target != null && target in 120_000L..180_000L)
+
+        // Volume slider tap at 25% sets volume near 0.25.
+        composeRule.onNodeWithContentDescription("Volume")
+            .performTouchInput {
+                click(Offset(width * 0.25f, height / 2f))
+            }
+        composeRule.waitForIdle()
+        val volume = volumeSet
+        assertTrue("volume tap landed, got $volume",
+            volume != null && volume in 0.05f..0.5f)
+
+        // Handle horizontal swipe switches to Transfers and back.
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-transfers-tab").assertIsDisplayed()
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-play-pause").assertIsDisplayed()
+
+        // Handle swipe up collapses to the pill.
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { swipeUp() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-pill").assertIsDisplayed()
+
+        // Pill swipe up hides; playback continues; Show returns.
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { swipeUp() }
+        composeRule.waitForIdle()
+        assertTrue("swipe up hid island", controller.miniBarHidden)
+        assertTrue("playback continues", controller.parked != null)
+        assertEquals(true, playing)
+        composeRule.onNodeWithTag("mini-player-show-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertTrue("show pill returned", !controller.miniBarHidden)
+        composeRule.onNodeWithTag("island-pill").assertIsDisplayed()
+
+        // Title tap returns to the full player.
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-title")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertEquals("file-a", opened)
+    }
+
+    /**
+     * vc271: parked VIDEO lives in the island (floating switch
+     * on is the default and vc270 routed video away from the
+     * island): pill tap expands to the LIVE surface, tap on the
+     * video returns with the surface detached first — the exact
+     * Back -> island -> tap sequence, no crash seam.
+     */
+    @Test
+    fun videoIslandLiveSurfaceTapReturnDetaches() {
+        val controller = BackgroundPlaybackController()
+        var opened: String? = null
+        composeRule.setContent {
+            MaterialTheme {
+                val context = LocalContext.current
+                val player = remember { ExoPlayer.Builder(context).build() }
+                DisposableEffect(player) {
+                    onDispose { player.release() }
+                }
+                remember {
+                    fakeParked(controller, isAudio = false, player = player)
+                    true
+                }
+                Box(modifier = Modifier.size(DpSize(360.dp, 800.dp))) {
+                    IslandPlayer(
+                        controller = controller,
+                        playerStyle = "ARC",
+                        onOpen = { opened = it },
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-video-surface").assertIsDisplayed()
+        saveIslandScreenshot("island-video-expanded.png")
+        composeRule.onNodeWithTag("island-video-surface")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertEquals("file-a", opened)
+        composeRule.onAllNodesWithTag("island-video-surface")
+            .assertCountEquals(0)
+    }
+
+    /**
+     * vc271: content top padding follows island presence, so a
+     * screen header never sits under the pill (the Transfers
+     * title overlap). Replica of the TeleDriveApp padding rule
+     * driven by the same presence signal.
+     */
+    @Test
+    fun islandPresenceReservesHeaderSpace() {
+        composeRule.setContent {
+            MaterialTheme {
+                val islandPresent by com.drdisagree.teledrive
+                    .presentation.transfers.MiniPlayerPresence.visible
+                    .collectAsState()
+                Box(modifier = Modifier.size(DpSize(360.dp, 800.dp))) {
+                    Box(
+                        modifier = Modifier.fillMaxSize()
+                            .padding(
+                                top = if (islandPresent) 54.dp else 0.dp
+                            )
+                    ) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().height(56.dp)
+                                .testTag("screen-header")
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val density = composeRule.density.density
+        com.drdisagree.teledrive.presentation.transfers
+            .MiniPlayerPresence.setVisible(false)
+        composeRule.waitForIdle()
+        val topBefore = composeRule.onNodeWithTag("screen-header")
+            .fetchSemanticsNode().boundsInRoot.top / density
+        com.drdisagree.teledrive.presentation.transfers
+            .MiniPlayerPresence.setVisible(true)
+        composeRule.waitForIdle()
+        val topAfter = composeRule.onNodeWithTag("screen-header")
+            .fetchSemanticsNode().boundsInRoot.top / density
+        com.drdisagree.teledrive.presentation.transfers
+            .MiniPlayerPresence.setVisible(false)
+        assertEquals(54f, topAfter - topBefore, 1.5f)
     }
 
     /** Evidence screenshots land in Pictures/island-evidence

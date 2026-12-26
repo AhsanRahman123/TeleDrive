@@ -44,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -438,10 +439,28 @@ private fun MainScaffold(
                     miniVisible = miniPlayerVisible
                 )
             ) {
+                // vc271: the top island reserves its height in
+                // the content, so no screen header/title ever
+                // sits under the pill (vc270 pill overlapped
+                // the Transfers title). Presence is the single
+                // signal MainActivity publishes; desktop never
+                // publishes it and is unchanged. The expanded
+                // card overlays transiently by design; the
+                // collapsed pill height is what content clears.
+                val islandPresent by com.drdisagree.teledrive
+                    .presentation.transfers.MiniPlayerPresence.visible
+                    .collectAsState()
+                val islandTopPadding by animateDpAsState(
+                    targetValue = if (islandPresent) 54.dp else 0.dp,
+                    animationSpec = tween(250),
+                    label = "islandTopPadding"
+                )
                 AppNavHost(
                     navController = navController,
                     startDestination = startDestination,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = islandTopPadding)
                 )
             }
             var selectedNavIndex by remember { mutableIntStateOf(0) }

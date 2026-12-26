@@ -1737,8 +1737,8 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                 // Bug-hunt H7: the gate is explicit, never silent —
                 // both parked surfaces below need this on.
                 subtitle = "Keep playing when you leave the player. " +
-                    "The video floating window and audio mini bar " +
-                    "below only appear while this is on",
+                    "The video and audio islands below only " +
+                    "appear while this is on",
                 checked = prefs.backgroundPlayback,
                 onChange = { value ->
                     viewModel.update { it.copy(backgroundPlayback = value) }
@@ -1750,12 +1750,13 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
         // (desktop has no floating window / mini-player).
         add(visible = isAndroid) {
             SettingsSwitchRow(
-                title = "Video floating window",
-                subtitle = "Back from a video keeps it playing in a " +
-                    "small window you can pinch and drag. Off: it " +
-                    "continues as a bar above the bottom menu. " +
-                    "Needs Background playback on; the audio mini " +
-                    "bar switch never changes this",
+                title = "Video island",
+                subtitle = "Back from a video keeps it playing in " +
+                    "the island at the top; tap it to expand the " +
+                    "live video and controls. Off: it keeps " +
+                    "playing with no island. Needs Background " +
+                    "playback on; the audio island switch never " +
+                    "changes this",
                 checked = prefs.floatingWindow,
                 onChange = { value ->
                     viewModel.update { it.copy(floatingWindow = value) }
@@ -1769,13 +1770,14 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
         // again immediately, mid-song.
         add(visible = isAndroid) {
             SettingsSwitchRow(
-                title = "Audio mini bar",
-                subtitle = "The small player bar above the bottom menu " +
-                    "while a song plays in the background. Off: the " +
-                    "song keeps playing with no bar; use the " +
-                    "notification or open the song again to return. " +
-                    "Needs Background playback on; the video floating " +
-                    "window switch never changes this",
+                title = "Audio island",
+                subtitle = "The player island at the top while a " +
+                    "song plays in the background; tap it for " +
+                    "controls. Off: the song keeps playing with " +
+                    "no island; use the notification or open the " +
+                    "song again to return. Needs Background " +
+                    "playback on; the video island switch never " +
+                    "changes this",
                 checked = prefs.audioMiniBar,
                 onChange = { value ->
                     viewModel.update { it.copy(audioMiniBar = value) }

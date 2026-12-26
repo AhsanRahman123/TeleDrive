@@ -24,17 +24,21 @@ enum class ParkedSurface { FLOATING_VIDEO, MINI_BAR, HIDDEN_PLAYING }
 
 /**
  * The two switches are independent and plainly named in Settings:
- * "Video floating window" and "Audio mini bar" (bug-hunt H7).
+ * "Video island" and "Audio island" (bug-hunt H7; vc271 renamed
+ * from floating window / mini bar when the top island became the
+ * one parked surface for both media kinds).
  *
- *  - Audio parked: the audio switch alone decides bar vs hidden.
- *    The video switch never touches it.
- *  - Video parked: the video switch alone decides floating window
- *    vs the video's own bar (its Settings subtitle promises exactly
- *    that). The audio switch never hides or resurrects a video
- *    surface, in any of the four combinations.
- *  - Hidden (audio only) is hide-while-playing, never stop:
- *    playback continues and the return path (notification /
- *    reopening the song) stays; the switch subtitle says so.
+ *  - Audio parked: the audio switch alone decides island vs
+ *    hidden. The video switch never touches it.
+ *  - Video parked: the video switch alone decides island vs
+ *    hidden, with the live video surface inside the expanded
+ *    island. vc270 routed parked video to the floating window
+ *    whenever this switch was on (the default), so the island's
+ *    live video never arrived on the phone. The audio switch
+ *    never hides or resurrects a video surface.
+ *  - Hidden is hide-while-playing, never stop: playback
+ *    continues and the return path (notification / reopening
+ *    the file) stays; the switch subtitle says so.
  *  - Both surfaces also need Background playback on to exist at
  *    all (nothing parks without it); every switch subtitle states
  *    that instead of gating silently.
@@ -46,8 +50,8 @@ fun parkedSurface(
 ): ParkedSurface = when {
     isAudio -> if (audioMiniBarOn) ParkedSurface.MINI_BAR
         else ParkedSurface.HIDDEN_PLAYING
-    videoFloatingOn -> ParkedSurface.FLOATING_VIDEO
-    else -> ParkedSurface.MINI_BAR
+    videoFloatingOn -> ParkedSurface.MINI_BAR
+    else -> ParkedSurface.HIDDEN_PLAYING
 }
 
 /**

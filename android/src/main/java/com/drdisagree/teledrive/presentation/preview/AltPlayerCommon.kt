@@ -657,6 +657,10 @@ internal fun AltSleepTimerSheet(
                     value = customText,
                     onValueChange = { customText = it; customError = false },
                     label = { Text("Custom minutes (1 to $MAX_SLEEP_TIMER_MINUTES)") },
+                    colors = playerTextFieldColors(
+                        MaterialTheme.colorScheme.onSurface,
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
                     isError = customError,
                     singleLine = true,
                     modifier = Modifier.weight(1f)
@@ -771,6 +775,10 @@ internal fun AltSpeedSheet(
                     value = customText,
                     onValueChange = { customText = it; customError = false },
                     label = { Text("Custom (0.25–4)") },
+                    colors = playerTextFieldColors(
+                        MaterialTheme.colorScheme.onSurface,
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
                     isError = customError,
                     singleLine = true,
                     modifier = Modifier.weight(1f)
@@ -914,6 +922,10 @@ internal fun AltMoreSheet(
                         value = customText,
                         onValueChange = { customText = it; customError = false },
                         label = { Text("Custom seconds (1 or more)") },
+                    colors = playerTextFieldColors(
+                        MaterialTheme.colorScheme.onSurface,
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
                         isError = customError,
                         singleLine = true,
                         modifier = Modifier.weight(1f)

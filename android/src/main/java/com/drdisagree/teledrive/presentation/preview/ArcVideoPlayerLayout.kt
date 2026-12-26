@@ -1002,7 +1002,7 @@ fun ArcVideoControls(
                         add(
                             ArcMoreCell(
                                 icon = Icons.Filled.PictureInPictureAlt,
-                                label = "Floating window",
+                                label = "Video island",
                                 active = floatingWindow
                             ) {
                                 onInteraction()

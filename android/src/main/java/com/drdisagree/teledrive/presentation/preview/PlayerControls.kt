@@ -1491,7 +1491,7 @@ fun PlayerControls(
                     // OFF continues as the audio mini bar.
                     MoreToggleRow(
                         icon = Icons.Outlined.PictureInPictureAlt,
-                        label = "Floating window",
+                        label = "Video island",
                         checked = floatingWindow,
                         onCheckedChange = {
                             onFloatingWindowChange(it)
