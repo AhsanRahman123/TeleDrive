@@ -29,7 +29,10 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.DpSize
@@ -637,9 +640,13 @@ class MiniFloatingStackTest {
             controllerState = controller
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("island-pill").assertIsDisplayed()
+            // vc270 guardian: visual evidence of the island itself
+            // (pill + expanded card), first style only.
+            if (style.isEmpty()) saveIslandScreenshot("island-pill.png")
             composeRule.onNodeWithTag("island-pill").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("island-expanded").assertIsDisplayed()
+            if (style.isEmpty()) saveIslandScreenshot("island-expanded.png")
             composeRule.onNodeWithTag("mini-player-hide").assertIsDisplayed()
             composeRule.onNodeWithTag("mini-player-hide").performClick()
             assertTrue("style=$style hide", controller.miniBarHidden)
@@ -720,7 +727,45 @@ class MiniFloatingStackTest {
             TransferIsland(summary = summary, onOpenTransfers = { opened++ })
         }
         composeRule.onNodeWithTag("transfer-island").assertIsDisplayed()
+        saveIslandScreenshot("island-transfer.png")
         composeRule.onNodeWithTag("transfer-island").performClick()
         assertEquals(1, opened)
+    }
+
+    /** Evidence screenshots land in Pictures/island-evidence
+     * (same route as the YTM-RS smoke screenshots). */
+    private fun saveIslandScreenshot(name: String) {
+        val bitmap = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        assertTrue("evidence $name captured", bitmap.width > 0)
+        val context = androidx.test.platform.app.InstrumentationRegistry
+            .getInstrumentation().targetContext
+        val dir = java.io.File(context.externalCacheDir, "island-evidence")
+        dir.mkdirs()
+        val file = java.io.File(dir, name)
+        java.io.FileOutputStream(file).use { stream ->
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, stream)
+        }
+        assertTrue(file.exists() && file.length() > 0)
+        runCatching {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(
+                    android.provider.MediaStore.Images.Media.RELATIVE_PATH,
+                    "Pictures/island-evidence"
+                )
+                put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(
+                android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
+            )!!
+            resolver.openOutputStream(uri)!!.use { out ->
+                file.inputStream().use { it.copyTo(out) }
+            }
+            values.clear()
+            values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
     }
 }

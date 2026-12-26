@@ -151,6 +151,7 @@ import androidx.compose.ui.platform.testTag
 import android.content.res.Configuration
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -4004,7 +4005,12 @@ private fun SweepLyricLine(
             text = layout.text,
             style = style,
             color = litColor,
-            modifier = Modifier.drawWithContent {
+            // vc270 guardian fix: the lit copy is paint only — the
+            // dim copy above already carries the line's text in
+            // semantics. Without this the active line reads twice
+            // (screen reader + vc218 romanization row found 2 nodes
+            // once line-synced lines started sweeping too).
+            modifier = Modifier.clearAndSetSemantics { }.drawWithContent {
                 val result = textLayout ?: return@drawWithContent
                 val charPos = lyricSweepCharPosition(layout, positionState.value)
                 if (charPos <= 0f) return@drawWithContent

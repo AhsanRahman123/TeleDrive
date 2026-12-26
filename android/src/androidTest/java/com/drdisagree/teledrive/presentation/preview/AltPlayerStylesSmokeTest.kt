@@ -823,8 +823,20 @@ class AltPlayerStylesSmokeTest {
             counterState = counter
             immersiveState = immersive
             composeRule.waitForIdle()
-            composeRule.onNodeWithTag(ALT_LYRICS_BUTTON_TAG).performClick()
-            composeRule.waitForIdle()
+            // Expressive opens with the lyrics card already showing
+            // (AltPlayerExpressive initial card = Lyrics, vc269
+            // behaviour); clicking its lyrics slot would CLOSE the
+            // card. Immersive starts on the player view, so only it
+            // needs the tap to open lyrics.
+            if (immersive) {
+                composeRule.onNodeWithTag(ALT_LYRICS_BUTTON_TAG).performClick()
+                composeRule.waitForIdle()
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodesWithText(
+                    "second line here", substring = true, useUnmergedTree = true
+                ).fetchSemanticsNodes().isNotEmpty()
+            }
             val lineNode = composeRule.onNodeWithText(
                 "second line here", substring = true, useUnmergedTree = true
             )
