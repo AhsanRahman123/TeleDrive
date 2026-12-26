@@ -675,7 +675,7 @@ class MiniFloatingStackTest {
                 onOpenTransfers = { transfersOpened++ }
             )
         }
-        composeRule.onNodeWithTag("island-transfer-badge").assertIsDisplayed()
+        composeRule.onNodeWithTag("island-transfer-badge", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("island-pill").performClick()
         composeRule.onNodeWithTag("island-transfers").assertIsDisplayed()
         composeRule.onNodeWithTag("island-transfers").performClick()

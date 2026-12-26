@@ -824,7 +824,14 @@ class AltPlayerStylesSmokeTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithTag(ALT_LYRICS_BUTTON_TAG).performClick()
             composeRule.waitForIdle()
-            composeRule.onNodeWithText("second line here", substring = true, useUnmergedTree = true).performClick()
+            val lineNode = composeRule.onNodeWithText(
+                "second line here", substring = true, useUnmergedTree = true
+            )
+            val bounds = lineNode.fetchSemanticsNode().boundsInRoot
+            composeRule.onRoot().performTouchInput {
+                click(androidx.compose.ui.geometry.Offset(
+                    bounds.center.x, bounds.center.y))
+            }
             composeRule.waitForIdle()
             assertEquals("immersive=$immersive tap seeks and plays",
                 listOf(10_000L), counter.seeksAndPlay)
