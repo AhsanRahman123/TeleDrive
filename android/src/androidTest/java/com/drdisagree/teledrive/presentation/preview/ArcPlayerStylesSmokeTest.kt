@@ -508,15 +508,15 @@ class ArcPlayerStylesSmokeTest {
 
         composeRule.onNodeWithTag("arc-video-more").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Floating window").assertIsDisplayed()
-        composeRule.onNodeWithText("Floating window").performClick()
+        composeRule.onNodeWithText("Video island").assertIsDisplayed()
+        composeRule.onNodeWithText("Video island").performClick()
         composeRule.waitForIdle()
         assertEquals(listOf(false), counter.floatingChanges)
 
         // Back closes the More panel only; the player remains.
         composeRule.activity.onBackPressedDispatcher.onBackPressed()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Floating window").assertDoesNotExist()
+        composeRule.onNodeWithText("Video island").assertDoesNotExist()
         composeRule.onNodeWithTag("arc-video-root").assertIsDisplayed()
     }
 

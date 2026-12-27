@@ -353,7 +353,7 @@ class ArcMoreClickEffectTest {
         cell("Background Play").performClick()
         composeRule.waitForIdle()
         assertEquals(listOf(true), counter.backgroundChanges)
-        cell("Floating window").performClick()
+        cell("Video island").performClick()
         composeRule.waitForIdle()
         assertEquals(listOf(false), counter.floatingChanges)
         // vc239: Night Mode removed completely — no cell, no slider,
