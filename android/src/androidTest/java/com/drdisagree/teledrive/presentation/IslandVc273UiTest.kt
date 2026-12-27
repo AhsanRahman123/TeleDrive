@@ -114,7 +114,12 @@ class IslandVc273UiTest {
                         )
                         com.drdisagree.teledrive.presentation
                             .preview.AdvanceOutcome.ADVANCED
-                    }
+                    },
+                    // vc273 point 14: next is greyed/disabled
+                    // when the handler reports no next; this
+                    // queue has one.
+                    hasNext = { controller.parked?.fileId == "file-a" },
+                    hasPrevious = { controller.parked?.fileId == "file-b" }
                 )
             )
         composeRule.setContent {
@@ -226,9 +231,11 @@ class IslandVc273UiTest {
         // Compact minimum: card well under full 360dp width.
         val card = composeRule.onNodeWithTag("island-expanded")
             .fetchSemanticsNode().boundsInRoot
+        // boundsInRoot is pixels; compare in dp.
+        val cardWidthDp = card.width / composeRule.density.density
         assertTrue(
-            "compact card width ${card.width}",
-            card.width < 300f
+            "compact card width ${cardWidthDp}dp",
+            cardWidthDp < 300f
         )
         composeRule.onNodeWithTag("island-customize")
             .performTouchInput { click(center) }
@@ -287,10 +294,18 @@ class IslandVc273UiTest {
         val tap = composeRule.onNodeWithTag("island-hidden-dot")
             .fetchSemanticsNode().boundsInRoot
         val visual = composeRule
-            .onNodeWithTag("island-hidden-dot-visual")
+            .onNodeWithTag(
+                "island-hidden-dot-visual", useUnmergedTree = true
+            )
             .fetchSemanticsNode().boundsInRoot
-        assertTrue("tap area $tap", tap.width >= 44f)
-        assertTrue("visual $visual", visual.width <= 14f)
+        // boundsInRoot is pixels; compare in dp.
+        val density = composeRule.density.density
+        assertTrue(
+            "tap area $tap", tap.width / density >= 44f
+        )
+        assertTrue(
+            "visual $visual", visual.width / density <= 14f
+        )
         composeRule.onNodeWithTag("island-hidden-dot")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()

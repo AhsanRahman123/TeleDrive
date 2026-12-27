@@ -756,9 +756,10 @@ class MiniFloatingStackTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-pill")
             .assertIsDisplayed()
-        composeRule.onNodeWithTag(
-            "island-transfer-badge", useUnmergedTree = true
-        ).assertIsDisplayed()
+        // vc273 extra 9: no satellite bubble/badge beside
+        // the pill; transfers live inside the one island.
+        composeRule.onAllNodesWithTag("island-bubble")
+            .assertCountEquals(0)
         composeRule.onNodeWithTag("island-pill")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
@@ -937,7 +938,11 @@ class MiniFloatingStackTest {
                         directions += direction.name
                         com.drdisagree.teledrive.presentation.preview
                             .AdvanceOutcome.ADVANCED
-                    }
+                    },
+                    // vc273 point 14: greyed when no next;
+                    // this queue has both directions.
+                    hasNext = { true },
+                    hasPrevious = { true }
                 )
         )
         var dark by mutableStateOf(false)
@@ -2611,10 +2616,11 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-collapse-handle")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
+        val pillWidthTapped = bounds("island-pill").width
         assertTrue(
             "pill really longer: before=$pillWidthBefore " +
-                "after=${bounds("island-pill").width}",
-            bounds("island-pill").width > pillWidthBefore + 30f
+                "after=$pillWidthTapped",
+            pillWidthTapped > pillWidthBefore + 30f
         )
         // Multi-step finger drag back down the slider.
         composeRule.onNodeWithTag("island-pill")
@@ -2641,9 +2647,16 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-collapse-handle")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
+        // Pill width follows the dragged setting (density 1
+        // in S23Config) and is well under the tapped width;
+        // the old fixed 210 bound measured where the drag
+        // happened to land on the wider vc272 slider.
+        val pillWidthDragged = bounds("island-pill").width
         assertTrue(
-            "pill really shorter: ${bounds("island-pill").width}",
-            bounds("island-pill").width < 210f
+            "pill really shorter: $pillWidthDragged " +
+                "setting=$draggedWidth tapped=$pillWidthTapped",
+            pillWidthDragged < pillWidthTapped - 30f &&
+                kotlin.math.abs(pillWidthDragged - draggedWidth) <= 8f
         )
         composeRule.onNodeWithTag("island-pill")
             .performTouchInput { click(center) }
@@ -2863,7 +2876,9 @@ class MiniFloatingStackTest {
             dot.width in 44f..52f && dot.height in 44f..52f
         )
         val dotVisual = composeRule
-            .onNodeWithTag("island-hidden-dot-visual")
+            .onNodeWithTag(
+                "island-hidden-dot-visual", useUnmergedTree = true
+            )
             .fetchSemanticsNode().boundsInRoot
         assertTrue(
             "dot visual is tiny: $dotVisual",
