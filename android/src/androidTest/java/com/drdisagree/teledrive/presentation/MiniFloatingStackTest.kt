@@ -940,15 +940,24 @@ class MiniFloatingStackTest {
         dark = false
         composeRule.waitForIdle()
 
-        // Pill horizontal swipes: left = next, right = previous.
+        // vc272 point 7: pill swipe switches media<->transfers
+        // (remembered), never track. Track = prev/next buttons.
         composeRule.onNodeWithTag("island-pill")
             .performTouchInput { swipeLeft() }
         composeRule.waitForIdle()
-        composeRule.waitUntil(5_000) { directions.contains("NEXT") }
+        assertEquals(
+            "transfers",
+            com.drdisagree.teledrive.presentation.island
+                .IslandSettingsStore.settings.value.preferredPage
+        )
         composeRule.onNodeWithTag("island-pill")
             .performTouchInput { swipeRight() }
         composeRule.waitForIdle()
-        composeRule.waitUntil(5_000) { directions.contains("PREVIOUS") }
+        assertEquals(
+            "media",
+            com.drdisagree.teledrive.presentation.island
+                .IslandSettingsStore.settings.value.preferredPage
+        )
 
         // Tap pill expands; card stays (no 6s auto-collapse).
         composeRule.onNodeWithTag("island-pill")
@@ -1720,7 +1729,7 @@ class MiniFloatingStackTest {
         composeRule.waitForIdle()
         assertEquals(
             com.drdisagree.teledrive.presentation.island
-                .IslandAppearance.MATERIAL,
+                .IslandAppearance.LIGHT,
             store.settings.value.appearance
         )
         saveIslandScreenshot("customize-material-appearance.png")
@@ -1772,7 +1781,7 @@ class MiniFloatingStackTest {
         ).assertIsDisplayed()
         assertEquals(
             com.drdisagree.teledrive.presentation.island
-                .IslandAppearance.MATERIAL,
+                .IslandAppearance.LIGHT,
             store.settings.value.appearance
         )
         // Export then import round-trip.

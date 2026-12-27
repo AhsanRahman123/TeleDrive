@@ -81,4 +81,4 @@ fun searchUploadPickerStorage(
 
 /** The picker's existing hidden test, shared so search and browsing agree. */
 fun isUploadPickerHidden(file: File): Boolean =
-    file.name.startsWith(".") || runCatching { file.isHidden }.getOrDefault(false)
+    file.name.startsWith(".") || file.name.startsWith("$") || runCatching { file.isHidden }.getOrDefault(false)

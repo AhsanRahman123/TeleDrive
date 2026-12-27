@@ -27,7 +27,7 @@ class AppNotifications(
         val notification = NotificationCompat.Builder(context, CHANNEL_FAILURES)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
-            .setContentText(message)
+            .setContentText(sanitizeNotificationText(message))
             .setContentIntent(screenIntent(DESTINATION_TRANSFERS, REQUEST_FAILURE))
             .setAutoCancel(true)
             .build()
@@ -49,8 +49,8 @@ class AppNotifications(
         val notification = NotificationCompat.Builder(context, CHANNEL_TRANSFERS)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
-            .setContentText(message)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setContentText(sanitizeNotificationText(message))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(sanitizeNotificationText(message)))
             .setContentIntent(screenIntent(DESTINATION_TRANSFERS, REQUEST_FINISHED))
             .setAutoCancel(true)
             .setGroup(GROUP_TRANSFERS_FINISHED)
@@ -68,7 +68,7 @@ class AppNotifications(
         val notification = NotificationCompat.Builder(context, CHANNEL_BACKUP)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
-            .setContentText(message)
+            .setContentText(sanitizeNotificationText(message))
             .setContentIntent(screenIntent(DESTINATION_TRANSFERS, REQUEST_BACKUP))
             .setAutoCancel(true)
             .build()
@@ -83,7 +83,7 @@ class AppNotifications(
         val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
-            .setContentText(message)
+            .setContentText(sanitizeNotificationText(message))
             .setContentIntent(screenIntent(DESTINATION_UPDATE, REQUEST_UPDATE))
             .addAction(
                 0,
@@ -405,3 +405,7 @@ class AppNotifications(
         private const val REQUEST_THUMBNAIL_CANCEL = 9
     }
 }
+
+/** vc272: raw td1 manifest JSON never reaches a notification body. */
+internal fun sanitizeNotificationText(text: String): String =
+    if (text.trimStart().startsWith("td1:") || text.trimStart().startsWith("tde1:")) "TeleDrive update" else text

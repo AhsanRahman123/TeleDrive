@@ -109,7 +109,7 @@ fun islandSwipePage(
     return pages[next]
 }
 
-enum class IslandAppearance { AMOLED, MATERIAL }
+enum class IslandAppearance { WHITE, LIGHT, MATERIAL, AMOLED, CUSTOM }
 
 /**
  * Customization subset (approved choice). Every value clamps on
@@ -118,7 +118,15 @@ enum class IslandAppearance { AMOLED, MATERIAL }
  * or header: vertical offset range is inside reserved space only.
  */
 data class IslandSettings(
-    val appearance: IslandAppearance = IslandAppearance.AMOLED,
+    val appearance: IslandAppearance = IslandAppearance.WHITE,
+    val pillWidthDp: Float = 220f,
+    val backgroundArgb: Long = 0xFFFFFFFFL,
+    val tintArgb: Long = 0xFFE8EAF6L,
+    val accentArgb: Long = 0xFF3F51B5L,
+    val textArgb: Long = 0xFF111111L,
+    val outlineArgb: Long = 0xFFBDBDBDL,
+    val preferredPage: String = "media",
+    val settingsVersion: Int = 2,
     val albumTint: Boolean = true,
     val pillThicknessDp: Float = 48f,
     val cardMarginDp: Float = 12f,
@@ -136,7 +144,8 @@ data class IslandSettings(
 ) {
     fun clamped(): IslandSettings = copy(
         pillThicknessDp = pillThicknessDp.coerceIn(40f, 60f),
-        cardMarginDp = cardMarginDp.coerceIn(6f, 24f),
+        pillWidthDp = pillWidthDp.coerceIn(140f, 320f),
+        cardMarginDp = cardMarginDp.coerceIn(10f, 24f),
         cornerRadiusDp = cornerRadiusDp.coerceIn(12f, 40f),
         // Notch-safe: reserved space starts below status bar +
         // notch; offset only moves inside it, never above.
@@ -159,6 +168,14 @@ data class IslandSettings(
         append("{")
         append("\"appearance\":\"${appearance.name}\",")
         append("\"albumTint\":$albumTint,")
+        append("\"pillWidthDp\":$pillWidthDp,")
+        append("\"backgroundArgb\":$backgroundArgb,")
+        append("\"tintArgb\":$tintArgb,")
+        append("\"accentArgb\":$accentArgb,")
+        append("\"textArgb\":$textArgb,")
+        append("\"outlineArgb\":$outlineArgb,")
+        append("\"preferredPage\":\"$preferredPage\",")
+        append("\"settingsVersion\":$settingsVersion,")
         append("\"pillThicknessDp\":$pillThicknessDp,")
         append("\"cardMarginDp\":$cardMarginDp,")
         append("\"cornerRadiusDp\":$cornerRadiusDp,")
@@ -191,7 +208,8 @@ data class IslandSettings(
                 "verticalOffsetDp", "bouncePercent",
                 "speedMultiplier", "autoCollapseSeconds",
                 "bubbleEnabled", "hapticsEnabled",
-                "hideInLandscape", "mediaActivityEnabled",
+                "hideInLandscape", "mediaActivityEnabled", "pillWidthDp",
+                "backgroundArgb", "preferredPage",
                 "transfersActivityEnabled", "sleepTimerEnabled"
             )
             val trimmed = json.trim()
@@ -218,14 +236,37 @@ data class IslandSettings(
                 Regex("\"$key\"\\s*:\\s*(true|false)")
                     .find(json)?.groupValues?.get(1)?.toBooleanStrictOrNull()
                     ?: fallback
-            val appearance = Regex("\"appearance\"\\s*:\\s*\"([A-Z]+)\"")
+            fun longOf(key: String, fallback: Long): Long =
+                Regex("\"$key\"\\s*:\\s*(-?[0-9]+)")
+                    .find(json)?.groupValues?.get(1)?.toLongOrNull()
+                    ?: fallback
+            val version = intOf("settingsVersion", 1)
+            val appearanceRaw = Regex("\"appearance\"\\s*:\\s*\"([A-Z]+)\"")
                 .find(json)?.groupValues?.get(1)
                 ?.let { name ->
                     IslandAppearance.entries.firstOrNull { it.name == name }
                 } ?: DEFAULT.appearance
+            // vc272: vc271 stored AMOLED/MATERIAL only; his order
+            // is white-based first, so old settings migrate to
+            // WHITE once (other values kept). Re-picking dark in
+            // vc272 stores version 2 and is honoured.
+            val appearance = if (version < 2) {
+                IslandAppearance.WHITE
+            } else {
+                appearanceRaw
+            }
             return IslandSettings(
                 appearance = appearance,
                 albumTint = boolOf("albumTint", DEFAULT.albumTint),
+                pillWidthDp = floatOf("pillWidthDp", DEFAULT.pillWidthDp),
+                backgroundArgb = longOf("backgroundArgb", DEFAULT.backgroundArgb),
+                tintArgb = longOf("tintArgb", DEFAULT.tintArgb),
+                accentArgb = longOf("accentArgb", DEFAULT.accentArgb),
+                textArgb = longOf("textArgb", DEFAULT.textArgb),
+                outlineArgb = longOf("outlineArgb", DEFAULT.outlineArgb),
+                preferredPage = Regex("\"preferredPage\"\\s*:\\s*\"(media|transfers)\"")
+                    .find(json)?.groupValues?.get(1) ?: DEFAULT.preferredPage,
+                settingsVersion = 2,
                 pillThicknessDp = floatOf(
                     "pillThicknessDp", DEFAULT.pillThicknessDp
                 ),
@@ -265,4 +306,58 @@ data class IslandSettings(
             ).clamped()
         }
     }
+}
+
+
+/** vc272 resolved island colours (ARGB). White-based first. */
+data class IslandColors(
+    val background: Long, val tint: Long, val accent: Long,
+    val text: Long, val outline: Long
+)
+fun islandColors(s: IslandSettings): IslandColors = when (s.appearance) {
+    IslandAppearance.WHITE -> IslandColors(
+        0xFFFFFFFFL, 0xFFE8EAF6L, 0xFF3F51B5L, 0xFF111111L, 0xFFBDBDBDL)
+    IslandAppearance.LIGHT -> IslandColors(
+        0xFFF3EFFF, 0xFFE1D7FFL, 0xFF6A4CFFL, 0xFF1B1533L, 0xFFC9BFFF)
+    IslandAppearance.MATERIAL -> IslandColors(
+        0xFF3B3648L, 0xFF4A4458L, 0xFFD0BCFFL, 0xFFFFFFFFL, 0xFF625B71L)
+    IslandAppearance.AMOLED -> IslandColors(
+        0xFF000000L, 0xFF1A1A1AL, 0xFFFFFFFFL, 0xFFFFFFFFL, 0xFF444444L)
+    IslandAppearance.CUSTOM -> IslandColors(
+        s.backgroundArgb, s.tintArgb, s.accentArgb, s.textArgb, s.outlineArgb)
+}
+
+/**
+ * vc272 transfer truth: speed derived from byte deltas only.
+ * No byte movement for >1.5s = speed 0 (never a claimed speed
+ * beside a frozen percent). Pure; unit-tested.
+ */
+class IslandTransferTruth {
+    private var lastBytes = -1L
+    private var lastAt = 0L
+    private var lastMoveAt = 0L
+    private var speed = 0L
+    fun update(transferredBytes: Long, nowMillis: Long): Long {
+        if (lastBytes < 0L || transferredBytes < lastBytes) {
+            lastBytes = transferredBytes; lastAt = nowMillis
+            lastMoveAt = nowMillis; speed = 0L; return 0L
+        }
+        val dt = nowMillis - lastAt
+        if (transferredBytes > lastBytes && dt > 0L) {
+            speed = (transferredBytes - lastBytes) * 1000L / dt
+            lastMoveAt = nowMillis
+        } else if (nowMillis - lastMoveAt > 1_500L) {
+            speed = 0L
+        }
+        lastBytes = transferredBytes; lastAt = nowMillis
+        return speed
+    }
+}
+
+/** Display decode: %24bijoy -> $bijoy, underscores -> spaces. */
+fun islandDisplayName(raw: String): String {
+    val decoded = Regex("%([0-9A-Fa-f]{2})").replace(raw) {
+        it.groupValues[1].toInt(16).toChar().toString()
+    }
+    return decoded.replace('_', ' ').trim()
 }

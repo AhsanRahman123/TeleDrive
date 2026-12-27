@@ -280,7 +280,7 @@ fun AndroidUploadPickerDialog(
                 require(directory.isDirectory && directory.canRead()) { "This folder cannot be read." }
                 directory.listFiles().orEmpty()
                     .asSequence()
-                    .filter { file -> showHiddenFiles || !(file.name.startsWith(".") || file.isHidden) }
+                    .filter { file -> showHiddenFiles || !(file.name.startsWith(".") || file.name.startsWith("$") || file.isHidden) }
                     .filter { file ->
                         search.isBlank() || file.name.contains(search.trim(), ignoreCase = true)
                     }
