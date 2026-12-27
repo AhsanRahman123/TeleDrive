@@ -121,6 +121,11 @@ fun TeleDriveApp(
     // above the pill, or at inset+12dp on nav-hidden screens.
     // Desktop passes neither and is unchanged.
     miniPlayerVisible: Boolean = false,
+    // vc273 (Android island): reports whether the current
+    // route is Transfers, so the island never offers a dead
+    // "Open Transfers" while he is already there. Desktop
+    // passes nothing and is unchanged.
+    onTransfersRouteChanged: (Boolean) -> Unit = {},
     miniPlayer: @Composable BoxScope.(navVisible: Boolean) -> Unit = {},
     viewModel: AppViewModel = koinViewModel()
 ) {
@@ -251,6 +256,11 @@ private fun MainScaffold(
     }
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
+    val onTransfersRoute = backStackEntry?.destination
+        ?.hasRoute(Route.Transfers::class) == true
+    LaunchedEffect(onTransfersRoute) {
+        onTransfersRouteChanged(onTransfersRoute)
+    }
 
     val isTopLevel = TopLevelDestination.entries.any { destination ->
         destination.matches(backStackEntry)
@@ -509,8 +519,10 @@ private fun FloatingNavigationBar(
     Surface(
         shape = RoundedCornerShape(BAR_CORNER),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        tonalElevation = 3.dp,
-        shadowElevation = 6.dp,
+        tonalElevation = 1.dp,
+        // vc273 point 5: soft shadow that follows the pill
+        // shape; 6dp read as a hard box halo on white.
+        shadowElevation = 3.dp,
         modifier = Modifier
             .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(horizontal = BAR_MARGIN, vertical = BAR_MARGIN)
