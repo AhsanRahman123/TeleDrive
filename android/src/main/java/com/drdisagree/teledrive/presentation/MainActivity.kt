@@ -2390,12 +2390,25 @@ internal fun IslandCustomizePanel() {
                 Configuration.ORIENTATION_LANDSCAPE ||
                 it.screenHeightDp in 1 until 500
         }
+    // Fresh scroll position per orientation: a panel scrolled
+    // to the bottom in portrait must not open in landscape
+    // with its first visible slider row half-clipped under
+    // the transport row (guardian re-check defect).
+    val panelScroll = remember(landscape) {
+        androidx.compose.foundation.ScrollState(0)
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(max = if (landscape) 200.dp else 420.dp)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 10.dp)
+            // Padding OUTSIDE the scroll viewport: clipped
+            // rows can never touch the play button above.
+            .padding(
+                start = 18.dp, end = 18.dp,
+                top = if (landscape) 14.dp else 10.dp,
+                bottom = 10.dp
+            )
+            .verticalScroll(panelScroll)
             .testTag("island-customize-panel")
     ) {
         Text(
@@ -2640,7 +2653,9 @@ private fun IslandSettingSlider(
     onChange: (Float) -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(40.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -2679,6 +2694,7 @@ private fun IslandSettingSlider(
             },
             modifier = Modifier
                 .weight(1f)
+                .height(40.dp)
                 .semantics { contentDescription = label }
                 .testTag(tag)
         )
@@ -2750,12 +2766,18 @@ private fun IslandSleepRow(
         horizontalArrangement = androidx.compose.foundation.layout
             .Arrangement.spacedBy(6.dp)
     ) {
-        Text(
-            text = "Sleep",
-            style = MaterialTheme.typography.labelMedium,
-            color = ComposeColor.White.copy(alpha = 0.8f),
-            maxLines = 1
-        )
+        // Armed chip already reads "Sleep m:ss"; keeping the
+        // leading label too overflowed the 360dp card and
+        // clipped the countdown (guardian re-check defect).
+        if (!armed) {
+            Text(
+                text = "Sleep",
+                style = MaterialTheme.typography.labelMedium,
+                color = ComposeColor.White.copy(alpha = 0.8f),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
         listOf(5, 15, 30).forEach { minutes ->
             Text(
                 text = "${minutes}m",
@@ -2782,7 +2804,7 @@ private fun IslandSleepRow(
                         contentDescription =
                             "Sleep timer $minutes minutes"
                     }
-                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
                     .testTag("island-sleep-set-$minutes")
             )
         }
@@ -2808,11 +2830,11 @@ private fun IslandSleepRow(
                 .semantics {
                     contentDescription = "Sleep timer off"
                 }
-                .padding(horizontal = 10.dp, vertical = 5.dp)
+                .padding(horizontal = 8.dp, vertical = 5.dp)
                 .testTag("island-sleep-clear")
         )
         if (armed) {
-            IslandSleepChip(parked)
+            IslandSleepChip(parked, trailingSpacer = false)
         }
     }
 }
@@ -2821,7 +2843,8 @@ private fun IslandSleepRow(
 @Composable
 private fun IslandSleepChip(
     parked: com.drdisagree.teledrive.presentation.preview
-        .BackgroundPlaybackController.ParkedPlayback
+        .BackgroundPlaybackController.ParkedPlayback,
+    trailingSpacer: Boolean = true
 ) {
     val sleepDeadline = parked.session?.sleepTimerDeadlineMillis ?: 0L
     if (sleepDeadline <= System.currentTimeMillis()) return
@@ -2840,13 +2863,16 @@ private fun IslandSleepChip(
         style = MaterialTheme.typography.labelMedium,
         color = ComposeColor.White,
         maxLines = 1,
+        softWrap = false,
         modifier = Modifier
             .clip(androidx.compose.foundation.shape.RoundedCornerShape(50.dp))
             .background(ComposeColor.White.copy(alpha = 0.22f))
-            .padding(horizontal = 7.dp, vertical = 3.dp)
+            .padding(horizontal = 6.dp, vertical = 3.dp)
             .testTag("island-sleep-timer")
     )
-    Spacer(Modifier.width(7.dp))
+    if (trailingSpacer) {
+        Spacer(Modifier.width(7.dp))
+    }
 }
 
 /** Animated EQ bars; composed only while playing + visible. */

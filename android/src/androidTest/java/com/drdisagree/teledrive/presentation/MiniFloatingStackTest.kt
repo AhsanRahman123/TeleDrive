@@ -1195,18 +1195,37 @@ class MiniFloatingStackTest {
                                 .Column(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .padding(16.dp)
+                                        // Landscape side notch
+                                        // gets its own margin:
+                                        // list text never sits
+                                        // under the drawn notch.
+                                        .padding(
+                                            start = if (landscape) {
+                                                40.dp
+                                            } else {
+                                                16.dp
+                                            },
+                                            end = 16.dp,
+                                            top = 16.dp,
+                                            bottom = 16.dp
+                                        )
                                 ) {
                                     androidx.compose.material3.Text(
                                         text = header,
                                         style = MaterialTheme
                                             .typography
                                             .headlineMedium,
+                                        color = MaterialTheme
+                                            .colorScheme
+                                            .onBackground,
                                         modifier = Modifier
                                             .testTag("screen-header")
                                     )
                                     androidx.compose.material3.Text(
                                         text = "Search files",
+                                        color = MaterialTheme
+                                            .colorScheme
+                                            .onBackground,
                                         modifier = Modifier
                                             .testTag("screen-search")
                                     )
@@ -1214,7 +1233,10 @@ class MiniFloatingStackTest {
                                         androidx.compose.material3
                                             .Text(
                                                 text =
-                                                    "file-$index.zip"
+                                                    "file-$index.zip",
+                                                color = MaterialTheme
+                                                    .colorScheme
+                                                    .onBackground
                                             )
                                     }
                                 }
@@ -1472,6 +1494,30 @@ class MiniFloatingStackTest {
         assertTrue(session.sleepTimerDeadlineMillis > 0L)
         composeRule.onNodeWithTag("island-sleep-timer",
             useUnmergedTree = true).assertIsDisplayed()
+        // Full "Sleep m:ss" inside the card at 360dp: text
+        // itself (not just the tag) and bounds contained.
+        val chipNode = composeRule.onNodeWithTag(
+            "island-sleep-timer", useUnmergedTree = true
+        ).fetchSemanticsNode()
+        val chipText = chipNode.config.getOrNull(
+            androidx.compose.ui.semantics.SemanticsProperties.Text
+        )?.joinToString("") { it.text } ?: ""
+        assertTrue(
+            "sleep chip full countdown text: '$chipText'",
+            Regex("Sleep \\d+:\\d\\d").matches(chipText)
+        )
+        val cardBounds = composeRule.onNodeWithTag(
+            "island-expanded"
+        ).fetchSemanticsNode().boundsInRoot
+        val chipBounds = chipNode.boundsInRoot
+        assertTrue(
+            "sleep chip inside card: chip=$chipBounds " +
+                "card=$cardBounds",
+            chipBounds.left >= cardBounds.left - 1f &&
+                chipBounds.right <= cardBounds.right + 1f &&
+                chipBounds.top >= cardBounds.top - 1f &&
+                chipBounds.bottom <= cardBounds.bottom + 1f
+        )
         saveIslandScreenshot("island-sleep-set.png")
         // Clear from the card.
         composeRule.onNodeWithTag("island-sleep-clear")
@@ -1747,11 +1793,37 @@ class MiniFloatingStackTest {
                 .IslandSettings.DEFAULT,
             store.settings.value
         )
-        // Landscape panel: capped + scrolls.
+        // Landscape panel: capped + scrolls, opens at the
+        // top with the first slider row fully visible below
+        // the transport row (guardian re-check defect: first
+        // thumb half-clipped under the play button).
         landscape = true
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-customize-panel")
             .assertIsDisplayed()
+        composeRule.onNodeWithTag("island-set-thickness")
+            .assertIsDisplayed()
+        val playBounds = composeRule.onNodeWithTag(
+            "island-play-pause"
+        ).fetchSemanticsNode().boundsInRoot
+        val firstSliderBounds = composeRule.onNodeWithTag(
+            "island-set-thickness"
+        ).fetchSemanticsNode().boundsInRoot
+        val panelBounds = composeRule.onNodeWithTag(
+            "island-customize-panel"
+        ).fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "first customize slider below play button: " +
+                "slider=$firstSliderBounds play=$playBounds",
+            firstSliderBounds.top >= playBounds.bottom - 1f
+        )
+        assertTrue(
+            "first customize slider inside panel: " +
+                "slider=$firstSliderBounds panel=$panelBounds",
+            firstSliderBounds.top >= panelBounds.top - 1f &&
+                firstSliderBounds.bottom <=
+                panelBounds.bottom + 1f
+        )
         saveIslandScreenshot("customize-landscape.png")
         composeRule.onNodeWithTag("island-set-reset")
             .performScrollTo()
