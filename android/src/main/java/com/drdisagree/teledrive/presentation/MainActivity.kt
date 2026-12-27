@@ -604,6 +604,9 @@ internal fun IslandProgressBar(
     progress: Float,
     modifier: Modifier = Modifier
 ) {
+    val cols = islandColors(
+        IslandSettingsStore.settings.collectAsStateWithLifecycle().value
+    )
     Box(
         modifier = modifier
             .height(6.dp)
@@ -611,7 +614,7 @@ internal fun IslandProgressBar(
                 androidx.compose.foundation.shape
                     .RoundedCornerShape(50.dp)
             )
-            .background(ComposeColor.White.copy(alpha = 0.25f))
+            .background(ComposeColor(cols.text).copy(alpha = 0.25f))
     ) {
         Box(
             modifier = Modifier
@@ -621,7 +624,7 @@ internal fun IslandProgressBar(
                     androidx.compose.foundation.shape
                         .RoundedCornerShape(50.dp)
                 )
-                .background(ComposeColor.White)
+                .background(ComposeColor(cols.accent))
         )
     }
 }
@@ -2344,6 +2347,11 @@ internal fun IslandWavySeek(
     resetKey: Any,
     onScrubbing: () -> Unit = {}
 ) {
+    val islandCols = islandColors(
+        IslandSettingsStore.settings.collectAsStateWithLifecycle().value
+    )
+    val fg = ComposeColor(islandCols.text)
+    val accent = ComposeColor(islandCols.accent)
     val durationMs = miniSeekDurationMs(rawDurationMs)
     val enabled = miniSeekEnabled(durationMs)
     var scrubMs by remember(resetKey) { mutableStateOf<Long?>(null) }
@@ -2374,7 +2382,7 @@ internal fun IslandWavySeek(
         Text(
             text = miniSeekPositionLabel(shownMs),
             style = MaterialTheme.typography.bodySmall,
-            color = ComposeColor.White,
+            color = accent,
             textAlign = TextAlign.End,
             maxLines = 1,
             modifier = Modifier.width(44.dp)
@@ -2429,14 +2437,14 @@ internal fun IslandWavySeek(
             }
             drawPath(
                 path = path,
-                color = ComposeColor.White,
+                color = accent,
                 style = androidx.compose.ui.graphics.drawscope.Stroke(
                     width = 4f,
                     cap = androidx.compose.ui.graphics.StrokeCap.Round
                 )
             )
             drawLine(
-                color = ComposeColor.White.copy(alpha = 0.3f),
+                color = fg.copy(alpha = 0.3f),
                 start = androidx.compose.ui.geometry.Offset(
                     activeEnd, midY
                 ),
@@ -2447,7 +2455,7 @@ internal fun IslandWavySeek(
                 cap = androidx.compose.ui.graphics.StrokeCap.Round
             )
             drawCircle(
-                color = ComposeColor.White,
+                color = accent,
                 radius = 7f,
                 center = androidx.compose.ui.geometry.Offset(
                     activeEnd, midY
@@ -2457,7 +2465,7 @@ internal fun IslandWavySeek(
         Text(
             text = miniSeekDurationLabel(durationMs),
             style = MaterialTheme.typography.bodySmall,
-            color = ComposeColor.White.copy(alpha = 0.7f),
+            color = fg.copy(alpha = 0.7f),
             maxLines = 1,
             modifier = Modifier.width(44.dp)
         )
@@ -2470,6 +2478,7 @@ internal fun IslandWavySeek(
  * composable, same settings flow, so preview cannot drift
  * from reality. Export/import JSON via clipboard; reset.
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun IslandCustomizePanel() {
     val settings by IslandSettingsStore.settings
@@ -2823,6 +2832,9 @@ internal object IslandCustomizeScroll { var value = 0 }
 /** Compact slider track: thin, thumb contained, no stop dot. */
 @Composable
 private fun IslandSliderTrack(fraction: Float) {
+    val cols = islandColors(
+        IslandSettingsStore.settings.collectAsStateWithLifecycle().value
+    )
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -2831,7 +2843,7 @@ private fun IslandSliderTrack(fraction: Float) {
                 androidx.compose.foundation.shape
                     .RoundedCornerShape(50.dp)
             )
-            .background(ComposeColor.White.copy(alpha = 0.3f))
+            .background(ComposeColor(cols.text).copy(alpha = 0.3f))
     ) {
         Box(
             modifier = Modifier
@@ -2841,7 +2853,7 @@ private fun IslandSliderTrack(fraction: Float) {
                     androidx.compose.foundation.shape
                         .RoundedCornerShape(50.dp)
                 )
-                .background(ComposeColor.White)
+                .background(ComposeColor(cols.accent))
         )
     }
 }
@@ -2879,9 +2891,9 @@ private fun IslandSettingSlider(
             onValueChange = onChange,
             valueRange = range,
             colors = SliderDefaults.colors(
-                thumbColor = ComposeColor.White,
-                activeTrackColor = ComposeColor.White,
-                inactiveTrackColor = ComposeColor.White
+                thumbColor = fg,
+                activeTrackColor = fg,
+                inactiveTrackColor = fg
                     .copy(alpha = 0.3f)
             ),
             thumb = {
@@ -2892,7 +2904,7 @@ private fun IslandSettingSlider(
                             androidx.compose.foundation.shape
                                 .CircleShape
                         )
-                        .background(ComposeColor.White)
+                        .background(fg)
                 )
             },
             track = {
@@ -2971,6 +2983,12 @@ private fun IslandSleepRow(
     onChanged: () -> Unit
 ) {
     val session = parked.session ?: return
+    val fg = ComposeColor(
+        islandColors(
+            IslandSettingsStore.settings
+                .collectAsStateWithLifecycle().value
+        ).text
+    )
     var armed by remember(parked) {
         mutableStateOf(session.sleepTimerDeadlineMillis > 0L)
     }
@@ -2990,7 +3008,7 @@ private fun IslandSleepRow(
             Text(
                 text = "Sleep",
                 style = MaterialTheme.typography.labelMedium,
-                color = ComposeColor.White.copy(alpha = 0.8f),
+                color = fg.copy(alpha = 0.8f),
                 maxLines = 1,
                 softWrap = false
             )
@@ -2999,7 +3017,7 @@ private fun IslandSleepRow(
             Text(
                 text = "${minutes}m",
                 style = MaterialTheme.typography.labelMedium,
-                color = ComposeColor.White,
+                color = fg,
                 maxLines = 1,
                 modifier = Modifier
                     .clip(
@@ -3007,7 +3025,7 @@ private fun IslandSleepRow(
                             .RoundedCornerShape(50.dp)
                     )
                     .background(
-                        ComposeColor.White.copy(alpha = 0.16f)
+                        fg.copy(alpha = 0.16f)
                     )
                     .clickable {
                         session.sleepTimerPresetMinutes = minutes
@@ -3028,7 +3046,7 @@ private fun IslandSleepRow(
         Text(
             text = "Off",
             style = MaterialTheme.typography.labelMedium,
-            color = ComposeColor.White,
+            color = fg,
             maxLines = 1,
             modifier = Modifier
                 .clip(
@@ -3036,7 +3054,7 @@ private fun IslandSleepRow(
                         .RoundedCornerShape(50.dp)
                 )
                 .background(
-                    ComposeColor.White.copy(alpha = 0.16f)
+                    fg.copy(alpha = 0.16f)
                 )
                 .clickable {
                     session.sleepTimerDeadlineMillis = 0L
