@@ -23,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.doubleClick
@@ -87,7 +89,10 @@ class MiniFloatingStackTest {
         content: @androidx.compose.runtime.Composable () -> Unit
     ) {
         val base = LocalConfiguration.current
+        // Density 1: 806dp landscape fits the emulator window
+        // uncropped (806px), so screenshots prove true width.
         CompositionLocalProvider(
+            LocalDensity provides Density(1f, 1f),
             LocalConfiguration provides Configuration(base).apply {
                 if (landscape) {
                     orientation =
@@ -159,7 +164,7 @@ class MiniFloatingStackTest {
             }
         }
         composeRule.waitForIdle()
-        val density = composeRule.density.density
+        val density = 1f // S23Config pins Density(1f)
         val navBefore = composeRule.onNodeWithTag("nav-pill-replica")
             .fetchSemanticsNode().boundsInRoot
 

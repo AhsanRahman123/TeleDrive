@@ -1028,6 +1028,11 @@ internal fun TransferIsland(
         } else {
             Column(
                 modifier = Modifier
+                    // Landscape: card surface stretches with
+                    // the row; content column stays centred
+                    // at its 560dp cap, never left-stuck with
+                    // empty black on the right.
+                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .widthIn(max = 560.dp)
                     .padding(horizontal = 18.dp, vertical = 14.dp)
