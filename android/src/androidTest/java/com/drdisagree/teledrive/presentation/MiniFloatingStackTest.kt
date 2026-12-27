@@ -49,6 +49,7 @@ import com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackControlle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 
@@ -69,6 +70,12 @@ class MiniFloatingStackTest {
 
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    /** Island settings are a global store: isolate every test. */
+    @Before
+    fun resetIslandSettingsBeforeEach() {
+        resetIslandSettings()
+    }
 
     private fun fakeParked(
         controller: BackgroundPlaybackController,
@@ -1634,6 +1641,9 @@ class MiniFloatingStackTest {
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-set-feedback")
+            .performScrollTo()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-set-feedback")
             .assertIsDisplayed()
         composeRule.onNodeWithText(
             "Import failed", substring = true
@@ -1645,18 +1655,33 @@ class MiniFloatingStackTest {
         )
         // Export then import round-trip.
         composeRule.onNodeWithTag("island-set-export")
+            .performScrollTo()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-set-export")
             .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-set-feedback")
+            .performScrollTo()
         composeRule.waitForIdle()
         composeRule.onNodeWithText(
             "Exported", substring = true
         ).assertIsDisplayed()
         composeRule.onNodeWithTag("island-set-import")
+            .performScrollTo()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-set-import")
             .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-set-feedback")
+            .performScrollTo()
         composeRule.waitForIdle()
         composeRule.onNodeWithText(
             "Imported", substring = true
         ).assertIsDisplayed()
         // Reset restores defaults.
+        composeRule.onNodeWithTag("island-set-reset")
+            .performScrollTo()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-set-reset")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()

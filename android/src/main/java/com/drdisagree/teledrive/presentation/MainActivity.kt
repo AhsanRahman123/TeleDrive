@@ -2005,6 +2005,9 @@ internal fun IslandPlayer(
                                         .background(ComposeColor.White)
                                 )
                             },
+                            track = {
+                                IslandSliderTrack(islandVolume)
+                            },
                             // Compact: never the oversized
                             // full-width slider.
                             modifier = Modifier
@@ -2567,6 +2570,33 @@ internal fun IslandCustomizePanel() {
     }
 }
 
+/** Compact slider track: thin, thumb contained, no stop dot. */
+@Composable
+private fun IslandSliderTrack(fraction: Float) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(4.dp)
+            .clip(
+                androidx.compose.foundation.shape
+                    .RoundedCornerShape(50.dp)
+            )
+            .background(ComposeColor.White.copy(alpha = 0.3f))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                .height(4.dp)
+                .clip(
+                    androidx.compose.foundation.shape
+                        .RoundedCornerShape(50.dp)
+                )
+                .background(ComposeColor.White)
+        )
+    }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun IslandSettingSlider(
     label: String,
@@ -2596,6 +2626,23 @@ private fun IslandSettingSlider(
                 inactiveTrackColor = ComposeColor.White
                     .copy(alpha = 0.3f)
             ),
+            thumb = {
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(
+                            androidx.compose.foundation.shape
+                                .CircleShape
+                        )
+                        .background(ComposeColor.White)
+                )
+            },
+            track = {
+                IslandSliderTrack(
+                    (value - range.start) /
+                        (range.endInclusive - range.start)
+                )
+            },
             modifier = Modifier
                 .weight(1f)
                 .semantics { contentDescription = label }
