@@ -1306,7 +1306,9 @@ internal fun IslandPlayer(
     LaunchedEffect(expanded) {
         if (!expanded) customizeOpen = false
     }
-    var lastTransferLive by remember { mutableStateOf(false) }
+    var lastTransferLive by remember {
+        mutableStateOf(transferSummary?.hasUnfinishedWork == true)
+    }
     LaunchedEffect(transferSummary?.hasUnfinishedWork) {
         val live = transferSummary?.hasUnfinishedWork == true
         if (live && !lastTransferLive) {
@@ -1424,7 +1426,11 @@ internal fun IslandPlayer(
     }
     LaunchedEffect(parked.fileId, islandSettings.albumTint) {
         albumTintColor = null
-        if (!islandSettings.albumTint || !parked.isAudio) {
+        if (!islandSettings.albumTint || !parked.isAudio ||
+            islandSettings.appearance == IslandAppearance.WHITE ||
+            islandSettings.appearance == IslandAppearance.LIGHT ||
+            islandSettings.appearance == IslandAppearance.CUSTOM
+        ) {
             return@LaunchedEffect
         }
         runCatching {

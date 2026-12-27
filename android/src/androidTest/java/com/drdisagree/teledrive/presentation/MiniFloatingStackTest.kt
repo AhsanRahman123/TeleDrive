@@ -1453,13 +1453,8 @@ class MiniFloatingStackTest {
         composeRule.waitForIdle()
         composeRule.onAllNodesWithTag("transfer-island")
             .assertCountEquals(0)
-        // New batch un-hides.
+        // New batch un-hides and auto-pops expanded (vc272).
         summary = islandSummary(100, 1000).copy(queuedCount = 5)
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("transfer-island")
-            .assertIsDisplayed()
-        composeRule.onNodeWithTag("transfer-island")
-            .performTouchInput { click(center) }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("transfer-island-expanded")
             .assertIsDisplayed()
