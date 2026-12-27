@@ -29,6 +29,15 @@ data class TransferTotals(
     /** vc259: completed since the current batch queued (restart-proof done). */
     val uploadingBatchCompletedCount: Int = 0,
     val downloadingBatchCompletedCount: Int = 0,
+    /**
+     * vc271 guardian fix: bytes of batch-completed items (same
+     * since-batch-queued window as the counts above). Island
+     * percent = (unfinished transferred + these) /
+     * (unfinished total + these), so a file completing
+     * mid-batch can never send the percent backwards.
+     */
+    val uploadingBatchCompletedBytes: Long = 0,
+    val downloadingBatchCompletedBytes: Long = 0,
     /** vc240 item 13: exact header counts, never the capped/filtered list. */
     val runningUploadingCount: Int = 0,
     val runningDownloadingCount: Int = 0,
@@ -46,6 +55,8 @@ data class TransferTotals(
 ) {
     val transferredBytes: Long get() = uploadingTransferredBytes + downloadingTransferredBytes
     val totalBytes: Long get() = uploadingTotalBytes + downloadingTotalBytes
+    val batchCompletedBytes: Long
+        get() = uploadingBatchCompletedBytes + downloadingBatchCompletedBytes
 
     companion object {
         val ZERO = TransferTotals(0, 0, 0, 0)

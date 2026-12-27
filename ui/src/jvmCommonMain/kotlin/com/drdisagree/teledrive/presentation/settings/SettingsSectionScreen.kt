@@ -1736,9 +1736,16 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                 title = stringResource(Res.string.settings_background_playback),
                 // Bug-hunt H7: the gate is explicit, never silent —
                 // both parked surfaces below need this on.
-                subtitle = "Keep playing when you leave the player. " +
-                    "The video and audio islands below only " +
-                    "appear while this is on",
+                // vc271 guardian fix: island wording is
+                // Android-only; PC has no island, so the
+                // subtitle must not promise one there.
+                subtitle = if (isAndroid) {
+                    "Keep playing when you leave the player. " +
+                        "The video and audio islands below only " +
+                        "appear while this is on"
+                } else {
+                    "Keep playing when you leave the player"
+                },
                 checked = prefs.backgroundPlayback,
                 onChange = { value ->
                     viewModel.update { it.copy(backgroundPlayback = value) }

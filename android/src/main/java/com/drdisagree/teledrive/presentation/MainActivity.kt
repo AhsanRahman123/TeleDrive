@@ -51,6 +51,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
@@ -139,6 +143,10 @@ import com.drdisagree.teledrive.presentation.transfers.MiniPlayerPresence
 import com.drdisagree.teledrive.presentation.island.IslandAppearance
 import com.drdisagree.teledrive.presentation.island.IslandSettings
 import com.drdisagree.teledrive.presentation.island.IslandSettingsStore
+import com.drdisagree.teledrive.presentation.island.IslandActivity
+import com.drdisagree.teledrive.presentation.island.IslandActivityKind
+import com.drdisagree.teledrive.presentation.island.islandSwipePage
+import com.drdisagree.teledrive.presentation.island.resolveIsland
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_expand
 import com.drdisagree.teledrive.resources.player_pause
@@ -396,7 +404,21 @@ class MainActivity : FragmentActivity() {
                             audioMiniBarOn = appPrefs.audioMiniBar
                         )
                     }
+                    val islandSettings by IslandSettingsStore.settings
+                        .collectAsStateWithLifecycle()
+                    val islandContext =
+                        androidx.compose.ui.platform.LocalContext.current
+                    LaunchedEffect(Unit) {
+                        IslandSettingsStore.load(islandContext)
+                    }
+                    val islandLandscape =
+                        androidx.compose.ui.platform.LocalConfiguration
+                            .current.orientation ==
+                            Configuration.ORIENTATION_LANDSCAPE
+                    val islandHiddenBySetting =
+                        islandLandscape && islandSettings.hideInLandscape
                     val miniVisible = parkedSurfaceNow == ParkedSurface.MINI_BAR &&
+                        islandSettings.mediaActivityEnabled &&
                         !backgroundPlaybackController.miniBarHidden &&
                         backgroundPlaybackController.miniPlayerVisible(
                             toggleOn = appPrefs.backgroundPlayback
@@ -420,65 +442,30 @@ class MainActivity : FragmentActivity() {
                     var transferIslandVisible by remember {
                         mutableStateOf(false)
                     }
-                    val islandPresent = miniVisible ||
-                        miniShowPillVisible || transferIslandVisible
+                    // vc271 guardian fix: hidden-in-landscape
+                    // reserves NOTHING and publishes no
+                    // presence (the old code left the shared
+                    // 54dp padding behind).
+                    val islandPresent = !islandHiddenBySetting &&
+                        (miniVisible || miniShowPillVisible ||
+                            transferIslandVisible)
                     LaunchedEffect(islandPresent) {
                         MiniPlayerPresence.setVisible(islandPresent)
                     }
                     DisposableEffect(Unit) {
                         onDispose { MiniPlayerPresence.setVisible(false) }
                     }
-                    // vc271 slice 3: RESERVED SPACE. The island
-                    // sits in layout flow above the app, below
-                    // status bar + notch safe area; header and
-                    // search are never covered, pill or card,
-                    // portrait or landscape. vc270/vc271-pre-plan
-                    // overlaid it on the live header.
-                    val islandSettings by IslandSettingsStore.settings
-                        .collectAsStateWithLifecycle()
-                    val islandContext =
-                        androidx.compose.ui.platform.LocalContext.current
-                    LaunchedEffect(Unit) {
-                        IslandSettingsStore.load(islandContext)
-                    }
-                    val islandLandscape =
-                        androidx.compose.ui.platform.LocalConfiguration
-                            .current.orientation ==
-                            Configuration.ORIENTATION_LANDSCAPE
-                    val islandHiddenBySetting =
-                        islandLandscape && islandSettings.hideInLandscape
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        if (!islandHiddenBySetting) {
-                            val statusTopDp = WindowInsets.statusBars
-                                .asPaddingValues()
-                                .calculateTopPadding()
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(
-                                        // Reserve only while an
-                                        // island is live; idle =
-                                        // zero height, app keeps
-                                        // its own status inset.
-                                        top = if (islandPresent) {
-                                            statusTopDp + islandSettings
-                                                .verticalOffsetDp.dp
-                                        } else {
-                                            0.dp
-                                        },
-                                        bottom = if (islandPresent) 6.dp
-                                            else 0.dp
-                                    )
-                                    .animateContentSize(
-                                        animationSpec = spring(
-                                            dampingRatio = islandSettings
-                                                .dampingRatio,
-                                            stiffness = islandSettings
-                                                .stiffness
-                                        )
-                                    ),
-                                contentAlignment = Alignment.TopCenter
-                            ) {
+                    // vc271 slice 3 + guardian fix: RESERVED
+                    // SPACE, one owner (this shell). The shared
+                    // TeleDriveApp 54dp padding is gone.
+                    IslandReservedShell(
+                        islandPresent = islandPresent,
+                        hidden = islandHiddenBySetting,
+                        verticalOffsetDp =
+                            islandSettings.verticalOffsetDp,
+                        dampingRatio = islandSettings.dampingRatio,
+                        stiffness = islandSettings.stiffness,
+                        island = {
                                 if (miniShowPillVisible) {
                                     MiniPlayerShowPill(
                                         controller =
@@ -523,9 +510,8 @@ class MainActivity : FragmentActivity() {
                                         }
                                     )
                                 }
-                            }
-                        }
-                        Box(modifier = Modifier.weight(1f)) {
+                        },
+                        content = {
                             TeleDriveApp(
                                 pendingShare = pendingShare,
                                 notificationDestination =
@@ -539,7 +525,7 @@ class MainActivity : FragmentActivity() {
                                 miniPlayer = { }
                             )
                         }
-                    }
+                    )
                 }
             }
             }
@@ -547,6 +533,146 @@ class MainActivity : FragmentActivity() {
     }
 }
 
+
+
+/**
+ * vc271 guardian fix: THE one reserved-space owner. Island in
+ * layout flow above the app; status bar AND display cutout
+ * (portrait top notch, landscape side notch) insets both
+ * honoured; hidden (hide-in-landscape) reserves zero and
+ * composes no island; idle reserves zero. TeleDriveApp adds
+ * no island padding of its own anymore.
+ */
+@Composable
+internal fun IslandReservedShell(
+    islandPresent: Boolean,
+    hidden: Boolean,
+    verticalOffsetDp: Float,
+    dampingRatio: Float,
+    stiffness: Float,
+    island: @Composable () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (!hidden) {
+            val statusTop = WindowInsets.statusBars
+                .asPaddingValues().calculateTopPadding()
+            val cutout = WindowInsets.displayCutout
+                .asPaddingValues()
+            val cutoutTop = cutout.calculateTopPadding()
+            val cutoutStart = cutout.calculateLeftPadding(
+                androidx.compose.ui.unit.LayoutDirection.Ltr
+            )
+            val cutoutEnd = cutout.calculateRightPadding(
+                androidx.compose.ui.unit.LayoutDirection.Ltr
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        top = if (islandPresent) {
+                            maxOf(statusTop, cutoutTop) +
+                                verticalOffsetDp.dp
+                        } else {
+                            0.dp
+                        },
+                        start = if (islandPresent) cutoutStart
+                            else 0.dp,
+                        end = if (islandPresent) cutoutEnd else 0.dp,
+                        bottom = if (islandPresent) 6.dp else 0.dp
+                    )
+                    .animateContentSize(
+                        animationSpec = spring(
+                            dampingRatio = dampingRatio,
+                            stiffness = stiffness
+                        )
+                    )
+                    .testTag("island-reserve"),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                island()
+            }
+        }
+        Box(modifier = Modifier.weight(1f)) {
+            content()
+        }
+    }
+}
+
+/** Custom progress bar: no Material stop-indicator dot. */
+@Composable
+internal fun IslandProgressBar(
+    progress: Float,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .height(6.dp)
+            .clip(
+                androidx.compose.foundation.shape
+                    .RoundedCornerShape(50.dp)
+            )
+            .background(ComposeColor.White.copy(alpha = 0.25f))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(progress.coerceIn(0f, 1f))
+                .height(6.dp)
+                .clip(
+                    androidx.compose.foundation.shape
+                        .RoundedCornerShape(50.dp)
+                )
+                .background(ComposeColor.White)
+        )
+    }
+}
+
+/**
+ * Observe a horizontal body swipe without consuming touches:
+ * buttons/sliders underneath keep working; a slider drag
+ * reports through [suppress] so it never flips the page.
+ */
+@Composable
+private fun Modifier.islandBodySwipe(
+    onSwipe: (forward: Boolean) -> Unit,
+    onAnyInteraction: () -> Unit
+): Modifier {
+    val currentOnSwipe by rememberUpdatedState(onSwipe)
+    val currentOnAny by rememberUpdatedState(onAnyInteraction)
+    return pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val down = awaitPointerEvent(
+                    androidx.compose.ui.input.pointer
+                        .PointerEventPass.Initial
+                )
+                val change = down.changes.firstOrNull()
+                    ?: continue
+                if (!change.pressed) continue
+                val start = change.position
+                var last = start
+                currentOnAny()
+                var up = false
+                while (!up) {
+                    val event = awaitPointerEvent(
+                        androidx.compose.ui.input.pointer
+                            .PointerEventPass.Initial
+                    )
+                    val c = event.changes.firstOrNull() ?: break
+                    last = c.position
+                    if (!c.pressed) up = true
+                }
+                val dx = last.x - start.x
+                val dy = last.y - start.y
+                if (kotlin.math.abs(dx) > 90f &&
+                    kotlin.math.abs(dy) < 60f
+                ) {
+                    currentOnSwipe(dx < 0f)
+                }
+            }
+        }
+    }
+}
 
 /**
  * vc263: THE mini seek row, shared by the mini bar (audio, and
@@ -806,7 +932,13 @@ internal fun TransferIsland(
     if (!visible) return
     val progress = islandTransferProgress(summary)
     Surface(
-        color = ComposeColor.Black,
+        color = if (islandSettings.appearance ==
+            IslandAppearance.AMOLED
+        ) {
+            ComposeColor.Black
+        } else {
+            ComposeColor(0xFF3B3648)
+        },
         contentColor = ComposeColor.White,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(
             if (expanded) islandSettings.cornerRadiusDp.dp else 50.dp
@@ -896,7 +1028,21 @@ internal fun TransferIsland(
                     .widthIn(max = 560.dp)
                     .padding(horizontal = 18.dp, vertical = 14.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .islandGestures(
+                            onTap = {},
+                            onDragEnd = { _, dragY ->
+                                if (dragY < -40f) {
+                                    hiddenBySwipe = true
+                                    expanded = false
+                                }
+                            }
+                        )
+                        .testTag("transfer-island-header")
+                ) {
                     Text(
                         text = if (summary.hasUnfinishedWork) {
                             "Transfers  ${(progress * 100).toInt()}%"
@@ -922,15 +1068,9 @@ internal fun TransferIsland(
                 }
                 if (summary.hasUnfinishedWork) {
                     Spacer(Modifier.height(8.dp))
-                    androidx.compose.material3.LinearProgressIndicator(
-                        progress = { progress },
-                        color = ComposeColor.White,
-                        trackColor = ComposeColor.White.copy(alpha = 0.25f),
-                        modifier = Modifier.fillMaxWidth().height(6.dp)
-                            .clip(
-                                androidx.compose.foundation.shape
-                                    .RoundedCornerShape(50.dp)
-                            )
+                    IslandProgressBar(
+                        progress = progress,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
@@ -1121,14 +1261,120 @@ internal fun IslandPlayer(
         islandSurfaceBound = false
         onOpen(parked.fileId)
     }
-    // vc271: auto-collapse (approved 8s default, adjustable,
-    // 0 = never). Page switch / customize re-arms it; customize
-    // panel holds the card open while he is changing things.
-    LaunchedEffect(expanded, islandTab, customizeOpen) {
+    // vc271 guardian fix: auto-collapse re-arms on ANY card
+    // interaction (body observer bumps the tick), never while
+    // TalkBack touch exploration is on, customize holds open.
+    var interactionTick by remember(parked.fileId) {
+        mutableIntStateOf(0)
+    }
+    var lastSliderMs by remember(parked.fileId) {
+        mutableLongStateOf(0L)
+    }
+    val islandContext =
+        androidx.compose.ui.platform.LocalContext.current
+    val talkBackOn = remember(islandContext) {
+        val manager = islandContext.getSystemService(
+            android.content.Context.ACCESSIBILITY_SERVICE
+        ) as? android.view.accessibility.AccessibilityManager
+        manager?.isTouchExplorationEnabled == true
+    }
+    LaunchedEffect(
+        expanded, islandTab, customizeOpen, interactionTick,
+        islandSettings.autoCollapseSeconds
+    ) {
         val seconds = islandSettings.autoCollapseSeconds
-        if (expanded && !customizeOpen && seconds > 0) {
+        if (expanded && !customizeOpen && seconds > 0 &&
+            !talkBackOn
+        ) {
             kotlinx.coroutines.delay(seconds * 1_000L)
             expanded = false
+        }
+    }
+    // Sleep expiry from the island itself: deadline reached
+    // while parked pauses and clears (full-player guard does
+    // the same when open; this covers island-only arming).
+    var sleepTick by remember(parked.fileId) { mutableIntStateOf(0) }
+    LaunchedEffect(parked, sleepTick) {
+        val session = parked.session ?: return@LaunchedEffect
+        if (session.sleepTimerDeadlineMillis <= 0L) {
+            return@LaunchedEffect
+        }
+        // Poll: deadline can be shortened/cleared from the
+        // card or full player while parked.
+        while (session.sleepTimerDeadlineMillis >
+            System.currentTimeMillis()
+        ) {
+            kotlinx.coroutines.delay(250L)
+        }
+        if (session.sleepTimerDeadlineMillis > 0L) {
+            session.sleepTimerDeadlineMillis = 0L
+            session.sleepTimerPresetMinutes = 0
+            parked.pause()
+            playing = parked.isPlaying()
+        }
+    }
+    // Finish flash (WIDE): transfers completing while media
+    // lives flash "Transfers done" on the pill for 4s. Only a
+    // rise seen in this session counts — old completed
+    // history never shows a permanent done state.
+    var finishFlash by remember(parked.fileId) {
+        mutableStateOf(false)
+    }
+    var lastCompletedSeen by remember(parked.fileId) {
+        mutableIntStateOf(-1)
+    }
+    LaunchedEffect(
+        transferSummary?.completedHistoryCount,
+        transferSummary?.hasUnfinishedWork
+    ) {
+        val summary = transferSummary ?: return@LaunchedEffect
+        if (!summary.hasUnfinishedWork &&
+            summary.completedHistoryCount > 0 &&
+            lastCompletedSeen >= 0 &&
+            summary.completedHistoryCount > lastCompletedSeen
+        ) {
+            finishFlash = true
+            kotlinx.coroutines.delay(4_000L)
+            finishFlash = false
+        }
+        lastCompletedSeen = summary.completedHistoryCount
+    }
+    // Album tint: real artwork colour (same extractor the
+    // players use), darkened into the island surface. Off =
+    // plain appearance colour. No artwork = no tint.
+    var albumTintColor by remember(parked.fileId) {
+        mutableStateOf<ComposeColor?>(null)
+    }
+    LaunchedEffect(parked.fileId, islandSettings.albumTint) {
+        albumTintColor = null
+        if (!islandSettings.albumTint || !parked.isAudio) {
+            return@LaunchedEffect
+        }
+        runCatching {
+            val loader = coil3.SingletonImageLoader.get(
+                islandContext
+            )
+            val request = coil3.request.ImageRequest
+                .Builder(islandContext)
+                .data(
+                    com.drdisagree.teledrive.core.media
+                        .ThumbnailModel(parked.fileId, 0L)
+                )
+                .size(96, 96)
+                .build()
+            val result = loader.execute(request)
+            val bitmap = (result.image as?
+                coil3.BitmapImage)?.bitmap
+            if (bitmap != null) {
+                val accent = com.drdisagree.teledrive
+                    .presentation.preview
+                    .extractAccentColor(bitmap)
+                albumTintColor = ComposeColor(
+                    red = accent.red * 0.35f,
+                    green = accent.green * 0.35f,
+                    blue = accent.blue * 0.35f
+                )
+            }
         }
     }
     val videoPlayer = if (!parked.isAudio) {
@@ -1138,20 +1384,79 @@ internal fun IslandPlayer(
     }
     val transfersLive = transferSummary?.hasUnfinishedWork == true &&
         islandSettings.transfersActivityEnabled
+    // vc271 guardian fix: the pure core is WIRED, not dead —
+    // resolveIsland decides primary/bubble/pages from the
+    // live activities + settings; islandSwipePage moves
+    // between pages for handle AND body swipes.
+    val resolution = resolveIsland(
+        activities = buildList {
+            add(IslandActivity(IslandActivityKind.MEDIA, 1L))
+            if (transferSummary?.hasUnfinishedWork == true) {
+                add(IslandActivity(IslandActivityKind.TRANSFERS, 2L))
+            }
+            if (finishFlash) {
+                add(
+                    IslandActivity(
+                        IslandActivityKind.FINISH_ALERT, 3L
+                    )
+                )
+            }
+            if (islandSettings.sleepTimerEnabled &&
+                (parked.session?.sleepTimerDeadlineMillis ?: 0L) >
+                System.currentTimeMillis()
+            ) {
+                add(
+                    IslandActivity(
+                        IslandActivityKind.SLEEP_TIMER, 4L
+                    )
+                )
+            }
+        },
+        preferred = if (islandTab == "transfers") {
+            IslandActivityKind.TRANSFERS
+        } else {
+            IslandActivityKind.MEDIA
+        },
+        expanded = expanded,
+        bubbleEnabled = islandSettings.bubbleEnabled,
+        mediaEnabled = islandSettings.mediaActivityEnabled,
+        transfersEnabled =
+            islandSettings.transfersActivityEnabled
+    )
+    fun switchIslandPage(forward: Boolean) {
+        if (System.currentTimeMillis() - lastSliderMs < 500L) {
+            return
+        }
+        val current = if (islandTab == "transfers") {
+            IslandActivityKind.TRANSFERS
+        } else {
+            IslandActivityKind.MEDIA
+        }
+        val next = islandSwipePage(
+            resolution.pages, current, forward
+        )
+        islandTab = if (next == IslandActivityKind.TRANSFERS) {
+            "transfers"
+        } else {
+            "media"
+        }
+    }
     Row(
         verticalAlignment = Alignment.Top,
         horizontalArrangement = androidx.compose.foundation.layout
             .Arrangement.Center,
         modifier = modifier
+            .fillMaxWidth()
             .padding(horizontal = islandSettings.cardMarginDp.dp)
     ) {
     Surface(
-        color = if (islandSettings.appearance ==
+        color = albumTintColor ?: if (islandSettings.appearance ==
             IslandAppearance.AMOLED
         ) {
             ComposeColor.Black
         } else {
-            ComposeColor(0xFF211F26)
+            // Material must READ different from AMOLED.
+            ComposeColor(0xFF3B3648)
         },
         contentColor = ComposeColor.White,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(
@@ -1159,7 +1464,9 @@ internal fun IslandPlayer(
         ),
         shadowElevation = 8.dp,
         modifier = Modifier
-            .weight(1f, fill = false)
+            // Card/pill + bubble share the row width: at
+            // 360dp the bubble can never push off-screen.
+            .weight(1f)
             .animateContentSize(
                 animationSpec = spring(
                     dampingRatio = islandSettings.dampingRatio,
@@ -1172,7 +1479,7 @@ internal fun IslandPlayer(
             Row(
                 modifier = Modifier
                     .height(islandSettings.pillThicknessDp.dp)
-                    .widthIn(min = 220.dp, max = 340.dp)
+                    .fillMaxWidth()
                     .islandGestures(
                         onTap = { islandHaptic(); expanded = true },
                         onDragEnd = { dragX, dragY ->
@@ -1221,16 +1528,52 @@ internal fun IslandPlayer(
                         modifier = Modifier.fillMaxSize()
                     )
                 }
-                Text(
-                    text = parked.title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = ComposeColor.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Column(
                     modifier = Modifier.weight(1f)
                         .padding(horizontal = 10.dp)
-                )
-                IslandSleepChip(parked)
+                ) {
+                    if (finishFlash && !transfersLive) {
+                        // WIDE finish flash (resolveIsland
+                        // FINISH_ALERT): pill widens its words
+                        // for 4s, then media returns.
+                        Text(
+                            text = "Transfers done",
+                            style = MaterialTheme.typography
+                                .labelLarge,
+                            color = ComposeColor.White,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .testTag("island-finish-flash")
+                        )
+                    } else {
+                        val (pillTitle, pillArtist) =
+                            islandTitleArtist(parked.title)
+                        Text(
+                            text = pillTitle,
+                            style = MaterialTheme.typography
+                                .labelLarge,
+                            color = ComposeColor.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (pillArtist != null) {
+                            Text(
+                                text = pillArtist,
+                                style = MaterialTheme.typography
+                                    .labelSmall,
+                                color = ComposeColor.White
+                                    .copy(alpha = 0.65f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .testTag("island-pill-artist")
+                            )
+                        }
+                    }
+                }
+                if (islandSettings.sleepTimerEnabled) {
+                    IslandSleepChip(parked)
+                }
                 if (playing) {
                     IslandEqBars()
                 } else {
@@ -1247,6 +1590,29 @@ internal fun IslandPlayer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 560.dp)
+                    // Body swipe switches page (not only the
+                    // handle); observer never consumes, slider
+                    // drags suppress via lastSliderMs. Any
+                    // touch re-arms auto-collapse.
+                    .islandBodySwipe(
+                        onSwipe = { forward ->
+                            switchIslandPage(forward)
+                        },
+                        onAnyInteraction = { interactionTick++ }
+                    )
+                    .heightIn(
+                        max = if (
+                            androidx.compose.ui.platform
+                                .LocalConfiguration.current
+                                .orientation ==
+                                Configuration.ORIENTATION_LANDSCAPE
+                        ) {
+                            300.dp
+                        } else {
+                            560.dp
+                        }
+                    )
+                    .verticalScroll(rememberScrollState())
             ) {
                 // Drag handle: tap or swipe up collapses,
                 // horizontal swipe switches tabs. It is its own
@@ -1261,8 +1627,10 @@ internal fun IslandPlayer(
                             onDragEnd = { dragX, dragY ->
                                 when {
                                     dragY < -30f -> expanded = false
-                                    dragX < -50f -> islandTab = "transfers"
-                                    dragX > 50f -> islandTab = "media"
+                                    dragX < -50f ->
+                                        switchIslandPage(true)
+                                    dragX > 50f ->
+                                        switchIslandPage(false)
                                 }
                             }
                         )
@@ -1327,20 +1695,15 @@ internal fun IslandPlayer(
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    IslandSleepChip(parked)
+                    // No stray capsule: plain text action, sleep
+                    // lives in its own row below.
                     Text(
                         text = "Customize",
                         style = MaterialTheme.typography.labelLarge,
-                        color = ComposeColor.White,
+                        color = ComposeColor.White
+                            .copy(alpha = 0.85f),
                         maxLines = 1,
                         modifier = Modifier
-                            .clip(
-                                androidx.compose.foundation.shape
-                                    .RoundedCornerShape(50.dp)
-                            )
-                            .background(
-                                ComposeColor.White.copy(alpha = 0.18f)
-                            )
                             .clickable {
                                 islandHaptic()
                                 customizeOpen = !customizeOpen
@@ -1350,7 +1713,7 @@ internal fun IslandPlayer(
                                     "Customize island"
                             }
                             .padding(
-                                horizontal = 14.dp, vertical = 8.dp
+                                horizontal = 10.dp, vertical = 8.dp
                             )
                             .testTag("island-customize")
                     )
@@ -1361,6 +1724,7 @@ internal fun IslandPlayer(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .heightIn(max = 190.dp)
                                 .aspectRatio(16f / 9f)
                                 .clip(
                                     androidx.compose.foundation.shape
@@ -1575,7 +1939,11 @@ internal fun IslandPlayer(
                         rawDurationMs = durationMs,
                         playing = playing,
                         onSeekTo = { target -> parked.seekToMs(target) },
-                        resetKey = parked
+                        resetKey = parked,
+                        onScrubbing = {
+                            lastSliderMs =
+                                System.currentTimeMillis()
+                        }
                     )
                     var islandVolume by remember(parked) {
                         mutableFloatStateOf(
@@ -1591,14 +1959,17 @@ internal fun IslandPlayer(
                     ) {
                         Text(
                             text = "Volume",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = ComposeColor.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ComposeColor.White
+                                .copy(alpha = 0.8f),
                             maxLines = 1
                         )
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(10.dp))
                         Slider(
                             value = islandVolume,
                             onValueChange = { value ->
+                                lastSliderMs =
+                                    System.currentTimeMillis()
                                 islandVolume = value
                                 parked.setVolume(value.coerceIn(0f, 1f))
                             },
@@ -1612,7 +1983,7 @@ internal fun IslandPlayer(
                             thumb = {
                                 Box(
                                     modifier = Modifier
-                                        .size(20.dp)
+                                        .size(16.dp)
                                         .clip(
                                             androidx.compose.foundation.shape
                                                 .CircleShape
@@ -1620,10 +1991,20 @@ internal fun IslandPlayer(
                                         .background(ComposeColor.White)
                                 )
                             },
-                            modifier = Modifier.weight(1f)
+                            // Compact: never the oversized
+                            // full-width slider.
+                            modifier = Modifier
+                                .widthIn(max = 170.dp)
+                                .weight(1f, fill = false)
                                 .semantics {
                                     contentDescription = "Volume"
                                 }
+                        )
+                    }
+                    if (islandSettings.sleepTimerEnabled) {
+                        IslandSleepRow(
+                            parked = parked,
+                            onChanged = { sleepTick++ }
                         )
                     }
                     Spacer(Modifier.height(10.dp))
@@ -1638,13 +2019,17 @@ internal fun IslandPlayer(
                         Text(
                             text = when {
                                 summary == null ||
-                                    (!summary.hasUnfinishedWork &&
-                                        summary.completedHistoryCount == 0) ->
-                                    "No transfers running"
-                                summary.hasUnfinishedWork ->
+                                    !summary.hasUnfinishedWork ->
+                                    // Old history is NOT a
+                                    // permanent done state.
+                                    if (finishFlash) {
+                                        "Transfers done"
+                                    } else {
+                                        "No transfers running"
+                                    }
+                                else ->
                                     "${(islandTransferProgress(summary) * 100).toInt()}%  ·  " +
                                         islandTransferWords(summary)
-                                else -> "Transfers done"
                             },
                             style = MaterialTheme.typography.bodyLarge,
                             color = ComposeColor.White,
@@ -1653,20 +2038,11 @@ internal fun IslandPlayer(
                         )
                         if (summary?.hasUnfinishedWork == true) {
                             Spacer(Modifier.height(10.dp))
-                            androidx.compose.material3.LinearProgressIndicator(
-                                progress = {
-                                    islandTransferProgress(summary)
-                                },
-                                color = ComposeColor.White,
-                                trackColor = ComposeColor.White
-                                    .copy(alpha = 0.25f),
-                                modifier = Modifier.fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(
-                                        androidx.compose.foundation.shape
-                                            .RoundedCornerShape(50.dp)
-                                    )
-                            )
+                            IslandProgressBar(
+                                    progress =
+                                        islandTransferProgress(summary),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                         }
                         Spacer(Modifier.height(14.dp))
                         Text(
@@ -1689,8 +2065,7 @@ internal fun IslandPlayer(
                     IslandCustomizePanel()
                 }
                 if (islandTab == "media" && transferSummary != null &&
-                    (transferSummary.hasUnfinishedWork ||
-                        transferSummary.completedHistoryCount > 0)
+                    (transferSummary.hasUnfinishedWork || finishFlash)
                 ) {
                     Row(
                         modifier = Modifier
@@ -1704,20 +2079,11 @@ internal fun IslandPlayer(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (transferSummary.hasUnfinishedWork) {
-                            androidx.compose.material3.LinearProgressIndicator(
-                                progress = {
-                                    islandTransferProgress(transferSummary)
-                                },
-                                color = ComposeColor.White,
-                                trackColor = ComposeColor.White
-                                    .copy(alpha = 0.25f),
-                                modifier = Modifier.weight(1f)
-                                    .height(5.dp)
-                                    .clip(
-                                        androidx.compose.foundation.shape
-                                            .RoundedCornerShape(50.dp)
-                                    )
-                            )
+                            IslandProgressBar(
+                                    progress =
+                                        islandTransferProgress(transferSummary),
+                                    modifier = Modifier.weight(1f)
+                                )
                             Spacer(Modifier.width(10.dp))
                             Text(
                                 text = "${(islandTransferProgress(transferSummary) * 100).toInt()}%  ·  " +
@@ -1749,7 +2115,7 @@ internal fun IslandPlayer(
     // vc271 satellite bubble (approved: bubble + swipe, NO
     // Media/Transfers tabs in the card). Second activity lives
     // here at a glance; tap switches page and expands.
-    if (transfersLive && islandSettings.bubbleEnabled) {
+    if (resolution.bubble != null && transfersLive) {
         Spacer(Modifier.width(8.dp))
         val bubbleIsTransfers = !expanded || islandTab == "media"
         Surface(
@@ -1831,7 +2197,8 @@ internal fun IslandWavySeek(
     rawDurationMs: Long,
     playing: Boolean,
     onSeekTo: (Long) -> Unit,
-    resetKey: Any
+    resetKey: Any,
+    onScrubbing: () -> Unit = {}
 ) {
     val durationMs = miniSeekDurationMs(rawDurationMs)
     val enabled = miniSeekEnabled(durationMs)
@@ -1878,6 +2245,7 @@ internal fun IslandWavySeek(
                     coroutineScope {
                         launch {
                             detectTapGestures { offset ->
+                                onScrubbing()
                                 val f = (offset.x / size.width)
                                     .coerceIn(0f, 1f)
                                 miniSeekTargetMs(f, durationMs)
@@ -1892,6 +2260,7 @@ internal fun IslandWavySeek(
                                 },
                                 onDragCancel = { scrubMs = null }
                             ) { change, _ ->
+                                onScrubbing()
                                 change.consume()
                                 val f = (change.position.x / size.width)
                                     .coerceIn(0f, 1f)
@@ -1964,16 +2333,22 @@ internal fun IslandCustomizePanel() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val clipboard =
         androidx.compose.ui.platform.LocalClipboardManager.current
+    var feedback by remember { mutableStateOf<String?>(null) }
     fun apply(next: IslandSettings) =
         IslandSettingsStore.update(context, next)
+    val landscape = androidx.compose.ui.platform
+        .LocalConfiguration.current.orientation ==
+        Configuration.ORIENTATION_LANDSCAPE
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(max = if (landscape) 220.dp else 420.dp)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 10.dp)
             .testTag("island-customize-panel")
     ) {
         Text(
-            text = "Island customization — live preview above",
+            text = "Island customization \u2014 live preview above",
             style = MaterialTheme.typography.titleSmall,
             color = ComposeColor.White,
             maxLines = 1
@@ -1985,11 +2360,23 @@ internal fun IslandCustomizePanel() {
             tag = "island-set-thickness"
         ) { apply(settings.copy(pillThicknessDp = it)) }
         IslandSettingSlider(
+            label = "Card margin",
+            value = settings.cardMarginDp,
+            range = 6f..24f,
+            tag = "island-set-margin"
+        ) { apply(settings.copy(cardMarginDp = it)) }
+        IslandSettingSlider(
             label = "Corner radius",
             value = settings.cornerRadiusDp,
             range = 12f..40f,
             tag = "island-set-corner"
         ) { apply(settings.copy(cornerRadiusDp = it)) }
+        IslandSettingSlider(
+            label = "Vertical offset",
+            value = settings.verticalOffsetDp,
+            range = 0f..24f,
+            tag = "island-set-offset"
+        ) { apply(settings.copy(verticalOffsetDp = it)) }
         IslandSettingSlider(
             label = "Bounce",
             value = settings.bouncePercent,
@@ -2036,6 +2423,12 @@ internal fun IslandCustomizePanel() {
                 )
             }
             IslandSettingToggle(
+                label = "Album tint ${if (settings.albumTint) "on" else "off"}",
+                tag = "island-set-albumtint"
+            ) {
+                apply(settings.copy(albumTint = !settings.albumTint))
+            }
+            IslandSettingToggle(
                 label = "Bubble ${if (settings.bubbleEnabled) "on" else "off"}",
                 tag = "island-set-bubble"
             ) {
@@ -2045,6 +2438,13 @@ internal fun IslandCustomizePanel() {
                     )
                 )
             }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = androidx.compose.foundation.layout
+                .Arrangement.spacedBy(8.dp)
+        ) {
             IslandSettingToggle(
                 label = "Haptics ${if (settings.hapticsEnabled) "on" else "off"}",
                 tag = "island-set-haptics"
@@ -2052,6 +2452,56 @@ internal fun IslandCustomizePanel() {
                 apply(
                     settings.copy(
                         hapticsEnabled = !settings.hapticsEnabled
+                    )
+                )
+            }
+            IslandSettingToggle(
+                label = "Hide landscape ${if (settings.hideInLandscape) "on" else "off"}",
+                tag = "island-set-hidelandscape"
+            ) {
+                apply(
+                    settings.copy(
+                        hideInLandscape = !settings.hideInLandscape
+                    )
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = androidx.compose.foundation.layout
+                .Arrangement.spacedBy(8.dp)
+        ) {
+            IslandSettingToggle(
+                label = "Media ${if (settings.mediaActivityEnabled) "on" else "off"}",
+                tag = "island-set-media"
+            ) {
+                apply(
+                    settings.copy(
+                        mediaActivityEnabled =
+                            !settings.mediaActivityEnabled
+                    )
+                )
+            }
+            IslandSettingToggle(
+                label = "Transfers ${if (settings.transfersActivityEnabled) "on" else "off"}",
+                tag = "island-set-transfers"
+            ) {
+                apply(
+                    settings.copy(
+                        transfersActivityEnabled =
+                            !settings.transfersActivityEnabled
+                    )
+                )
+            }
+            IslandSettingToggle(
+                label = "Sleep ${if (settings.sleepTimerEnabled) "on" else "off"}",
+                tag = "island-set-sleep"
+            ) {
+                apply(
+                    settings.copy(
+                        sleepTimerEnabled =
+                            !settings.sleepTimerEnabled
                     )
                 )
             }
@@ -2068,15 +2518,37 @@ internal fun IslandCustomizePanel() {
                         settings.toJson()
                     )
                 )
+                feedback = "Exported to clipboard"
             }
             IslandSettingToggle("Import", "island-set-import") {
-                clipboard.getText()?.text?.let { text ->
-                    apply(IslandSettings.fromJson(text))
+                val text = clipboard.getText()?.text
+                val imported = text?.let {
+                    IslandSettings.tryFromJson(it)
+                }
+                if (imported != null) {
+                    apply(imported)
+                    feedback = "Imported island settings"
+                } else {
+                    // Invalid import is a visible no-op, never
+                    // a silent reset to defaults.
+                    feedback =
+                        "Import failed: clipboard is not " +
+                            "island settings"
                 }
             }
             IslandSettingToggle("Reset", "island-set-reset") {
                 IslandSettingsStore.reset(context)
+                feedback = "Reset to defaults"
             }
+        }
+        feedback?.let { message ->
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.labelMedium,
+                color = ComposeColor.White.copy(alpha = 0.85f),
+                modifier = Modifier.testTag("island-set-feedback")
+            )
         }
     }
 }
@@ -2140,6 +2612,114 @@ private fun IslandSettingToggle(
             .padding(horizontal = 14.dp, vertical = 8.dp)
             .testTag(tag)
     )
+}
+
+
+/** "Artist - Title.mp3" -> (Title, Artist); else (title, null). */
+internal fun islandTitleArtist(
+    rawTitle: String
+): Pair<String, String?> {
+    val clean = rawTitle.substringBeforeLast('.', rawTitle)
+    val sep = clean.indexOf(" - ")
+    if (sep <= 0) return clean to null
+    val artist = clean.substring(0, sep).trim()
+    val title = clean.substring(sep + 3).trim()
+    return if (artist.isEmpty() || title.isEmpty()) {
+        clean to null
+    } else {
+        title to artist
+    }
+}
+
+/**
+ * vc271 guardian fix: sleep set/clear FROM the card. Preset
+ * chips arm the session deadline (expiry pauses in
+ * IslandPlayer); Off clears. Countdown chip rides beside.
+ */
+@Composable
+private fun IslandSleepRow(
+    parked: com.drdisagree.teledrive.presentation.preview
+        .BackgroundPlaybackController.ParkedPlayback,
+    onChanged: () -> Unit
+) {
+    val session = parked.session ?: return
+    var armed by remember(parked) {
+        mutableStateOf(session.sleepTimerDeadlineMillis > 0L)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .testTag("island-sleep-row"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = androidx.compose.foundation.layout
+            .Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = "Sleep",
+            style = MaterialTheme.typography.labelMedium,
+            color = ComposeColor.White.copy(alpha = 0.8f),
+            maxLines = 1
+        )
+        listOf(5, 15, 30).forEach { minutes ->
+            Text(
+                text = "${minutes}m",
+                style = MaterialTheme.typography.labelMedium,
+                color = ComposeColor.White,
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(
+                        androidx.compose.foundation.shape
+                            .RoundedCornerShape(50.dp)
+                    )
+                    .background(
+                        ComposeColor.White.copy(alpha = 0.16f)
+                    )
+                    .clickable {
+                        session.sleepTimerPresetMinutes = minutes
+                        session.sleepTimerDeadlineMillis =
+                            System.currentTimeMillis() +
+                                minutes * 60_000L
+                        armed = true
+                        onChanged()
+                    }
+                    .semantics {
+                        contentDescription =
+                            "Sleep timer $minutes minutes"
+                    }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .testTag("island-sleep-set-$minutes")
+            )
+        }
+        Text(
+            text = "Off",
+            style = MaterialTheme.typography.labelMedium,
+            color = ComposeColor.White,
+            maxLines = 1,
+            modifier = Modifier
+                .clip(
+                    androidx.compose.foundation.shape
+                        .RoundedCornerShape(50.dp)
+                )
+                .background(
+                    ComposeColor.White.copy(alpha = 0.16f)
+                )
+                .clickable {
+                    session.sleepTimerDeadlineMillis = 0L
+                    session.sleepTimerPresetMinutes = 0
+                    armed = false
+                    onChanged()
+                }
+                .semantics {
+                    contentDescription = "Sleep timer off"
+                }
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+                .testTag("island-sleep-clear")
+        )
+        if (armed) {
+            IslandSleepChip(parked)
+        }
+    }
 }
 
 /** Sleep countdown chip, collapsed pill + expanded header. */

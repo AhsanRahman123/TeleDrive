@@ -438,6 +438,23 @@ interface TransferDao {
                    WHERE state IN ('QUEUED', 'RUNNING', 'PAUSED')
                      AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD')),
                  9223372036854775807)) AS downloadingBatchCompletedCount,
+           -- vc271 guardian fix: batch-completed BYTES, same
+           -- window, so island percent stays monotonic when a
+           -- file completes mid-batch.
+           (SELECT COALESCE(SUM(done.sizeBytes), 0) FROM transfers AS done
+             WHERE done.state = 'COMPLETED' AND done.type IN ('UPLOAD', 'BACKUP')
+               AND done.completedAt >= COALESCE(
+                 (SELECT MIN(createdAt) FROM transfers
+                   WHERE state IN ('QUEUED', 'RUNNING', 'PAUSED')
+                     AND type IN ('UPLOAD', 'BACKUP')), 9223372036854775807)) AS uploadingBatchCompletedBytes,
+           (SELECT COALESCE(SUM(done.sizeBytes), 0) FROM transfers AS done
+             WHERE done.state = 'COMPLETED'
+               AND done.type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD')
+               AND done.completedAt >= COALESCE(
+                 (SELECT MIN(createdAt) FROM transfers
+                   WHERE state IN ('QUEUED', 'RUNNING', 'PAUSED')
+                     AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD')),
+                 9223372036854775807)) AS downloadingBatchCompletedBytes,
            COALESCE(SUM(CASE WHEN state = 'RUNNING' AND type IN ('UPLOAD', 'BACKUP') THEN 1 ELSE 0 END), 0) AS runningUploadingCount,
            COALESCE(SUM(CASE WHEN state = 'RUNNING' AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN 1 ELSE 0 END), 0) AS runningDownloadingCount,
            -- vc260: claimed upload slots still in local preparation
@@ -470,6 +487,8 @@ data class UnfinishedTransferTotals(
     val downloadingCompletedCount: Int = 0,
     val uploadingBatchCompletedCount: Int = 0,
     val downloadingBatchCompletedCount: Int = 0,
+    val uploadingBatchCompletedBytes: Long = 0,
+    val downloadingBatchCompletedBytes: Long = 0,
     val runningUploadingCount: Int = 0,
     val runningDownloadingCount: Int = 0,
     val preparingCount: Int = 0,

@@ -33,6 +33,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -1040,49 +1042,1011 @@ class MiniFloatingStackTest {
             .assertCountEquals(0)
     }
 
+    private fun islandSummary(
+        transferred: Long,
+        total: Long,
+        completedHistory: Int = 0,
+        batchCompletedBytes: Long = 0,
+        unfinished: Boolean = true
+    ) = com.drdisagree.teledrive.presentation.transfers
+        .TransferBubbleSummary(
+            hasUnfinishedWork = unfinished,
+            counts = com.drdisagree.teledrive.presentation.transfers
+                .TransferProgressCounts(
+                    uploading = com.drdisagree.teledrive
+                        .presentation.transfers
+                        .TransferDirectionCounts(done = 1, left = 2)
+                ),
+            overallProgress = 0f,
+            uploadingActive = 1,
+            uploadingSpeedBytesPerSecond = 2_500_000,
+            uploadingTransferredBytes = transferred,
+            uploadingTotalBytes = total,
+            downloadingActive = 0,
+            downloadingSpeedBytesPerSecond = 0,
+            downloadingTransferredBytes = 0,
+            downloadingTotalBytes = 0,
+            queuedCount = 1, pausedCount = 0,
+            uploadedTotalBytes = 0, downloadedTotalBytes = 0,
+            anyRunning = unfinished, anyQueued = unfinished,
+            runningCount = 1,
+            completedHistoryCount = completedHistory,
+            batchCompletedBytes = batchCompletedBytes
+        )
+
+    private fun resetIslandSettings() {
+        val context = androidx.test.platform.app
+            .InstrumentationRegistry.getInstrumentation()
+            .targetContext
+        com.drdisagree.teledrive.presentation.island
+            .IslandSettingsStore.update(
+                context,
+                com.drdisagree.teledrive.presentation.island
+                    .IslandSettings.DEFAULT.copy(
+                        autoCollapseSeconds = 0
+                    )
+            )
+    }
+
     /**
-     * vc271: content top padding follows island presence, so a
-     * screen header never sits under the pill (the Transfers
-     * title overlap). Replica of the TeleDriveApp padding rule
-     * driven by the same presence signal.
+     * Guardian fix: REAL full-screen composition (production
+     * IslandReservedShell, S23 proportions 360x806dp portrait /
+     * 806x360 landscape), Files + Transfers headers readable
+     * below pill AND expanded card, light + dark, drawn notch.
+     * Replaces the old replica-padding test.
      */
     @Test
-    fun islandPresenceReservesHeaderSpace() {
+    fun islandReservedShellFullScreenS23() {
+        resetIslandSettings()
+        val controller = BackgroundPlaybackController()
+            .also { fakeParked(it) }
+        var landscape by mutableStateOf(false)
+        var dark by mutableStateOf(false)
+        var header by mutableStateOf("Files")
+        composeRule.setContent {
+            MaterialTheme(
+                colorScheme = if (dark) {
+                    androidx.compose.material3.darkColorScheme()
+                } else {
+                    androidx.compose.material3.lightColorScheme()
+                }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(
+                            if (landscape) {
+                                DpSize(806.dp, 360.dp)
+                            } else {
+                                DpSize(360.dp, 806.dp)
+                            }
+                        )
+                        .background(
+                            MaterialTheme.colorScheme.background
+                        )
+                ) {
+                    IslandReservedShell(
+                        islandPresent = true,
+                        hidden = false,
+                        verticalOffsetDp = 6f,
+                        dampingRatio = 0.68f,
+                        stiffness = 380f,
+                        island = {
+                            IslandPlayer(
+                                controller = controller,
+                                playerStyle = "",
+                                onOpen = {},
+                                transferSummary =
+                                    islandSummary(500, 1000)
+                            )
+                        },
+                        content = {
+                            androidx.compose.foundation.layout
+                                .Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(16.dp)
+                                ) {
+                                    androidx.compose.material3.Text(
+                                        text = header,
+                                        style = MaterialTheme
+                                            .typography
+                                            .headlineMedium,
+                                        modifier = Modifier
+                                            .testTag("screen-header")
+                                    )
+                                    androidx.compose.material3.Text(
+                                        text = "Search files",
+                                        modifier = Modifier
+                                            .testTag("screen-search")
+                                    )
+                                    repeat(8) { index ->
+                                        androidx.compose.material3
+                                            .Text(
+                                                text =
+                                                    "file-$index.zip"
+                                            )
+                                    }
+                                }
+                        }
+                    )
+                    // Drawn waterdrop notch (portrait top /
+                    // landscape side) for the visual proof;
+                    // real cutout inset is shell code.
+                    Box(
+                        modifier = Modifier
+                            .align(
+                                if (landscape) {
+                                    Alignment.CenterStart
+                                } else {
+                                    Alignment.TopCenter
+                                }
+                            )
+                            .size(
+                                if (landscape) {
+                                    DpSize(24.dp, 90.dp)
+                                } else {
+                                    DpSize(90.dp, 24.dp)
+                                }
+                            )
+                            .background(Color.Black)
+                            .testTag("drawn-notch")
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val density = composeRule.density.density
+        fun bounds(tag: String) = composeRule.onNodeWithTag(tag)
+            .fetchSemanticsNode().boundsInRoot
+        // Portrait light: pill above header, no overlap,
+        // bubble contained inside 360dp.
+        composeRule.onNodeWithTag("screen-header")
+            .assertIsDisplayed()
+        assertTrue(
+            "header below pill",
+            bounds("screen-header").top >=
+                bounds("island-pill").bottom - 1f
+        )
+        assertTrue(
+            "bubble inside 360dp",
+            bounds("island-bubble").right <= 360f * density + 1f
+        )
+        assertTrue(
+            "pill clear of notch",
+            bounds("island-pill").top >=
+                bounds("drawn-notch").bottom - 2f ||
+                bounds("island-pill").top > 20f * density
+        )
+        saveIslandScreenshot("s23-portrait-files-light.png")
+        // Expanded card still reserves: header pushed, readable.
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-expanded")
+            .assertIsDisplayed()
+        assertTrue(
+            "header below expanded card",
+            bounds("screen-header").top >=
+                bounds("island-expanded").bottom - 1f
+        )
+        saveIslandScreenshot("s23-portrait-expanded-light.png")
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        // Dark + Transfers header.
+        dark = true
+        header = "Transfers"
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("screen-header")
+            .assertIsDisplayed()
+        saveIslandScreenshot("s23-portrait-transfers-dark.png")
+        // Landscape: side notch, header readable.
+        landscape = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-pill")
+            .assertIsDisplayed()
+        assertTrue(
+            "landscape header below pill",
+            bounds("screen-header").top >=
+                bounds("island-pill").bottom - 1f
+        )
+        saveIslandScreenshot("s23-landscape-transfers-dark.png")
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-expanded")
+            .assertIsDisplayed()
+        saveIslandScreenshot("s23-landscape-expanded-dark.png")
+    }
+
+    @Test
+    fun islandBubbleTapAndBodySwipeSwitchPages() {
+        resetIslandSettings()
+        val controller = BackgroundPlaybackController()
+            .also { fakeParked(it) }
         composeRule.setContent {
             MaterialTheme {
-                val islandPresent by com.drdisagree.teledrive
-                    .presentation.transfers.MiniPlayerPresence.visible
-                    .collectAsState()
-                Box(modifier = Modifier.size(DpSize(360.dp, 800.dp))) {
-                    Box(
-                        modifier = Modifier.fillMaxSize()
-                            .padding(
-                                top = if (islandPresent) 54.dp else 0.dp
-                            )
-                    ) {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().height(56.dp)
-                                .testTag("screen-header")
+                Box(
+                    modifier = Modifier.size(DpSize(360.dp, 806.dp))
+                ) {
+                    IslandPlayer(
+                        controller = controller,
+                        playerStyle = "",
+                        onOpen = {},
+                        transferSummary = islandSummary(500, 1000),
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        // Bubble itself, by coordinates.
+        composeRule.onNodeWithTag("island-bubble")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-transfers-tab")
+            .assertIsDisplayed()
+        // Bubble again returns to media.
+        composeRule.onNodeWithTag("island-bubble")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-play-pause")
+            .assertIsDisplayed()
+        // Card BODY swipe (not handle) switches both ways.
+        composeRule.onNodeWithTag("island-expanded")
+            .performTouchInput {
+                swipe(
+                    Offset(width * 0.85f, height * 0.30f),
+                    Offset(width * 0.15f, height * 0.30f),
+                    250L
+                )
+            }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-transfers-tab")
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("island-expanded")
+            .performTouchInput {
+                swipe(
+                    Offset(width * 0.15f, height * 0.30f),
+                    Offset(width * 0.85f, height * 0.30f),
+                    250L
+                )
+            }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-play-pause")
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun transferIslandSwipeUpHidesPillAndExpanded() {
+        resetIslandSettings()
+        var summary by mutableStateOf(islandSummary(100, 1000))
+        composeRule.setContent {
+            MaterialTheme {
+                Box(
+                    modifier = Modifier.size(DpSize(360.dp, 806.dp))
+                ) {
+                    TransferIsland(
+                        summary = summary,
+                        onOpenTransfers = {},
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("transfer-island")
+            .performTouchInput { swipeUp() }
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("transfer-island")
+            .assertCountEquals(0)
+        // New batch un-hides.
+        summary = islandSummary(100, 1000).copy(queuedCount = 5)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("transfer-island")
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("transfer-island")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("transfer-island-expanded")
+            .assertIsDisplayed()
+        // Swipe up on expanded header hides too.
+        composeRule.onNodeWithTag("transfer-island-header")
+            .performTouchInput { swipeUp() }
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("transfer-island-expanded")
+            .assertCountEquals(0)
+        composeRule.onAllNodesWithTag("transfer-island")
+            .assertCountEquals(0)
+    }
+
+    @Test
+    fun islandSleepSetClearAndExpiryPauses() {
+        resetIslandSettings()
+        val controller = BackgroundPlaybackController()
+        var playing = true
+        val session = com.drdisagree.teledrive.presentation
+            .preview.PlayerSession()
+        controller.park(
+            BackgroundPlaybackController.ParkedPlayback(
+                fileId = "file-a",
+                title = "Coldplay - Yellow.mp3",
+                isAudio = true,
+                player = Any(),
+                isPlaying = { playing },
+                play = { playing = true },
+                pause = { playing = false },
+                release = {},
+                session = session,
+                currentPositionMs = { 30_000L },
+                durationMs = { 200_000L }
+            )
+        )
+        composeRule.setContent {
+            MaterialTheme {
+                Box(
+                    modifier = Modifier.size(DpSize(360.dp, 806.dp))
+                ) {
+                    IslandPlayer(
+                        controller = controller,
+                        playerStyle = "",
+                        onOpen = {},
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-pill-artist",
+            useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        // Set from the card.
+        composeRule.onNodeWithTag("island-sleep-set-5")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertTrue(session.sleepTimerDeadlineMillis > 0L)
+        composeRule.onNodeWithTag("island-sleep-timer",
+            useUnmergedTree = true).assertIsDisplayed()
+        saveIslandScreenshot("island-sleep-set.png")
+        // Clear from the card.
+        composeRule.onNodeWithTag("island-sleep-clear")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertEquals(0L, session.sleepTimerDeadlineMillis)
+        // Expiry pauses: arm 800ms, island guard fires.
+        composeRule.runOnIdle {
+            session.sleepTimerDeadlineMillis =
+                System.currentTimeMillis() + 800L
+        }
+        // Re-arm the guard through a set/clear cycle is not
+        // needed: sleepTick path is covered by set above;
+        // here drive the same deadline the guard watches by
+        // tapping set then shortening.
+        composeRule.onNodeWithTag("island-sleep-set-5")
+            .performTouchInput { click(center) }
+        composeRule.runOnIdle {
+            session.sleepTimerDeadlineMillis =
+                System.currentTimeMillis() + 800L
+        }
+        composeRule.waitUntil(5_000) { !playing }
+        assertEquals(0L, session.sleepTimerDeadlineMillis)
+    }
+
+    @Test
+    fun islandSeekVolumeDragToEdges() {
+        resetIslandSettings()
+        val controller = BackgroundPlaybackController()
+        var seekTarget: Long? = null
+        var volumeSet: Float? = null
+        controller.park(
+            BackgroundPlaybackController.ParkedPlayback(
+                fileId = "file-a",
+                title = "Test Song.mp3",
+                isAudio = true,
+                player = Any(),
+                isPlaying = { true },
+                play = {}, pause = {}, release = {},
+                currentPositionMs = { 100_000L },
+                seekToMs = { seekTarget = it },
+                durationMs = { 200_000L },
+                volume = { 0.5f },
+                setVolume = { volumeSet = it }
+            )
+        )
+        composeRule.setContent {
+            MaterialTheme {
+                Box(
+                    modifier = Modifier.size(DpSize(360.dp, 806.dp))
+                ) {
+                    IslandPlayer(
+                        controller = controller,
+                        playerStyle = "",
+                        onOpen = {},
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Seek")
+            .performTouchInput {
+                swipe(
+                    Offset(width * 0.10f, height / 2f),
+                    Offset(width * 0.98f, height / 2f),
+                    300L
+                )
+            }
+        composeRule.waitForIdle()
+        assertTrue(
+            "seek to right edge: $seekTarget",
+            (seekTarget ?: 0L) > 170_000L
+        )
+        composeRule.onNodeWithContentDescription("Seek")
+            .performTouchInput {
+                swipe(
+                    Offset(width * 0.90f, height / 2f),
+                    Offset(width * 0.02f, height / 2f),
+                    300L
+                )
+            }
+        composeRule.waitForIdle()
+        assertTrue(
+            "seek to left edge: $seekTarget",
+            (seekTarget ?: Long.MAX_VALUE) < 30_000L
+        )
+        // Body must NOT have flipped to transfers.
+        composeRule.onNodeWithTag("island-play-pause")
+            .assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Volume")
+            .performTouchInput {
+                swipe(
+                    Offset(width * 0.10f, height / 2f),
+                    Offset(width * 0.98f, height / 2f),
+                    300L
+                )
+            }
+        composeRule.waitForIdle()
+        assertTrue("volume max edge: $volumeSet",
+            (volumeSet ?: 0f) > 0.85f)
+        composeRule.onNodeWithContentDescription("Volume")
+            .performTouchInput {
+                swipe(
+                    Offset(width * 0.90f, height / 2f),
+                    Offset(width * 0.02f, height / 2f),
+                    300L
+                )
+            }
+        composeRule.waitForIdle()
+        assertTrue("volume min edge: $volumeSet",
+            (volumeSet ?: 1f) < 0.15f)
+        composeRule.onNodeWithTag("island-play-pause")
+            .assertIsDisplayed()
+        saveIslandScreenshot("island-expanded-compact-volume.png")
+    }
+
+    @Test
+    fun islandCustomizeEveryControlByCoordinates() {
+        resetIslandSettings()
+        val controller = BackgroundPlaybackController()
+            .also { fakeParked(it) }
+        var landscape by mutableStateOf(false)
+        composeRule.setContent {
+            MaterialTheme {
+                Box(
+                    modifier = Modifier.size(
+                        if (landscape) {
+                            DpSize(806.dp, 360.dp)
+                        } else {
+                            DpSize(360.dp, 806.dp)
+                        }
+                    )
+                ) {
+                    IslandPlayer(
+                        controller = controller,
+                        playerStyle = "",
+                        onOpen = {},
+                        transferSummary = islandSummary(500, 1000),
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-customize")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-customize-panel")
+            .assertIsDisplayed()
+        saveIslandScreenshot("customize-portrait.png")
+        val store = com.drdisagree.teledrive.presentation
+            .island.IslandSettingsStore
+        // Every slider by coordinate tap at 75%.
+        for (tag in listOf(
+            "island-set-thickness", "island-set-margin",
+            "island-set-corner", "island-set-offset",
+            "island-set-bounce", "island-set-speed",
+            "island-set-autocollapse"
+        )) {
+            composeRule.onNodeWithTag(tag).performScrollTo()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag(tag).performTouchInput {
+                click(Offset(width * 0.75f, height / 2f))
+            }
+            composeRule.waitForIdle()
+        }
+        assertTrue(store.settings.value.pillThicknessDp > 50f)
+        assertTrue(store.settings.value.cardMarginDp > 12f)
+        // Appearance visibly flips.
+        composeRule.onNodeWithTag("island-set-appearance")
+            .performScrollTo()
+        composeRule.onNodeWithTag("island-set-appearance")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertEquals(
+            com.drdisagree.teledrive.presentation.island
+                .IslandAppearance.MATERIAL,
+            store.settings.value.appearance
+        )
+        saveIslandScreenshot("customize-material-appearance.png")
+        // Every toggle.
+        for (tag in listOf(
+            "island-set-albumtint", "island-set-bubble",
+            "island-set-haptics", "island-set-hidelandscape",
+            "island-set-media", "island-set-transfers",
+            "island-set-sleep"
+        )) {
+            composeRule.onNodeWithTag(tag).performScrollTo()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag(tag)
+                .performTouchInput { click(center) }
+            composeRule.waitForIdle()
+        }
+        assertEquals(false, store.settings.value.albumTint)
+        assertEquals(false, store.settings.value.bubbleEnabled)
+        assertEquals(true, store.settings.value.hideInLandscape)
+        assertEquals(false, store.settings.value.mediaActivityEnabled)
+        assertEquals(
+            false, store.settings.value.transfersActivityEnabled
+        )
+        assertEquals(false, store.settings.value.sleepTimerEnabled)
+        // Invalid import: visible feedback, no reset.
+        val context = androidx.test.platform.app
+            .InstrumentationRegistry.getInstrumentation()
+            .targetContext
+        val clipboard = context.getSystemService(
+            android.content.Context.CLIPBOARD_SERVICE
+        ) as android.content.ClipboardManager
+        clipboard.setPrimaryClip(
+            android.content.ClipData.newPlainText(
+                "x", "not island settings"
+            )
+        )
+        composeRule.onNodeWithTag("island-set-import")
+            .performScrollTo()
+        composeRule.onNodeWithTag("island-set-import")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-set-feedback")
+            .assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "Import failed", substring = true
+        ).assertIsDisplayed()
+        assertEquals(
+            com.drdisagree.teledrive.presentation.island
+                .IslandAppearance.MATERIAL,
+            store.settings.value.appearance
+        )
+        // Export then import round-trip.
+        composeRule.onNodeWithTag("island-set-export")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(
+            "Exported", substring = true
+        ).assertIsDisplayed()
+        composeRule.onNodeWithTag("island-set-import")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(
+            "Imported", substring = true
+        ).assertIsDisplayed()
+        // Reset restores defaults.
+        composeRule.onNodeWithTag("island-set-reset")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertEquals(
+            com.drdisagree.teledrive.presentation.island
+                .IslandSettings.DEFAULT,
+            store.settings.value
+        )
+        // Landscape panel: capped + scrolls.
+        landscape = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-customize-panel")
+            .assertIsDisplayed()
+        saveIslandScreenshot("customize-landscape.png")
+        composeRule.onNodeWithTag("island-set-reset")
+            .performScrollTo()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-set-reset")
+            .assertIsDisplayed()
+        resetIslandSettings()
+    }
+
+    @Test
+    fun islandAutoCollapseRearmsOnInteraction() {
+        val context = androidx.test.platform.app
+            .InstrumentationRegistry.getInstrumentation()
+            .targetContext
+        com.drdisagree.teledrive.presentation.island
+            .IslandSettingsStore.update(
+                context,
+                com.drdisagree.teledrive.presentation.island
+                    .IslandSettings.DEFAULT.copy(
+                        autoCollapseSeconds = 3
+                    )
+            )
+        val controller = BackgroundPlaybackController()
+            .also { fakeParked(it) }
+        composeRule.setContent {
+            MaterialTheme {
+                Box(
+                    modifier = Modifier.size(DpSize(360.dp, 806.dp))
+                ) {
+                    IslandPlayer(
+                        controller = controller,
+                        playerStyle = "",
+                        onOpen = {},
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        Thread.sleep(2_000L)
+        // Any interaction re-arms.
+        composeRule.onNodeWithTag("island-play-pause")
+            .performTouchInput { click(center) }
+        Thread.sleep(2_000L)
+        composeRule.onNodeWithTag("island-expanded")
+            .assertIsDisplayed()
+        composeRule.waitUntil(6_000) {
+            composeRule.onAllNodesWithTag("island-pill")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        resetIslandSettings()
+    }
+
+    @Test
+    fun transferFixturePercentBesideList() {
+        resetIslandSettings()
+        var summary by mutableStateOf(islandSummary(100, 1000))
+        composeRule.setContent {
+            MaterialTheme {
+                androidx.compose.foundation.layout.Column(
+                    modifier = Modifier.size(DpSize(360.dp, 806.dp))
+                        .padding(16.dp)
+                ) {
+                    TransferIsland(
+                        summary = summary,
+                        onOpenTransfers = {}
+                    )
+                    androidx.compose.material3.Text(
+                        text = "Transfers",
+                        style = MaterialTheme.typography
+                            .headlineMedium
+                    )
+                    androidx.compose.material3.Text(
+                        text = "big-file.zip  " +
+                            "${(summary.byteProgress * 100).toInt()}%",
+                        modifier = Modifier.testTag("list-row")
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("transfer-island")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        for ((transferred, pct) in listOf(
+            100L to "10%", 500L to "50%", 900L to "90%"
+        )) {
+            summary = islandSummary(transferred, 1000)
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText(
+                "Transfers  $pct", substring = true
+            ).assertIsDisplayed()
+            composeRule.onNodeWithText(
+                "big-file.zip  $pct", substring = true
+            ).assertIsDisplayed()
+            saveIslandScreenshot(
+                "transfer-fixture-$pct.png".replace("%", "pct")
+            )
+        }
+    }
+
+    @Test
+    fun finishNotificationPostsOnEmulator() {
+        val context = androidx.test.platform.app
+            .InstrumentationRegistry.getInstrumentation()
+            .targetContext
+        com.drdisagree.teledrive.core.common.AppNotifications(
+            context
+        ).notifyTransferFinished(
+            "Transfers done", "3 files finished"
+        )
+        val manager = context.getSystemService(
+            android.content.Context.NOTIFICATION_SERVICE
+        ) as android.app.NotificationManager
+        composeRule.waitUntil(5_000) {
+            manager.activeNotifications.any { active ->
+                active.notification.extras.getString(
+                    android.app.Notification.EXTRA_TITLE
+                ) == "Transfers done"
+            }
+        }
+        manager.cancelAll()
+    }
+
+    @Test
+    fun videoIslandRealFixtureFiveLoopsGalleryBack() {
+        resetIslandSettings()
+        val context = androidx.test.platform.app
+            .InstrumentationRegistry.getInstrumentation()
+            .targetContext
+        val testContext = androidx.test.platform.app
+            .InstrumentationRegistry.getInstrumentation().context
+        val file = java.io.File(
+            context.cacheDir, "island-video-fixture.mp4"
+        )
+        testContext.assets.open("island-video-fixture.mp4")
+            .use { input ->
+                file.outputStream().use { input.copyTo(it) }
+            }
+        val controller = BackgroundPlaybackController()
+        var opened = 0
+        var showIsland by mutableStateOf(true)
+        composeRule.setContent {
+            MaterialTheme {
+                val player = remember {
+                    ExoPlayer.Builder(context).build().apply {
+                        setMediaItem(
+                            androidx.media3.common.MediaItem
+                                .fromUri(
+                                    android.net.Uri.fromFile(file)
+                                )
+                        )
+                        repeatMode =
+                            androidx.media3.common.Player
+                                .REPEAT_MODE_ALL
+                        prepare()
+                        play()
+                    }
+                }
+                DisposableEffect(player) {
+                    onDispose { player.release() }
+                }
+                remember {
+                    controller.park(
+                        BackgroundPlaybackController.ParkedPlayback(
+                            fileId = "video-file",
+                            title = "Fixture Video.mp4",
+                            isAudio = false,
+                            player = player,
+                            isPlaying = { player.isPlaying },
+                            play = { player.play() },
+                            pause = { player.pause() },
+                            release = {},
+                            currentPositionMs = {
+                                player.currentPosition
+                            },
+                            durationMs = { player.duration }
+                        )
+                    )
+                    true
+                }
+                Box(
+                    modifier = Modifier.size(DpSize(360.dp, 806.dp))
+                        .background(Color.White)
+                ) {
+                    if (showIsland) {
+                        IslandReservedShell(
+                            islandPresent = true,
+                            hidden = false,
+                            verticalOffsetDp = 6f,
+                            dampingRatio = 0.68f,
+                            stiffness = 380f,
+                            island = {
+                                IslandPlayer(
+                                    controller = controller,
+                                    playerStyle = "ARC",
+                                    onOpen = { opened++ }
+                                )
+                            },
+                            content = {
+                                androidx.compose.material3.Text(
+                                    text = "Gallery",
+                                    style = MaterialTheme.typography
+                                        .headlineMedium,
+                                    modifier = Modifier.padding(16.dp)
+                                )
+                            }
+                        )
+                    } else {
+                        androidx.compose.material3.Text(
+                            text = "Full player",
+                            modifier = Modifier.padding(16.dp)
                         )
                     }
                 }
             }
         }
         composeRule.waitForIdle()
-        val density = composeRule.density.density
-        com.drdisagree.teledrive.presentation.transfers
-            .MiniPlayerPresence.setVisible(false)
-        composeRule.waitForIdle()
-        val topBefore = composeRule.onNodeWithTag("screen-header")
-            .fetchSemanticsNode().boundsInRoot.top / density
-        com.drdisagree.teledrive.presentation.transfers
-            .MiniPlayerPresence.setVisible(true)
-        composeRule.waitForIdle()
-        val topAfter = composeRule.onNodeWithTag("screen-header")
-            .fetchSemanticsNode().boundsInRoot.top / density
-        com.drdisagree.teledrive.presentation.transfers
-            .MiniPlayerPresence.setVisible(false)
-        assertEquals(54f, topAfter - topBefore, 1.5f)
+        repeat(5) { loop ->
+            composeRule.onNodeWithTag("island-pill")
+                .performTouchInput { click(center) }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("island-video-surface")
+                .assertIsDisplayed()
+            if (loop == 0) {
+                // Live frame movement, not a black void.
+                Thread.sleep(800L)
+                val first = composeRule.onRoot()
+                    .captureToImage().asAndroidBitmap()
+                Thread.sleep(900L)
+                val second = composeRule.onRoot()
+                    .captureToImage().asAndroidBitmap()
+                var diff = 0
+                var sampled = 0
+                var y = first.height / 6
+                while (y < first.height / 2) {
+                    var x = 20
+                    while (x < first.width - 20) {
+                        if (first.getPixel(x, y) !=
+                            second.getPixel(x, y)
+                        ) {
+                            diff++
+                        }
+                        sampled++
+                        x += 17
+                    }
+                    y += 17
+                }
+                assertTrue(
+                    "video frames move diff=$diff/$sampled",
+                    diff > sampled / 20
+                )
+                saveIslandScreenshot(
+                    "island-video-live-fixture.png"
+                )
+            }
+            // Collapse, expand, tap video return (Gallery ->
+            // Back -> mini tap sequence), Back returns.
+            composeRule.onNodeWithTag("island-collapse-handle")
+                .performTouchInput { click(center) }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("island-pill")
+                .performTouchInput { click(center) }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("island-video-surface")
+                .performTouchInput { click(center) }
+            composeRule.waitForIdle()
+            assertEquals(loop + 1, opened)
+            showIsland = false
+            composeRule.waitForIdle()
+            showIsland = true
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("island-pill")
+                .assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun lyricVoiceLockFixtureSong() {
+        val context = androidx.test.platform.app
+            .InstrumentationRegistry.getInstrumentation()
+            .targetContext
+        val testContext = androidx.test.platform.app
+            .InstrumentationRegistry.getInstrumentation().context
+        val song = java.io.File(context.cacheDir, "smoke-song.mp3")
+        testContext.assets.open("smoke-song.mp3").use { input ->
+            song.outputStream().use { input.copyTo(it) }
+        }
+        val lrc = testContext.assets.open("smoke-song.lrc")
+            .bufferedReader().readText()
+        val content = com.drdisagree.teledrive.core.media
+            .LyricsContent.fromText(lrc)
+        assertTrue(content != null && content.synced)
+        var position by mutableStateOf(0L)
+        composeRule.setContent {
+            MaterialTheme {
+                Box(
+                    modifier = Modifier.size(DpSize(360.dp, 806.dp))
+                        .background(Color.Black)
+                ) {
+                    com.drdisagree.teledrive.presentation.preview
+                        .LyricsLines(
+                            content = content!!,
+                            positionMs = position,
+                            tokens = com.drdisagree.teledrive
+                                .presentation.preview.playerTokens(
+                                    com.drdisagree.teledrive
+                                        .presentation.preview
+                                        .PlayerTheme.DARK,
+                                    true
+                                ),
+                            playerTheme = com.drdisagree.teledrive
+                                .presentation.preview.PlayerTheme.DARK
+                        )
+                }
+            }
+        }
+        lateinit var player: ExoPlayer
+        androidx.test.platform.app.InstrumentationRegistry
+            .getInstrumentation().runOnMainSync {
+                player = ExoPlayer.Builder(context).build()
+                player.setMediaItem(
+                    androidx.media3.common.MediaItem.fromUri(
+                        android.net.Uri.fromFile(song)
+                    )
+                )
+                player.prepare()
+                player.seekTo(4_500L)
+                player.play()
+            }
+        fun playerPosition(): Long {
+            var pos = 0L
+            androidx.test.platform.app.InstrumentationRegistry
+                .getInstrumentation().runOnMainSync {
+                    pos = player.currentPosition
+                }
+            return pos
+        }
+        try {
+            // Voice lock: real playback clock crosses the
+            // 5s line; active line must be the second line.
+            val deadline = System.currentTimeMillis() + 10_000L
+            while (playerPosition() < 5_200L &&
+                System.currentTimeMillis() < deadline
+            ) {
+                Thread.sleep(100L)
+            }
+            position = playerPosition()
+            composeRule.waitForIdle()
+            val active = com.drdisagree.teledrive.core.media
+                .activeLyricIndex(content!!.lines, position)
+            assertEquals(
+                "position=$position lines=${content.lines}",
+                1, active
+            )
+            composeRule.onNodeWithText(
+                "Second smoke line", substring = true
+            ).assertExists()
+            saveIslandScreenshot("lyric-voice-lock-fixture.png")
+            androidx.test.platform.app.InstrumentationRegistry
+                .getInstrumentation().runOnMainSync {
+                    player.seekTo(9_500L)
+                }
+            Thread.sleep(400L)
+            position = playerPosition()
+            assertEquals(
+                2,
+                com.drdisagree.teledrive.core.media
+                    .activeLyricIndex(content.lines, position)
+            )
+        } finally {
+            androidx.test.platform.app.InstrumentationRegistry
+                .getInstrumentation().runOnMainSync {
+                    player.release()
+                }
+        }
     }
 
     /** Evidence screenshots land in Pictures/island-evidence

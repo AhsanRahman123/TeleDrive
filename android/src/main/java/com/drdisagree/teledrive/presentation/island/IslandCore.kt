@@ -178,6 +178,31 @@ data class IslandSettings(
     companion object {
         val DEFAULT = IslandSettings()
 
+        /**
+         * vc271 guardian fix: strict import for the panel —
+         * null when the text is not island settings at all
+         * (no known key), so the panel can say so instead of
+         * silently resetting everything to defaults.
+         */
+        fun tryFromJson(json: String): IslandSettings? {
+            val knownKeys = listOf(
+                "appearance", "albumTint", "pillThicknessDp",
+                "cardMarginDp", "cornerRadiusDp",
+                "verticalOffsetDp", "bouncePercent",
+                "speedMultiplier", "autoCollapseSeconds",
+                "bubbleEnabled", "hapticsEnabled",
+                "hideInLandscape", "mediaActivityEnabled",
+                "transfersActivityEnabled", "sleepTimerEnabled"
+            )
+            val trimmed = json.trim()
+            if (!trimmed.startsWith("{") ||
+                knownKeys.none { key -> trimmed.contains("\"$key\"") }
+            ) {
+                return null
+            }
+            return fromJson(json)
+        }
+
         /** Forgiving import: unknown keys ignored, bad values
          * fall back per-field, result always clamped. */
         fun fromJson(json: String): IslandSettings {

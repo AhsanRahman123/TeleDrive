@@ -2,6 +2,7 @@ package com.drdisagree.teledrive.presentation.island
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 /** vc271 slice 2 checks: priority, bubble, preferred, alert
@@ -136,6 +137,18 @@ class IslandCoreVc271Test {
         assertEquals(
             IslandSettings.DEFAULT.bouncePercent,
             withUnknown.bouncePercent, 0.001f
+        )
+    }
+
+    @Test
+    fun invalidImportRejectedValidAccepted() {
+        assertNull(IslandSettings.tryFromJson("hello world"))
+        assertNull(IslandSettings.tryFromJson(""))
+        assertNull(IslandSettings.tryFromJson("{\"unrelated\":1}"))
+        assertNotNull(
+            IslandSettings.tryFromJson(
+                IslandSettings.DEFAULT.toJson()
+            )
         )
     }
 }

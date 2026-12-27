@@ -548,7 +548,13 @@ data class TransferBubbleSummary(
     /** Completed history rows (Clear done enablement), exact. */
     val completedHistoryCount: Int = 0,
     /** Plain stage word while running work moves no bytes yet. */
-    val stageLabel: String? = null
+    val stageLabel: String? = null,
+    /**
+     * vc271 guardian fix: bytes already completed in THIS
+     * batch (DB aggregate, since-batch-queued window). Both
+     * sides of [byteProgress] include them.
+     */
+    val batchCompletedBytes: Long = 0
 ) {
     val anyCancellable: Boolean
         get() = anyRunning || anyQueued || pausedCount > 0
@@ -582,9 +588,14 @@ data class TransferBubbleSummary(
      */
     val byteProgress: Float
         get() {
+            // Completed batch bytes ride BOTH sides: when a
+            // file finishes it leaves the unfinished sums, and
+            // without this the percent fell backwards
+            // (guardian repro: 75% -> 50% on completion).
             val transferred = uploadingTransferredBytes +
-                downloadingTransferredBytes
-            val total = uploadingTotalBytes + downloadingTotalBytes
+                downloadingTransferredBytes + batchCompletedBytes
+            val total = uploadingTotalBytes + downloadingTotalBytes +
+                batchCompletedBytes
             return if (total > 0L) {
                 (transferred.toFloat() / total.toFloat())
                     .coerceIn(0f, 1f)
@@ -717,7 +728,8 @@ fun summarizeTransfers(
         } else {
             state.completed.size
         },
-        stageLabel = stageLabel
+        stageLabel = stageLabel,
+        batchCompletedBytes = totals?.batchCompletedBytes ?: 0L
     )
 }
 

@@ -23,7 +23,8 @@ class Vc271IslandTest {
         downloadingSpeed: Long = 0,
         transferred: Long = 0,
         totalBytes: Long = 0,
-        queued: Int = 0
+        queued: Int = 0,
+        batchCompletedBytes: Long = 0
     ) = TransferBubbleSummary(
         hasUnfinishedWork = true,
         counts = counts,
@@ -42,7 +43,8 @@ class Vc271IslandTest {
         downloadedTotalBytes = 0,
         anyRunning = true,
         anyQueued = queued > 0,
-        runningCount = uploadingActive + downloadingActive
+        runningCount = uploadingActive + downloadingActive,
+        batchCompletedBytes = batchCompletedBytes
     )
 
     @Test
@@ -69,19 +71,58 @@ class Vc271IslandTest {
 
     @Test
     fun batchProgressCountsItemsPlusCurrentShare() {
-        // vc271 slice 1: percent is byte progress of unfinished
-        // work (same as list rows); batch count rides in words.
-        // 42 of 100 done, unfinished bytes half -> 50%.
+        // Guardian fix: completed batch bytes ride both sides.
+        // 42 done totalling 4200 bytes, unfinished 500/1000:
+        // (4200+500)/(4200+1000) = 90.4%, truthful batch share.
         val batch = summary(
             counts = TransferProgressCounts(
                 uploading = TransferDirectionCounts(done = 42, left = 58)
             ),
             transferred = 500,
             totalBytes = 1_000,
-            queued = 57
+            queued = 57,
+            batchCompletedBytes = 4_200
         )
-        val progress = islandTransferProgress(batch)
-        assertEquals(0.5f, progress, 0.001f)
+        assertEquals(
+            4_700f / 5_200f, islandTransferProgress(batch), 0.001f
+        )
+    }
+
+    @Test
+    fun batchPercentNeverGoesBackwardsOnCompletion() {
+        // Two 1000-byte files. A at 500, B queued: 500/2000=25%.
+        // A completes (leaves unfinished), B at 0:
+        // (1000+0)/(1000+1000)=50%. Old math fell to 0%.
+        val before = summary(
+            transferred = 500, totalBytes = 2_000, queued = 1
+        )
+        val after = summary(
+            transferred = 0, totalBytes = 1_000, queued = 0,
+            batchCompletedBytes = 1_000
+        )
+        val later = summary(
+            transferred = 900, totalBytes = 1_000,
+            batchCompletedBytes = 1_000
+        )
+        assertEquals(0.25f, islandTransferProgress(before), 0.001f)
+        assertEquals(0.5f, islandTransferProgress(after), 0.001f)
+        assertEquals(0.95f, islandTransferProgress(later), 0.001f)
+        assertTrue(
+            islandTransferProgress(after) >=
+                islandTransferProgress(before)
+        )
+    }
+
+    @Test
+    fun pillTitleArtistSplit() {
+        assertEquals(
+            "Yellow" to "Coldplay",
+            islandTitleArtist("Coldplay - Yellow.mp3")
+        )
+        assertEquals(
+            "Plain Song" to null,
+            islandTitleArtist("Plain Song.mp3")
+        )
     }
 
     @Test

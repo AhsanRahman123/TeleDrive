@@ -439,28 +439,18 @@ private fun MainScaffold(
                     miniVisible = miniPlayerVisible
                 )
             ) {
-                // vc271: the top island reserves its height in
-                // the content, so no screen header/title ever
-                // sits under the pill (vc270 pill overlapped
-                // the Transfers title). Presence is the single
-                // signal MainActivity publishes; desktop never
-                // publishes it and is unchanged. The expanded
-                // card overlays transiently by design; the
-                // collapsed pill height is what content clears.
-                val islandPresent by com.drdisagree.teledrive
-                    .presentation.transfers.MiniPlayerPresence.visible
-                    .collectAsState()
-                val islandTopPadding by animateDpAsState(
-                    targetValue = if (islandPresent) 54.dp else 0.dp,
-                    animationSpec = tween(250),
-                    label = "islandTopPadding"
-                )
+                // vc271 guardian fix: ONE reserve owner. The
+                // Android shell (MainActivity Column) already
+                // reserves the island height in layout flow;
+                // this shared 54dp padding double-reserved it
+                // (blank band under the pill, and it stayed
+                // when hide-in-landscape hid the island).
+                // Content gets no island padding here, on any
+                // platform.
                 AppNavHost(
                     navController = navController,
                     startDestination = startDestination,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = islandTopPadding)
+                    modifier = Modifier.fillMaxSize()
                 )
             }
             var selectedNavIndex by remember { mutableIntStateOf(0) }
