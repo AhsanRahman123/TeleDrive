@@ -395,6 +395,7 @@ class TransferExecutor(
         }
 
         val ticker = ProgressTicker()
+        val writeGate = ProgressWriteGate()
         var tickerStarted = false
 
         return try {
@@ -428,15 +429,19 @@ class TransferExecutor(
                                 transfer.id, event.transferredBytes, 0L, now
                             )
                         } else {
-                            // vc260: persist bytes on EVERY progress
-                            // event — sub-second movement used to be
-                            // discarded until the 1 s ticker completed,
-                            // so rows jumped in 1 s steps and a fast
-                            // file could finish between writes. The
-                            // ticker now only publishes speed.
-                            transferDao.updateTransferredBytes(
-                                transfer.id, event.transferredBytes, now
-                            )
+                            // vc273: bytes persist through the
+                            // write gate (200 ms / 256 KB / done) —
+                            // live without waking every collector
+                            // on every TDLib event. The ticker
+                            // only publishes speed.
+                            if (writeGate.shouldWrite(
+                                    event.transferredBytes, entity.sizeBytes, now
+                                )
+                            ) {
+                                transferDao.updateTransferredBytes(
+                                    transfer.id, event.transferredBytes, now
+                                )
+                            }
                             ticker.tick(event.transferredBytes, now)?.let { speed ->
                                 transferDao.updateProgress(
                                     transfer.id, event.transferredBytes, speed, now
@@ -542,6 +547,7 @@ class TransferExecutor(
         previewPath: String?
     ): TransferOutcome {
         val ticker = ProgressTicker()
+        val writeGate = ProgressWriteGate()
         var tickerStarted = false
         var outcome: TransferOutcome =
             TransferOutcome.Failed(messages.uploadEnded)
@@ -580,11 +586,16 @@ class TransferExecutor(
                                     transfer.id, event.transferredBytes, 0L, now
                                 )
                             } else {
-                                // vc260: bytes on every event, ticker
+                                // vc273: gated byte writes, ticker
                                 // only for speed (see single upload).
-                                transferDao.updateTransferredBytes(
-                                    transfer.id, event.transferredBytes, now
-                                )
+                                if (writeGate.shouldWrite(
+                                        event.transferredBytes, entity.sizeBytes, now
+                                    )
+                                ) {
+                                    transferDao.updateTransferredBytes(
+                                        transfer.id, event.transferredBytes, now
+                                    )
+                                }
                                 ticker.tick(event.transferredBytes, now)?.let { speed ->
                                     transferDao.updateProgress(
                                         transfer.id, event.transferredBytes, speed, now
@@ -720,6 +731,7 @@ class TransferExecutor(
         // execution's own post-attach movement (DownloadRateMeter), never a
         // windowed division of TDLib's replayed per-file counter.
         val meter = DownloadRateMeter()
+        val writeGate = ProgressWriteGate()
         var meterStarted = false
 
         return try {
@@ -756,15 +768,17 @@ class TransferExecutor(
                                     transfer.id, event.transferredBytes, 0L, now
                                 )
                             } else {
-                                // vc260: bytes persist on EVERY event
-                                // (monotonic MAX guard in the DAO), the
-                                // meter only publishes speed. The old
-                                // once-per-publish byte write made rows
-                                // move in ~1 s jumps and discarded
-                                // sub-second movement entirely.
-                                transferDao.updateTransferredBytes(
-                                    transfer.id, event.transferredBytes, now
-                                )
+                                // vc273: gated byte writes
+                                // (monotonic MAX guard in the DAO),
+                                // the meter only publishes speed.
+                                if (writeGate.shouldWrite(
+                                        event.transferredBytes, entity.sizeBytes, now
+                                    )
+                                ) {
+                                    transferDao.updateTransferredBytes(
+                                        transfer.id, event.transferredBytes, now
+                                    )
+                                }
                                 val speed = meter.speedAt(event.transferredBytes, now)
                                 if (speed != null) {
                                     transferDao.updateProgress(
@@ -872,6 +886,7 @@ class TransferExecutor(
 
         // vc184 A2: same honest rate meter as the single-file download path.
         val meter = DownloadRateMeter()
+        val writeGate = ProgressWriteGate()
         var meterStarted = false
         var joiningStageShown = false
         var outcome: TransferOutcome =
@@ -897,7 +912,7 @@ class TransferExecutor(
                                     transfer.id, event.transferredBytes, 0L, now
                                 )
                             } else {
-                                // vc260: bytes on every event (see the
+                                // vc273: gated byte writes (see the
                                 // single-file download); a Joining stage
                                 // clears on the first progress after it,
                                 // not at the next speed publish.
@@ -905,9 +920,14 @@ class TransferExecutor(
                                     joiningStageShown = false
                                     transferDao.setStage(transfer.id, null, now)
                                 }
-                                transferDao.updateTransferredBytes(
-                                    transfer.id, event.transferredBytes, now
-                                )
+                                if (writeGate.shouldWrite(
+                                        event.transferredBytes, entity.sizeBytes, now
+                                    )
+                                ) {
+                                    transferDao.updateTransferredBytes(
+                                        transfer.id, event.transferredBytes, now
+                                    )
+                                }
                                 val speed = meter.speedAt(event.transferredBytes, now)
                                 if (speed != null) {
                                     transferDao.updateProgress(

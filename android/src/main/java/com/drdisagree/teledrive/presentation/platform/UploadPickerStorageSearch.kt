@@ -79,6 +79,24 @@ fun searchUploadPickerStorage(
     if (!isCancelled()) flush()
 }
 
+/**
+ * System folders that carry no dot/dollar prefix, so the name
+ * test below missed them and they showed with Show hidden off
+ * (vc272 extra 6: seprivate beside $recycle_bin$, $Trash$,
+ * .AD, .trash-storage). Lowercase; matched case-insensitively.
+ */
+private val SYSTEM_FOLDER_NAMES = setOf(
+    "seprivate",
+    "system volume information",
+    "recycler",
+    "lost+found",
+    "\$recycle.bin",
+    "\$recycle_bin\$",
+    "\$trash\$"
+)
+
 /** The picker's existing hidden test, shared so search and browsing agree. */
 fun isUploadPickerHidden(file: File): Boolean =
-    file.name.startsWith(".") || file.name.startsWith("$") || runCatching { file.isHidden }.getOrDefault(false)
+    file.name.startsWith(".") || file.name.startsWith("$") ||
+        file.name.lowercase() in SYSTEM_FOLDER_NAMES ||
+        runCatching { file.isHidden }.getOrDefault(false)

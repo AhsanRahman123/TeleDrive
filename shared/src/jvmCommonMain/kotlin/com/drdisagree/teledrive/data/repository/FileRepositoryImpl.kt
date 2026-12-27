@@ -149,8 +149,14 @@ class FileRepositoryImpl(
         activeChannel.observe().flatMapLatest { chatId ->
             Pager(
                 config = PagingConfig(
-                    pageSize = 60,
-                    prefetchDistance = 120,
+                    // vc273 (point 16): a fast fling through
+                    // thousands of files outran 60/120 paging —
+                    // blank page mid-scroll, rows popping in
+                    // late. A wider window keeps loaded rows
+                    // ahead of the finger; rows are light and
+                    // thumbnails decode off the scroll path.
+                    pageSize = 120,
+                    prefetchDistance = 360,
                     enablePlaceholders = false
                 ),
                 pagingSourceFactory = {

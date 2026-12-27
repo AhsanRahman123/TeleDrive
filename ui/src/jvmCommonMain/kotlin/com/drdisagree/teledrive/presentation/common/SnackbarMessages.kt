@@ -5,7 +5,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.drdisagree.teledrive.resources.Res
@@ -26,7 +25,7 @@ import com.drdisagree.teledrive.resources.preview_archive_entry_saved
 import com.drdisagree.teledrive.resources.preview_archive_entry_saving
 import com.drdisagree.teledrive.resources.snackbar_view_transfers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 import org.jetbrains.compose.resources.stringResource
 
 /** Provided by AppNavHost so any screen can open Transfers from a snackbar action. */
@@ -50,7 +49,13 @@ val LocalShowSnackbarMessage = staticCompositionLocalOf<((String) -> Unit)?> { n
  * action duration — and even that card can be swiped away.
  */
 fun snackbarDurationFor(hasAction: Boolean): SnackbarDuration =
-    if (hasAction) SnackbarDuration.Long else SnackbarDuration.Short
+    // vc273 (extra 5): even action messages are Short. Long
+    // kept "1 queued for download" / "Preparing files…" on
+    // screen long after the transfer was already running —
+    // stale words he could not trust. The View action is
+    // still there for the short window, and Transfers is one
+    // tap away in the island/notification anyway.
+    SnackbarDuration.Short
 
 /**
  * Replaces whatever is on screen: a queue would leave the newest result waiting behind stale text.
@@ -64,7 +69,6 @@ fun CollectSnackbarMessages(
     actionLabel: (UiText) -> String? = { null },
     onAction: (UiText) -> Unit = {}
 ) {
-    val scope = rememberCoroutineScope()
     val currentActionLabel = rememberUpdatedState(actionLabel)
     val currentOnAction = rememberUpdatedState(onAction)
     val currentOpenTransfers = rememberUpdatedState(LocalOpenTransfers.current)
@@ -72,24 +76,27 @@ fun CollectSnackbarMessages(
     val currentViewTransfersLabel = rememberUpdatedState(viewTransfersLabel)
 
     LaunchedEffect(messages, hostState) {
-        messages.collect { message ->
+        // vc273: collectLatest, never a launched queue. The old
+        // scope.launch per message raced: a stale message could
+        // win the host mutex and show after its replacement,
+        // reading as current state. Now the newest message
+        // cancels the previous show outright.
+        messages.collectLatest { message ->
             val customLabel = currentActionLabel.value(message)
             val transferAction = message.isTransferMessage() && currentOpenTransfers.value != null
             val label = customLabel ?: if (transferAction) currentViewTransfersLabel.value else null
             hostState.currentSnackbarData?.dismiss()
-            scope.launch {
-                val dismissible = (message as? UiText.Plain)?.dismissible == true
-                val result = hostState.showSnackbar(
-                    message = message.load(),
-                    actionLabel = label,
-                    withDismissAction = label != null || dismissible,
-                    duration = snackbarDurationFor(hasAction = label != null || dismissible)
-                )
-                if (result == SnackbarResult.ActionPerformed) {
-                    when {
-                        customLabel != null -> currentOnAction.value(message)
-                        transferAction -> currentOpenTransfers.value?.invoke()
-                    }
+            val dismissible = (message as? UiText.Plain)?.dismissible == true
+            val result = hostState.showSnackbar(
+                message = message.load(),
+                actionLabel = label,
+                withDismissAction = label != null || dismissible,
+                duration = snackbarDurationFor(hasAction = label != null || dismissible)
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                when {
+                    customLabel != null -> currentOnAction.value(message)
+                    transferAction -> currentOpenTransfers.value?.invoke()
                 }
             }
         }

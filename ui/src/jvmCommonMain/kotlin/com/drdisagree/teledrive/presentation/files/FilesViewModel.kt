@@ -1600,6 +1600,10 @@ class FilesViewModel(
         val workingCopyBaseline = managedCopiesBytes()
         val failedReasons = mutableListOf<String>()
         for (source in sources) {
+          // vc273: how this source leaves the preparing count —
+          // enqueued (batch total must not dip while the DB
+          // totals catch up) or dropped (truthfully leaves).
+          var pendingEnqueued = false
           try {
             // vc254 cancel mid-batch: Cancel all in Transfers advances the
             // generation; stop importing instead of queueing behind it.
@@ -1681,7 +1685,10 @@ class FilesViewModel(
                             )
                         ) {
                             is AppResult.Success -> {
-                                if (result.value) imported++ else uploadsCancelled = true
+                                if (result.value) {
+                                    imported++
+                                    pendingEnqueued = true
+                                } else uploadsCancelled = true
                             }
                             is AppResult.Failure -> {
                                 failed++
@@ -1700,7 +1707,11 @@ class FilesViewModel(
           } finally {
             if (!source.folderOnly && pendingRemaining > 0) {
                 pendingRemaining--
-                progressSession.addPendingImports(-1)
+                if (pendingEnqueued) {
+                    progressSession.pendingImportEnqueued()
+                } else {
+                    progressSession.pendingImportDropped()
+                }
             }
           }
         }

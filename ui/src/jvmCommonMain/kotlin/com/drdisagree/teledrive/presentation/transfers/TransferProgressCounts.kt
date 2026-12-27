@@ -123,18 +123,41 @@ class TransferProgressSession {
      */
     private var pendingImports: Int = 0
 
+    /**
+     * vc273: preparing-count race floor. A file leaves
+     * [pendingImports] the moment it is enqueued, but the DB
+     * totals emission that raises `unfinished` for that same
+     * file can land afterwards — publishing in between showed
+     * the batch total shrinking and regrowing ("0/72 done,
+     * 9 left" while 74 were preparing). When a pending file is
+     * enqueued, the batch total at that moment becomes a floor
+     * for `done + left` until a totals update confirms the
+     * queue caught up (or the batch ends). Files that fail
+     * preparation use [pendingImportDropped] and set no floor:
+     * they truthfully leave the batch.
+     */
+    private var pendingFloorTotal: Int = 0
+
     private val _counts = MutableStateFlow(TransferProgressCounts())
     val counts: StateFlow<TransferProgressCounts> = _counts.asStateFlow()
 
     private fun publish(): TransferProgressCounts {
         val queued = uploading.counts()
-        val uploadingCounts = if (pendingImports > 0) {
+        val withPending = if (pendingImports > 0) {
             TransferDirectionCounts(
                 done = queued.done,
                 left = queued.left + pendingImports
             )
         } else {
             queued
+        }
+        val uploadingCounts = if (pendingFloorTotal > withPending.total) {
+            TransferDirectionCounts(
+                done = withPending.done,
+                left = pendingFloorTotal - withPending.done
+            )
+        } else {
+            withPending
         }
         val next = TransferProgressCounts(
             uploading = uploadingCounts,
@@ -155,13 +178,56 @@ class TransferProgressSession {
             totals.downloadingUnfinishedCount, totals.downloadingCompletedCount,
             totals.downloadingBatchCompletedCount
         )
+        // The queue caught up with the preparing floor (or the
+        // batch ended): the floor has done its job.
+        val queued = uploading.counts()
+        if (pendingImports == 0 &&
+            (queued.total >= pendingFloorTotal ||
+                totals.uploadingUnfinishedCount == 0)
+        ) {
+            pendingFloorTotal = 0
+        }
         return publish()
     }
 
     /** Adjust preparing-to-upload files by [delta] (clamped at zero). */
     @Synchronized
     fun addPendingImports(delta: Int): TransferProgressCounts {
+        // Negative adjustments here are dropped/cancelled
+        // preparing files (enqueued ones use
+        // [pendingImportEnqueued]); they leave the batch, so
+        // the floor drops with them.
+        if (delta < 0 && pendingFloorTotal > 0) {
+            pendingFloorTotal = maxOf(0, pendingFloorTotal + delta)
+        }
         pendingImports = maxOf(0, pendingImports + delta)
+        if (pendingImports == 0 && uploading.counts().total == 0) {
+            pendingFloorTotal = 0
+        }
+        return publish()
+    }
+
+    /**
+     * One preparing file reached the transfer queue. The batch
+     * total must not dip while the totals emission catches up,
+     * so the current total becomes the floor (see
+     * [pendingFloorTotal]).
+     */
+    @Synchronized
+    fun pendingImportEnqueued(): TransferProgressCounts {
+        val current = _counts.value.uploading
+        if (current.total > pendingFloorTotal) {
+            pendingFloorTotal = current.total
+        }
+        pendingImports = maxOf(0, pendingImports - 1)
+        return publish()
+    }
+
+    /** One preparing file failed/cancelled: it leaves the batch. */
+    @Synchronized
+    fun pendingImportDropped(): TransferProgressCounts {
+        pendingImports = maxOf(0, pendingImports - 1)
+        if (pendingFloorTotal > 0) pendingFloorTotal -= 1
         return publish()
     }
 }

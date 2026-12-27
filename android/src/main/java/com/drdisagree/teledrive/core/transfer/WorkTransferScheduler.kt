@@ -50,7 +50,11 @@ class WorkTransferScheduler(
 
     override fun rekick(allowMetered: Boolean) {
         if (drainer.isPauseHeld()) return
-        enqueue(allowMetered, ExistingWorkPolicy.REPLACE, expedited = false)
+        // vc273: wakeWorker (Transfers opened, app restarted)
+        // must actually wake a dead queue. Non-expedited work
+        // may be deferred by Doze/battery optimisation, which
+        // read as "restart doesn't wake it" (finding 17).
+        enqueue(allowMetered, ExistingWorkPolicy.REPLACE, expedited = true)
     }
 
     /**
