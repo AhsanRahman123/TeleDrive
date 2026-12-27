@@ -2833,8 +2833,17 @@ class MiniFloatingStackTest {
         val headerBefore = composeRule
             .onNodeWithTag("dot-screen-header")
             .fetchSemanticsNode().boundsInRoot
+        // Explicit long finger swipe up: at S23 density 1
+        // the default swipeUp travels only ~24px, under the
+        // 40px hide threshold a real finger crosses easily.
         composeRule.onNodeWithTag("island-pill")
-            .performTouchInput { swipeUp() }
+            .performTouchInput {
+                swipe(
+                    Offset(width * 0.5f, height * 0.8f),
+                    Offset(width * 0.5f, -height * 1.5f),
+                    250L
+                )
+            }
         composeRule.waitForIdle()
         assertTrue(controller.miniBarHidden)
         composeRule.onNodeWithTag("island-hidden-dot")
