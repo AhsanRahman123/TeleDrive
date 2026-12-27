@@ -2267,7 +2267,7 @@ internal fun IslandPlayer(
     // vc271 satellite bubble (approved: bubble + swipe, NO
     // Media/Transfers tabs in the card). Second activity lives
     // here at a glance; tap switches page and expands.
-    if (!expanded && resolution.bubble != null && transfersLive && islandSettings.bubbleEnabled) {
+    if (resolution.bubble != null && transfersLive && islandSettings.bubbleEnabled) {
         Spacer(Modifier.width(8.dp))
         val bubbleIsTransfers = !expanded || islandTab == "media"
         Surface(
@@ -2517,7 +2517,7 @@ internal fun IslandCustomizePanel() {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = if (landscape) 200.dp else 420.dp)
+            .heightIn(max = if (landscape) 250.dp else 420.dp)
             // Padding OUTSIDE the scroll viewport: clipped
             // rows can never touch the play button above.
             .padding(
@@ -2615,12 +2615,12 @@ internal fun IslandCustomizePanel() {
                     maxLines = 1
                 )
                 listOf(
-                    0xFFFFFFFFL, 0xFFF3EFFF, 0xFFFFF3E0L, 0xFFE8F5E9L,
-                    0xFFE3F2FDL, 0xFF111111L, 0xFF3F51B5L, 0xFFE91E63L
+                    0xFFFFFFFFL, 0xFFFFF3E0L, 0xFFE8F5E9L,
+                    0xFF111111L, 0xFF3F51B5L, 0xFFE91E63L
                 ).forEach { swatch ->
                     Box(
                         modifier = Modifier.padding(horizontal = 3.dp)
-                            .size(26.dp)
+                            .size(24.dp)
                             .clip(
                                 androidx.compose.foundation.shape
                                     .CircleShape

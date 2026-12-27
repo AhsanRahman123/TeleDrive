@@ -1291,10 +1291,12 @@ class MiniFloatingStackTest {
         // bubble contained inside 360dp.
         composeRule.onNodeWithTag("screen-header")
             .assertIsDisplayed()
+        // vc272 overlay: content full height, header at top
+        // under the floating pill (no reserved band).
         assertTrue(
-            "header below pill",
-            bounds("screen-header").top >=
-                bounds("island-pill").bottom - 1f
+            "header full-height under overlay pill",
+            bounds("screen-header").top <
+                bounds("island-pill").bottom
         )
         assertTrue(
             "bubble inside 360dp",
@@ -1314,9 +1316,9 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-expanded")
             .assertIsDisplayed()
         assertTrue(
-            "header below expanded card",
-            bounds("screen-header").top >=
-                bounds("island-expanded").bottom - 1f
+            "header full-height under overlay card",
+            bounds("screen-header").top <
+                bounds("island-expanded").bottom
         )
         saveIslandScreenshot("s23-portrait-expanded-light.png")
         composeRule.onNodeWithTag("island-collapse-handle")
@@ -1335,9 +1337,9 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-pill")
             .assertIsDisplayed()
         assertTrue(
-            "landscape header below pill",
-            bounds("screen-header").top >=
-                bounds("island-pill").bottom - 1f
+            "landscape header full-height under overlay",
+            bounds("screen-header").top <
+                bounds("island-pill").bottom
         )
         saveIslandScreenshot("s23-landscape-transfers-dark.png")
         composeRule.onNodeWithTag("island-pill")
