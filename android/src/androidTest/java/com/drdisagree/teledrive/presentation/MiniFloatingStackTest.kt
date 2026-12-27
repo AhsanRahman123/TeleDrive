@@ -2664,16 +2664,26 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-customize")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
-        // Colour swatch by coordinates (finger-scroll to it).
-        val swatchTag = "island-swatch-background-4293467747"
+        // vc273 point 13: picker preset by coordinates
+        // (finger-scroll to it). Same pink the vc272 swatch
+        // row offered, now a picker preset for Background.
+        fun presetInsidePanel(): Boolean {
+            val panel = bounds("island-customize-panel")
+            val node = composeRule.onNodeWithContentDescription(
+                "Background preset #E91E63", useUnmergedTree = true
+            ).fetchSemanticsNode().boundsInRoot
+            return node.top >= panel.top - 1f &&
+                node.bottom <= panel.bottom + 1f
+        }
         var guard = 0
-        while (!insidePanel(swatchTag) && guard < 12) {
+        while (!presetInsidePanel() && guard < 16) {
             fingerSwipePanelUp()
             guard++
         }
-        assertTrue("swatch reached by finger", insidePanel(swatchTag))
-        composeRule.onNodeWithTag(swatchTag)
-            .performTouchInput { click(center) }
+        assertTrue("preset reached by finger", presetInsidePanel())
+        composeRule.onNodeWithContentDescription(
+            "Background preset #E91E63", useUnmergedTree = true
+        ).performTouchInput { click(center) }
         composeRule.waitForIdle()
         assertEquals(
             com.drdisagree.teledrive.presentation.island
@@ -2691,11 +2701,11 @@ class MiniFloatingStackTest {
                 android.content.Context.MODE_PRIVATE
             ).getString("settings_json", "") ?: ""
         assertTrue(
-            "swatch colour persisted: $prefsJson",
+            "picker colour persisted: $prefsJson",
             prefsJson.contains("4293467747") &&
                 prefsJson.contains("CUSTOM")
         )
-        saveIslandScreenshot("customize-swatch-custom.png")
+        saveIslandScreenshot("customize-picker-custom.png")
         // Finger-scroll to the very bottom, portrait.
         guard = 0
         while (!insidePanel("island-set-reset") && guard < 25) {

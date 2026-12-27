@@ -11,6 +11,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -147,7 +148,10 @@ class IslandVc273UiTest {
         composeRule.onAllNodesWithTag("island-pill")
             .assertCountEquals(0)
         composeRule.onNodeWithText("Song Two").assertIsDisplayed()
-        composeRule.onNodeWithTag("island-artist")
+        composeRule.onNodeWithTag(
+            "island-artist", useUnmergedTree = true
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText("Artist Two")
             .assertIsDisplayed()
     }
 
@@ -250,7 +254,14 @@ class IslandVc273UiTest {
             composeRule.onNodeWithTag(tag).performScrollTo()
             composeRule.onNodeWithTag(tag).assertIsDisplayed()
         }
-        composeRule.onNodeWithText("80%").assertIsDisplayed()
+        // Opacity readout 80% (picker transparency may also
+        // read 80%; at least one must be displayed).
+        assertTrue(
+            composeRule.onAllNodesWithText("80%")
+                .fetchSemanticsNodes().isNotEmpty()
+        )
+        composeRule.onAllNodesWithText("80%")[0]
+            .assertIsDisplayed()
         // Picker form: SV square + hue + hex display.
         composeRule.onNodeWithContentDescription(
             "Saturation and brightness square"
