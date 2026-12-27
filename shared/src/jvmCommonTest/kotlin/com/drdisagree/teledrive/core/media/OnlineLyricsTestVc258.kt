@@ -87,11 +87,12 @@ class OnlineLyricsTestVc258 {
     }
 
     @Test
-    fun captionTagStrippedOnlyWhenWholeLine() {
+    fun captionTagStrippedWholeLineAndInline() {
         val text = "[음악]\n[음악] begins the song\nReal line\n(music)"
         val cleaned = LyricsJunkFilter.assess(LyricsContent.fromText(text)!!)
             .cleanedContent!!.lines.map { it.text }
-        assertEquals(listOf("[음악] begins the song", "Real line"), cleaned)
+        // vc273 point 18b: inline caption tags strip too.
+        assertEquals(listOf("begins the song", "Real line"), cleaned)
     }
 
     @Test

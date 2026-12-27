@@ -169,16 +169,28 @@ class MultiFolderImportTest {
         val waiting = baseline + 300L * 1024 * 1024
         // vc259: pacing only when usable space is tight (below source +
         // reserve); ample space proceeds regardless of growth.
+        // vc273 finding 17: a small source (default 1 MB) never
+        // paces behind the big waiting copies; pacing still
+        // binds a large source over the cap.
+        assertEquals(
+            WorkingCopyDecision.READY,
+            decision(waiting, baseline, usable = 50L * 1024 * 1024)
+        )
         assertEquals(
             WorkingCopyDecision.WAIT,
-            decision(waiting, baseline, usable = 50L * 1024 * 1024)
+            decision(
+                waiting, baseline,
+                source = 64L * 1024 * 1024,
+                usable = 100L * 1024 * 1024
+            )
         )
         assertEquals(WorkingCopyDecision.READY, decision(waiting, baseline))
         assertEquals(
             WorkingCopyDecision.READY,
             decision(
                 waiting, baseline,
-                usable = 50L * 1024 * 1024, noProgressMs = 120_000L
+                source = 64L * 1024 * 1024,
+                usable = 100L * 1024 * 1024, noProgressMs = 120_000L
             )
         )
         assertEquals(
