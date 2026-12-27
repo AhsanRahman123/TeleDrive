@@ -557,9 +557,15 @@ internal fun IslandReservedShell(
     island: @Composable () -> Unit,
     content: @Composable () -> Unit
 ) {
-    // vc272 (point 6): NO permanent space. Content is full
-    // height on every screen; the island overlays inside the
-    // main UI, clear of status bar + waterdrop notch.
+    // vc272 (point 6) + guardian fix: NO permanent space and
+    // NO header cover. Content is full height on every
+    // screen; the island floats OVER the content area BELOW
+    // the standard 64dp TopAppBar header zone (Files /
+    // Gallery / Search / Transfers all use it), so header
+    // title + search/actions stay readable and tappable with
+    // the pill, the expanded card, customize and the hidden
+    // dot. Idle/hidden reserves nothing; list rows scroll
+    // under the floating island like Material Island.
     Box(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) { content() }
         if (!hidden && islandPresent) {
@@ -580,6 +586,7 @@ internal fun IslandReservedShell(
                     .fillMaxWidth()
                     .padding(
                         top = maxOf(statusTop, cutoutTop, 24.dp) +
+                            64.dp + 6.dp +
                             verticalOffsetDp.dp,
                         start = cutoutStart,
                         end = cutoutEnd
@@ -936,7 +943,10 @@ internal fun TransferIsland(
     }
     // A rising left-count is a new batch: un-hide a swipe-hidden
     // pill. The swipe itself never changes the count.
-    var lastBadge by remember { mutableIntStateOf(summary.badgeCount) }
+    // Guardian fix: starts at 0 so a transfer already live
+    // at first compose auto-pops expanded once, exactly like
+    // a new batch rising while the island is composed.
+    var lastBadge by remember { mutableIntStateOf(0) }
     LaunchedEffect(summary.badgeCount) {
         if (summary.badgeCount > lastBadge) {
             hiddenBySwipe = false
@@ -1294,9 +1304,24 @@ internal fun IslandPlayer(
     var islandTab by remember {
         mutableStateOf(islandSettings.preferredPage)
     }
+    // Settings load async after first compose: sync the
+    // remembered page when the stored value lands, so a
+    // restart really restores his page (never stale media).
+    LaunchedEffect(islandSettings.preferredPage) {
+        islandTab = islandSettings.preferredPage
+    }
+    // Guardian fix: transfer auto-pop is TRANSIENT. It shows
+    // transfers expanded without touching the persisted
+    // preferredPage; collapse (manual or auto) or transfer
+    // finish restores his remembered page. Only his own
+    // swipe/dot/bubble/row choice persists a page.
+    var transientTransfers by remember { mutableStateOf(false) }
+    val islandTabEffective =
+        if (transientTransfers) "transfers" else islandTab
     val islandCtx2 = androidx.compose.ui.platform.LocalContext.current
     fun setIslandTab(tab: String) {
         islandTab = tab
+        transientTransfers = false
         IslandSettingsStore.update(
             islandCtx2,
             islandSettings.copy(preferredPage = tab)
@@ -1305,17 +1330,21 @@ internal fun IslandPlayer(
     // vc272: collapse always closes customize; every expand
     // is the compact card. Transfer start auto-pops transfers.
     LaunchedEffect(expanded) {
-        if (!expanded) customizeOpen = false
+        if (!expanded) {
+            customizeOpen = false
+            transientTransfers = false
+        }
     }
-    var lastTransferLive by remember {
-        mutableStateOf(transferSummary?.hasUnfinishedWork == true)
-    }
+    // Starts false: a transfer already live at first compose
+    // auto-pops too, not only a later start transition.
+    var lastTransferLive by remember { mutableStateOf(false) }
     LaunchedEffect(transferSummary?.hasUnfinishedWork) {
         val live = transferSummary?.hasUnfinishedWork == true
         if (live && !lastTransferLive) {
-            setIslandTab("transfers")
+            transientTransfers = true
             expanded = true
         }
+        if (!live) transientTransfers = false
         lastTransferLive = live
     }
     var playing by remember(parked) { mutableStateOf(parked.isPlaying()) }
@@ -1359,7 +1388,7 @@ internal fun IslandPlayer(
         manager?.isTouchExplorationEnabled == true
     }
     LaunchedEffect(
-        expanded, islandTab, customizeOpen, interactionTick,
+        expanded, islandTabEffective, customizeOpen, interactionTick,
         islandSettings.autoCollapseSeconds
     ) {
         val seconds = islandSettings.autoCollapseSeconds
@@ -1496,7 +1525,7 @@ internal fun IslandPlayer(
                 )
             }
         },
-        preferred = if (islandTab == "transfers") {
+        preferred = if (islandTabEffective == "transfers") {
             IslandActivityKind.TRANSFERS
         } else {
             IslandActivityKind.MEDIA
@@ -1508,7 +1537,7 @@ internal fun IslandPlayer(
             islandSettings.transfersActivityEnabled
     )
     fun switchIslandPage(forward: Boolean) {
-        val current = if (islandTab == "transfers") {
+        val current = if (islandTabEffective == "transfers") {
             IslandActivityKind.TRANSFERS
         } else {
             IslandActivityKind.MEDIA
@@ -1528,13 +1557,22 @@ internal fun IslandPlayer(
     }
     // vc271 guardian fix: landscape (S23 806x360dp) card is
     // compact so no row clips inside the height cap.
-    val islandCompactCard =
+    val islandConfig =
         androidx.compose.ui.platform.LocalConfiguration.current
-            .let {
-                it.orientation ==
-                    Configuration.ORIENTATION_LANDSCAPE ||
-                    it.screenHeightDp in 1 until 500
-            }
+    val islandCompactCard =
+        islandConfig.orientation ==
+            Configuration.ORIENTATION_LANDSCAPE ||
+            islandConfig.screenHeightDp in 1 until 500
+    // Guardian fix: the card floats below the header zone
+    // (status/notch + 64dp bar + gaps, ~108dp), so its cap
+    // is the screen height minus that zone. Landscape
+    // 360dp -> 252dp card, bottom inside the screen with
+    // the header still visible and tappable above it.
+    val islandMaxCardHeightDp = if (islandCompactCard) {
+        (islandConfig.screenHeightDp - 108).coerceIn(220, 340)
+    } else {
+        560
+    }
     Row(
         verticalAlignment = Alignment.Top,
         horizontalArrangement = androidx.compose.foundation.layout
@@ -1637,7 +1675,7 @@ internal fun IslandPlayer(
                     modifier = Modifier.weight(1f)
                         .padding(horizontal = 10.dp)
                 ) {
-                    if (islandTab == "transfers" &&
+                    if (islandTabEffective == "transfers" &&
                         transferSummary?.hasUnfinishedWork == true
                     ) {
                         Text(
@@ -1732,13 +1770,7 @@ internal fun IslandPlayer(
                         },
                         onAnyInteraction = { interactionTick++ }
                     )
-                    .heightIn(
-                        max = if (islandCompactCard) {
-                            340.dp
-                        } else {
-                            560.dp
-                        }
-                    )
+                    .heightIn(max = islandMaxCardHeightDp.dp)
                     // No card scroll: it ate handle swipes;
                     // customize panel scrolls itself.
             ) {
@@ -1749,7 +1781,7 @@ internal fun IslandPlayer(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (islandCompactCard) 24.dp else 32.dp)
+                        .height(if (islandCompactCard) 20.dp else 32.dp)
                         .clickable { expanded = false }
                         .semantics {
                             contentDescription = "Collapse player island"
@@ -1782,7 +1814,7 @@ internal fun IslandPlayer(
                 ) {
                     if (transfersLive) {
                         listOf("media", "transfers").forEach { id ->
-                            val selected = islandTab == id
+                            val selected = islandTabEffective == id
                             Box(
                                 modifier = Modifier
                                     .padding(horizontal = 4.dp)
@@ -1830,12 +1862,17 @@ internal fun IslandPlayer(
                                     "Customize island"
                             }
                             .padding(
-                                horizontal = 10.dp, vertical = 8.dp
+                                horizontal = 10.dp,
+                                vertical = if (islandCompactCard) {
+                                    4.dp
+                                } else {
+                                    8.dp
+                                }
                             )
                             .testTag("island-customize")
                     )
                 }
-                if (islandTab == "media") {
+                if (islandTabEffective == "media") {
                     if (videoPlayer != null && islandSurfaceBound) {
                         Box(
                             modifier = Modifier
@@ -1891,7 +1928,7 @@ internal fun IslandPlayer(
                             .padding(
                                 horizontal = 16.dp,
                                 vertical = if (islandCompactCard) {
-                                    2.dp
+                                    0.dp
                                 } else {
                                     8.dp
                                 }
@@ -2005,7 +2042,7 @@ internal fun IslandPlayer(
                                 playing = parked.isPlaying()
                             },
                             modifier = Modifier.size(
-                                if (islandCompactCard) 44.dp else 52.dp
+                                if (islandCompactCard) 40.dp else 52.dp
                             )
                                 .testTag("mini-player-prev")
                         ) {
@@ -2030,7 +2067,7 @@ internal fun IslandPlayer(
                                 playing = parked.isPlaying()
                             },
                             modifier = Modifier.size(
-                                if (islandCompactCard) 52.dp else 60.dp
+                                if (islandCompactCard) 48.dp else 60.dp
                             )
                                 .clip(
                                     androidx.compose.foundation.shape
@@ -2059,7 +2096,7 @@ internal fun IslandPlayer(
                                 playing = parked.isPlaying()
                             },
                             modifier = Modifier.size(
-                                if (islandCompactCard) 44.dp else 52.dp
+                                if (islandCompactCard) 40.dp else 52.dp
                             )
                                 .testTag("mini-player-next")
                         ) {
@@ -2095,6 +2132,13 @@ internal fun IslandPlayer(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .height(
+                                    if (islandCompactCard) {
+                                        36.dp
+                                    } else {
+                                        44.dp
+                                    }
+                                )
                                 .padding(horizontal = 16.dp, vertical = 2.dp)
                                 .testTag("island-volume"),
                             verticalAlignment = Alignment.CenterVertically
@@ -2146,13 +2190,19 @@ internal fun IslandPlayer(
                                     }
                             )
                         }
-                        if (islandSettings.sleepTimerEnabled) {
+                        if (!islandCompactCard &&
+                            islandSettings.sleepTimerEnabled
+                        ) {
                             IslandSleepRow(
                                 parked = parked,
                                 onChanged = { sleepTick++ }
                             )
                         }
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(
+                            Modifier.height(
+                                if (islandCompactCard) 4.dp else 10.dp
+                            )
+                        )
                     }
                 } else {
                     Column(
@@ -2212,7 +2262,8 @@ internal fun IslandPlayer(
                     IslandCustomizePanel()
                 }
                 if (!(islandCompactCard && customizeOpen) &&
-                    islandTab == "media" && transferSummary != null &&
+                    islandTabEffective == "media" &&
+                    transferSummary != null &&
                     (transferSummary.hasUnfinishedWork || finishFlash)
                 ) {
                     Row(
@@ -2225,7 +2276,7 @@ internal fun IslandPlayer(
                             .padding(
                                 horizontal = 18.dp,
                                 vertical = if (islandCompactCard) {
-                                    6.dp
+                                    4.dp
                                 } else {
                                     12.dp
                                 }
@@ -2268,11 +2319,16 @@ internal fun IslandPlayer(
         }
     }
     // vc271 satellite bubble (approved: bubble + swipe, NO
-    // Media/Transfers tabs in the card). Second activity lives
-    // here at a glance; tap switches page and expands.
-    if (resolution.bubble != null && transfersLive && islandSettings.bubbleEnabled) {
+    // Media/Transfers tabs in the card). Guardian fix: the
+    // bubble is COLLAPSED-ONLY. Expanded/customize carries
+    // dots + transfer strip inside the card; a detached
+    // circle floating outside the card top-right was the
+    // vc271 defect and must never return.
+    if (!expanded && resolution.bubble != null && transfersLive &&
+        islandSettings.bubbleEnabled
+    ) {
         Spacer(Modifier.width(8.dp))
-        val bubbleIsTransfers = !expanded || islandTab == "media"
+        val bubbleIsTransfers = islandTabEffective == "media"
         Surface(
             color = ComposeColor(islandColorsNow.background),
             contentColor = fg,
@@ -2518,7 +2574,7 @@ internal fun IslandCustomizePanel() {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = if (landscape) 250.dp else 420.dp)
+            .heightIn(max = if (landscape) 170.dp else 420.dp)
             // Padding OUTSIDE the scroll viewport: clipped
             // rows can never touch the play button above.
             .padding(
