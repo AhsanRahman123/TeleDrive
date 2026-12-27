@@ -1627,20 +1627,13 @@ internal fun IslandPlayer(
                                 .orientation ==
                                 Configuration.ORIENTATION_LANDSCAPE
                         ) {
-                            300.dp
+                            320.dp
                         } else {
                             560.dp
                         }
                     )
-                    .then(
-                        if (customizeOpen) {
-                            Modifier
-                        } else {
-                            Modifier.verticalScroll(
-                                rememberScrollState()
-                            )
-                        }
-                    )
+                    // No card scroll: it ate handle swipes;
+                    // customize panel scrolls itself.
             ) {
                 // Drag handle: tap or swipe up collapses,
                 // horizontal swipe switches tabs. It is its own
