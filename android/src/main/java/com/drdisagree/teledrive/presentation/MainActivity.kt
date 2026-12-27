@@ -571,7 +571,9 @@ internal fun IslandReservedShell(
                     .fillMaxWidth()
                     .padding(
                         top = if (islandPresent) {
-                            maxOf(statusTop, cutoutTop) +
+                            // Never under a waterdrop notch,
+                            // even if an inset reports small.
+                            maxOf(statusTop, cutoutTop, 24.dp) +
                                 verticalOffsetDp.dp
                         } else {
                             0.dp
@@ -634,7 +636,7 @@ internal fun IslandProgressBar(
  */
 @Composable
 private fun Modifier.islandBodySwipe(
-    onSwipe: (forward: Boolean) -> Unit,
+    onSwipe: (forward: Boolean, startMs: Long) -> Unit,
     onAnyInteraction: () -> Unit
 ): Modifier {
     val currentOnSwipe by rememberUpdatedState(onSwipe)
@@ -650,6 +652,7 @@ private fun Modifier.islandBodySwipe(
                     ?: continue
                 if (!change.pressed) continue
                 val start = change.position
+                val startMs = System.currentTimeMillis()
                 var last = start
                 currentOnAny()
                 var up = false
@@ -667,7 +670,7 @@ private fun Modifier.islandBodySwipe(
                 if (kotlin.math.abs(dx) > 90f &&
                     kotlin.math.abs(dy) < 60f
                 ) {
-                    currentOnSwipe(dx < 0f)
+                    currentOnSwipe(dx < 0f, startMs)
                 }
             }
         }
@@ -1424,9 +1427,6 @@ internal fun IslandPlayer(
             islandSettings.transfersActivityEnabled
     )
     fun switchIslandPage(forward: Boolean) {
-        if (System.currentTimeMillis() - lastSliderMs < 500L) {
-            return
-        }
         val current = if (islandTab == "transfers") {
             IslandActivityKind.TRANSFERS
         } else {
@@ -1595,8 +1595,14 @@ internal fun IslandPlayer(
                     // drags suppress via lastSliderMs. Any
                     // touch re-arms auto-collapse.
                     .islandBodySwipe(
-                        onSwipe = { forward ->
-                            switchIslandPage(forward)
+                        onSwipe = { forward, startMs ->
+                            // A seek/volume drag during THIS
+                            // swipe must not flip the page; a
+                            // slider touch before it must not
+                            // block a later handle/body swipe.
+                            if (lastSliderMs <= startMs) {
+                                switchIslandPage(forward)
+                            }
                         },
                         onAnyInteraction = { interactionTick++ }
                     )
@@ -1612,7 +1618,15 @@ internal fun IslandPlayer(
                             560.dp
                         }
                     )
-                    .verticalScroll(rememberScrollState())
+                    .then(
+                        if (customizeOpen) {
+                            Modifier
+                        } else {
+                            Modifier.verticalScroll(
+                                rememberScrollState()
+                            )
+                        }
+                    )
             ) {
                 // Drag handle: tap or swipe up collapses,
                 // horizontal swipe switches tabs. It is its own
