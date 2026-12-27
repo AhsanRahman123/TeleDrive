@@ -965,13 +965,28 @@ class MiniFloatingStackTest {
         assertTrue("volume tap landed, got $volume",
             volume != null && volume in 0.05f..0.5f)
 
-        // Handle horizontal swipe switches to Transfers and back.
-        composeRule.onNodeWithTag("island-collapse-handle")
-            .performTouchInput { swipeLeft() }
+        // Handle-strip horizontal swipe switches to Transfers
+        // and back (explicit coordinates across the card top;
+        // node swipeLeft on the merged handle node is too
+        // short to cross the swipe threshold).
+        composeRule.onNodeWithTag("island-expanded")
+            .performTouchInput {
+                swipe(
+                    Offset(width * 0.85f, height * 0.05f),
+                    Offset(width * 0.15f, height * 0.05f),
+                    250L
+                )
+            }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-transfers-tab").assertIsDisplayed()
-        composeRule.onNodeWithTag("island-collapse-handle")
-            .performTouchInput { swipeRight() }
+        composeRule.onNodeWithTag("island-expanded")
+            .performTouchInput {
+                swipe(
+                    Offset(width * 0.15f, height * 0.05f),
+                    Offset(width * 0.85f, height * 0.05f),
+                    250L
+                )
+            }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-play-pause").assertIsDisplayed()
 
