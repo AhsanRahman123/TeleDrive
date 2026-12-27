@@ -659,8 +659,16 @@ class TransferRepositoryImpl(
             return@withLock
         }
         if (transfer.state == TransferState.PAUSED || transfer.state == TransferState.FAILED ||
-            transfer.state == TransferState.QUEUED
+            transfer.state == TransferState.QUEUED ||
+            transfer.state == TransferState.RUNNING
         ) {
+            // vc273: resume on a RUNNING row was a dead no-op —
+            // exactly the stuck "Waiting for Telegram…" row the
+            // user taps to wake (vc272 finding 17). An explicit
+            // resume now re-queues it and restarts the worker
+            // below; the cancelled drain's recovery re-queues
+            // sibling RUNNING rows, so nothing is stranded and
+            // the queue claims again in order.
             if (transfer.state != TransferState.QUEUED) {
                 transferDao.setState(id, TransferState.QUEUED, System.currentTimeMillis())
             }
@@ -1068,15 +1076,27 @@ class TransferRepositoryImpl(
         // Clear it so the waiting queue resumes by itself; a real
         // Pause all (rows PAUSED) still holds until Resume.
         val prefs = settingsRepository.preferences.first()
+        val queuedWaiting = transferDao.nextQueued(1).isNotEmpty()
         if (prefs.transfersPauseHeld &&
-            transferDao.nextQueued(1).isNotEmpty() &&
+            queuedWaiting &&
             transferDao.observeCountByState(TransferState.PAUSED).first() == 0
         ) {
             settingsRepository.update { it.copy(transfersPauseHeld = false) }
             transferScheduler.resume(prefs.allowMeteredTransfers)
         }
         syncFileStates()
-        kickWorker()
+        // vc273: restart must wake the queue by itself. The old
+        // kick could be dropped (pause latch), chained behind a
+        // dead worker (APPEND_OR_REPLACE), or deferred as
+        // non-expedited work, leaving re-queued rows sitting
+        // after reopen. With queued work and no real Pause-all
+        // hold, restart the worker expedited, like Resume.
+        val holdNow = settingsRepository.preferences.first().transfersPauseHeld
+        if (queuedWaiting && !holdNow) {
+            transferScheduler.resume(prefs.allowMeteredTransfers)
+        } else {
+            kickWorker()
+        }
     }
 
     override suspend fun wakeWorker() {

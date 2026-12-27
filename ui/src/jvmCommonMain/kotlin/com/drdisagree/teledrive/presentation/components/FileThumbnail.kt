@@ -111,13 +111,22 @@ fun FileThumbnail(
         // this tile state (pill / downloaded / backup / duration /
         // offline / selection) — see tileCornerMap. No overlay picks
         // its own corner any more.
+        // vc273 (point 16): the pill corner/content must not
+        // flip when the thumbnail lands. Top-left number-only
+        // flipping to bottom-left number+kind mid-scroll read
+        // as ghost/double badges (327 over 298). A file with a
+        // copy will show a real thumbnail, so its pill is born
+        // in the real-thumbnail corner and never moves; only a
+        // failed thumbnail falls back to placeholder form.
+        val stableLoaded = loaded ||
+            ((file.hasLocalCopy || file.hasRemoteCopy) && !failed)
         val cornerMap = tileCornerMap(
             number = number,
             kindLabel = com.drdisagree.teledrive.core.files.FileKind.of(file).label,
             durationMs = file.durationMs,
             tileDp = shortestSide.value,
             tileWidthDp = maxWidth.value,
-            loaded = loaded,
+            loaded = stableLoaded,
             showPills = showPills,
             hasLocalCopy = showDownloadedBadge && file.hasLocalCopy,
             backupBadgePresent = backupBadgePresent,
@@ -152,6 +161,11 @@ fun FileThumbnail(
                 contentDescription = contentDescription,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = contentScale,
+                // vc273: explicit transparent placeholder — a
+                // recycled row must never flash the previous
+                // file's thumbnail while scrolling fast.
+                placeholder = androidx.compose.ui.graphics.painter
+                    .ColorPainter(Color.Transparent),
                 onError = { failed = true },
                 onSuccess = { loaded = true; LoadedThumbnailIds += file.id }
             )
@@ -280,7 +294,7 @@ fun FileThumbnail(
                 durationMs = file.durationMs,
                 tileDp = shortestSide.value,
                 tileWidthDp = maxWidth.value,
-                realThumbnail = loaded,
+                realThumbnail = stableLoaded,
                 reservedEndDp = cornerMap.pillReservedEndDp,
                 pillAtBottomStart = cornerMap.pillCorner == PillCorner.BOTTOM_START
             )

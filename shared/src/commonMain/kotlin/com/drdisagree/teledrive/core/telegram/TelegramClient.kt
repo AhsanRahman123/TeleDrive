@@ -150,22 +150,21 @@ interface TelegramClient {
     /**
      * Cancelling the collection aborts the upload and deletes the pending message.
      *
-     * vc260 evaluated TdApi.PreliminaryUploadFile (present in both the
-     * Android td 1.8.56 and desktop tdlight-api bindings, with
-     * CancelPreliminaryUploadFile and InputFileId) and deliberately did
-     * not adopt it in this slice: issued inside this flow it gains
-     * nothing (preparation is already done), and issued at slot claim
-     * to overlap preparation it needs a split client API whose
-     * pause/cancel/delete-pending-message ordering, unused-file
-     * expiry, and resume-after-cancel semantics are unverified on
-     * device — on the locked upload path. It also cannot cover the
-     * encrypted path (the staging file does not exist until sealing,
-     * and preliminary-uploading the plaintext would defeat encryption)
-     * or split parts (scratch files are built sequentially). The
-     * proven stalls were preparation blocking the send and discarded
-     * sub-second progress; both are fixed without it. A RUNNING upload
-     * with no stage and zero bytes therefore reads "Waiting for
-     * Telegram…" — TDLib's queue, named honestly.
+     * vc273 (Android): bytes move through
+     * TdApi.PreliminaryUploadFile first, then the message is
+     * sent with InputFileId. vc272 proved the old shape was a
+     * single byte lane: pending messages to one chat send in
+     * order, so a big file held every later file at 0% despite
+     * free slots. Preliminary uploads run in parallel inside
+     * TDLib (small files get higher priority), the encrypted
+     * staging file and split parts use the same flow (their
+     * bytes are already sealed/scratch by this point), cancel
+     * cancels the preliminary upload or deletes the pending
+     * message, and a refused preliminary upload falls back to
+     * the direct send before any message exists. Desktop keeps
+     * the direct send in this slice. A RUNNING upload with no
+     * stage and zero bytes reads "Waiting for Telegram…" only
+     * until its first byte lands.
      */
     fun uploadDocument(
         chatId: Long,

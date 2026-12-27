@@ -13,7 +13,6 @@ import com.drdisagree.teledrive.core.common.AppNotifications
 import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.core.telegram.TelegramSession
 import com.drdisagree.teledrive.data.local.dao.TransferDao
-import com.drdisagree.teledrive.data.local.entity.TransferEntity
 import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.domain.model.TransferType
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
@@ -63,8 +62,13 @@ class TransferQueueWorker(
                         appNotifications.notifyTransferFinished(
                             title = if (total == 1) verb
                                 else "$total transfers done",
-                            message = if (total == 1) transfer.displayName
-                                else "$verb: ${transfer.displayName}"
+                            message = if (total == 1) {
+                                "${transfer.displayName} · " +
+                                    formatBytes(transfer.sizeBytes)
+                            } else {
+                                "$verb: ${transfer.displayName} · " +
+                                    formatBytes(transfer.sizeBytes)
+                            }
                         )
                     },
                     onTerminalFailure = { transfer ->
@@ -135,67 +139,112 @@ class TransferQueueWorker(
             .build()
     )
 
+    /**
+     * vc273 (finding 19): LocalSend-shape live notification —
+     * percent, done/total size, time left, live speed — from
+     * the same DB aggregate the island and Transfers screen
+     * read, so every surface agrees. Updates are throttled to
+     * one post per second and skipped entirely when nothing
+     * visible changed: no busy polling, no ghost digits, no
+     * battery burn from reposting on every progress write.
+     * Speed is measured from byte deltas over the sample
+     * window, never carried forward while bytes are still.
+     */
     private suspend fun showProgress() {
-        val seen = mutableMapOf<String, TransferEntity>()
-        transferDao.observeActive(PROGRESS_ROW_LIMIT).conflate().collect { active ->
-            active.forEach { seen[it.id] = it }
-            progressNotification(active, seen.values)?.let { notification ->
-                runCatching { setForeground(foregroundInfo(notification)) }
+        var windowBytes = -1L
+        var windowAt = 0L
+        var speed = 0L
+        var lastMoveAt = 0L
+        var highWaterPercent = 0
+        var lastPosted: TransferNotificationContent? = null
+        kotlinx.coroutines.flow.combine(
+            transferDao.observeActive(PROGRESS_ROW_LIMIT),
+            transferDao.observeUnfinishedTotals()
+        ) { active, totals -> active to totals }
+            .conflate()
+            .collect { (active, totals) ->
+                val running = active.filter { it.state == TransferState.RUNNING }
+                if (running.isNotEmpty()) {
+                    val now = System.currentTimeMillis()
+                    val doneBytes = totals.uploadingTransferredBytes +
+                        totals.downloadingTransferredBytes +
+                        totals.uploadingBatchCompletedBytes +
+                        totals.downloadingBatchCompletedBytes
+                    val totalBytes = totals.uploadingTotalBytes +
+                        totals.downloadingTotalBytes +
+                        totals.uploadingBatchCompletedBytes +
+                        totals.downloadingBatchCompletedBytes
+                    if (windowBytes < 0L || doneBytes < windowBytes) {
+                        windowBytes = doneBytes
+                        windowAt = now
+                        lastMoveAt = now
+                        speed = 0L
+                    } else {
+                        val dt = now - windowAt
+                        if (doneBytes > windowBytes) lastMoveAt = now
+                        if (dt >= PROGRESS_INTERVAL_MS) {
+                            val moved = doneBytes - windowBytes
+                            val sample = if (moved > 0L) {
+                                moved * 1000L / dt
+                            } else {
+                                0L
+                            }
+                            speed = if (speed == 0L) {
+                                sample
+                            } else {
+                                (speed + sample) / 2L
+                            }
+                            windowBytes = doneBytes
+                            windowAt = now
+                        }
+                        if (now - lastMoveAt > SPEED_STALE_MS) speed = 0L
+                    }
+                    val doneCount = totals.uploadingBatchCompletedCount +
+                        totals.downloadingBatchCompletedCount
+                    val leftCount = totals.uploadingUnfinishedCount +
+                        totals.downloadingUnfinishedCount
+                    val content = transferNotificationContent(
+                        uploading = active.any { it.type.isUpload },
+                        downloading = active.any { !it.type.isUpload },
+                        currentName = running.first().displayName,
+                        doneBytes = doneBytes,
+                        totalBytes = totalBytes,
+                        speedBytesPerSecond = speed,
+                        runningCount = running.size,
+                        queuedCount = totals.queuedCount,
+                        doneCount = doneCount,
+                        totalCount = doneCount + leftCount
+                    )
+                    // Percent never walks backwards when a new
+                    // batch grows the total mid-run.
+                    if (content.percent > highWaterPercent) {
+                        highWaterPercent = content.percent
+                    }
+                    val shown = content.copy(
+                        percent = highWaterPercent,
+                        title = content.title.replace(
+                            "${content.percent}%", "$highWaterPercent%"
+                        )
+                    )
+                    if (shown != lastPosted) {
+                        lastPosted = shown
+                        val notification = baseNotification()
+                            .setContentTitle(shown.title)
+                            .setContentText(shown.text)
+                            .setStyle(
+                                NotificationCompat.BigTextStyle()
+                                    .bigText(shown.bigText)
+                            )
+                            .setSubText("${shown.percent}%")
+                            .setProgress(100, shown.percent, false)
+                            .build()
+                        runCatching {
+                            setForeground(foregroundInfo(notification))
+                        }
+                    }
+                }
+                delay(PROGRESS_INTERVAL_MS.milliseconds)
             }
-            delay(PROGRESS_INTERVAL_MS.milliseconds)
-        }
-    }
-
-    private fun progressNotification(
-        active: List<TransferEntity>,
-        seen: Collection<TransferEntity>
-    ): Notification? {
-        val running = active.filter { it.state == TransferState.RUNNING }
-        if (running.isEmpty()) return null
-        val activeIds = active.mapTo(HashSet()) { it.id }
-        val finished = seen.filter { it.id !in activeIds }
-        val total = seen.size
-        val position = (finished.size + 1).coerceAtMost(total)
-        val uploading = active.any { it.type.isUpload }
-        val downloading = active.any { !it.type.isUpload }
-
-        val title = when {
-            uploading && downloading -> applicationContext.getString(
-                R.string.notification_transferring_many, position, total
-            )
-
-            total == 1 && uploading ->
-                applicationContext.getString(R.string.notification_uploading_one)
-
-            total == 1 -> applicationContext.getString(R.string.notification_downloading_one)
-            uploading -> applicationContext.getString(
-                R.string.notification_uploading_many, position, total
-            )
-
-            else -> applicationContext.getString(
-                R.string.notification_downloading_many, position, total
-            )
-        }
-        val current = running.first().displayName
-        val text = if (running.size > 1) {
-            applicationContext.getString(
-                R.string.notification_transfer_and_more, current, running.size - 1
-            )
-        } else {
-            current
-        }
-
-        val totalBytes = seen.sumOf { it.sizeBytes }
-        val doneBytes = finished.sumOf { it.sizeBytes } +
-                running.sumOf { it.transferredBytes.coerceAtMost(it.sizeBytes) }
-        val percent = if (totalBytes > 0) (doneBytes * 100 / totalBytes).toInt() else 0
-
-        return baseNotification()
-            .setContentTitle(title)
-            .setContentText(text)
-            .setSubText("$percent%")
-            .setProgress(100, percent, false)
-            .build()
     }
 
     private fun baseNotification(): NotificationCompat.Builder =
@@ -229,5 +278,6 @@ class TransferQueueWorker(
         private const val QUEUE_REQUEST_CODE = 3
         private const val PROGRESS_ROW_LIMIT = 1000
         private const val PROGRESS_INTERVAL_MS = 1_000L
+        private const val SPEED_STALE_MS = 2_500L
     }
 }

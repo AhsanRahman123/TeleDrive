@@ -879,12 +879,24 @@ internal fun islandTransferWords(
 ): String = buildString {
     val up = summary.uploadingSpeedBytesPerSecond
     val down = summary.downloadingSpeedBytesPerSecond
+    // vc273: a running transfer never reads "waiting". Speed 0
+    // while running means preparing/finishing/between TDLib
+    // steps — say that, in full plain words.
     if (summary.uploadingActive > 0 || up > 0) {
-        append(if (up > 0) "Up ${islandSpeed(up)}" else "Upload waiting")
+        append(
+            when {
+                up > 0 -> "Uploading ${islandSpeed(up)}"
+                summary.preparingCount > 0 -> "Preparing upload…"
+                else -> "Uploading…"
+            }
+        )
     }
     if (summary.downloadingActive > 0 || down > 0) {
         if (isNotEmpty()) append("  \u00b7  ")
-        append(if (down > 0) "Down ${islandSpeed(down)}" else "Download waiting")
+        append(
+            if (down > 0) "Downloading ${islandSpeed(down)}"
+            else "Downloading…"
+        )
     }
     if (isEmpty()) {
         append(
@@ -970,7 +982,15 @@ internal fun TransferIsland(
         onDispose { onVisibleChange(false) }
     }
     if (!visible) return
-    val progress = islandTransferProgress(summary)
+    // vc273: percent never walks backwards when a second
+    // batch grows the total mid-run.
+    val monotonic = remember {
+        com.drdisagree.teledrive.presentation.island
+            .MonotonicTransferPercent()
+    }
+    val progress = monotonic.update(
+        islandTransferProgress(summary), summary.hasUnfinishedWork
+    )
     val colors = islandColors(islandSettings)
     val fg = ComposeColor(colors.text)
     val accent = ComposeColor(colors.accent)
@@ -1121,30 +1141,51 @@ internal fun TransferIsland(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(10.dp))
+                    // vc273 (point 10): full transfer data —
+                    // current file name, done/total size, live
+                    // speed, time left, direction and counts —
+                    // wrapping in full words, never truncated.
+                    summary.currentName?.let { name ->
+                        Text(
+                            text = name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = fg,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                     Text(
                         text = islandTransferWords(summary),
                         style = MaterialTheme.typography.bodyMedium,
                         color = fg,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 2,
+                        textAlign = TextAlign.Center
                     )
                     Text(
-                        text = "${summary.runningCount} running  ·  " +
-                            "${summary.queuedCount} waiting" +
+                        text = buildString {
+                            append(
+                                "${islandBytes(summary.doneBytes)} of " +
+                                    islandBytes(summary.totalBytes)
+                            )
+                            summary.etaSeconds?.let { eta ->
+                                append("  ·  ${islandEta(eta)} left")
+                            }
+                            append(
+                                "  ·  ${summary.runningCount} running" +
+                                    "  ·  ${summary.queuedCount} waiting"
+                            )
                             if (summary.pausedCount > 0) {
-                                "  ·  ${summary.pausedCount} paused"
-                            } else {
-                                ""
-                            } +
+                                append("  ·  ${summary.pausedCount} paused")
+                            }
                             if (summary.failedCount > 0) {
-                                "  ·  ${summary.failedCount} failed"
-                            } else {
-                                ""
-                            },
+                                append("  ·  ${summary.failedCount} failed")
+                            }
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = fg.copy(alpha = 0.75f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 2,
+                        textAlign = TextAlign.Center
                     )
                 }
                 Spacer(Modifier.height(14.dp))
@@ -1169,6 +1210,12 @@ internal fun TransferIsland(
         }
     }
 }
+
+internal fun islandBytes(bytes: Long): String =
+    com.drdisagree.teledrive.core.transfer.formatBytes(bytes)
+
+internal fun islandEta(totalSeconds: Long): String =
+    com.drdisagree.teledrive.core.transfer.formatEta(totalSeconds)
 
 internal fun islandSpeed(bytesPerSecond: Long): String = when {
     bytesPerSecond >= 1_000_000 ->
@@ -1204,10 +1251,11 @@ internal fun TransferIslandWithSummary(
     val summary = rawSummary.copy(
         uploadingSpeedBytesPerSecond = truthUp.update(
             rawSummary.uploadingTransferredBytes +
-                rawSummary.batchCompletedBytes, nowMillis
+                rawSummary.uploadingBatchCompletedBytes, nowMillis
         ),
         downloadingSpeedBytesPerSecond = truthDown.update(
-            rawSummary.downloadingTransferredBytes, nowMillis
+            rawSummary.downloadingTransferredBytes +
+                rawSummary.downloadingBatchCompletedBytes, nowMillis
         )
     )
     TransferIsland(
@@ -1253,10 +1301,11 @@ internal fun IslandPlayerWithTransfers(
         transferSummary = rawSummary.copy(
             uploadingSpeedBytesPerSecond = truthUp.update(
                 rawSummary.uploadingTransferredBytes +
-                    rawSummary.batchCompletedBytes, nowMillis
+                    rawSummary.uploadingBatchCompletedBytes, nowMillis
             ),
             downloadingSpeedBytesPerSecond = truthDown.update(
-                rawSummary.downloadingTransferredBytes, nowMillis
+                rawSummary.downloadingTransferredBytes +
+                    rawSummary.downloadingBatchCompletedBytes, nowMillis
             )
         ),
         onOpenTransfers = onOpenTransfers
@@ -2250,6 +2299,41 @@ internal fun IslandPlayer(
                                         islandTransferProgress(summary),
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                            // vc273 (point 10): full data, full
+                            // words — name, done/total, time
+                            // left, running/waiting counts.
+                            summary.currentName?.let { name ->
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = fg,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                            Text(
+                                text = buildString {
+                                    append(
+                                        "${islandBytes(summary.doneBytes)} of " +
+                                            islandBytes(summary.totalBytes)
+                                    )
+                                    summary.etaSeconds?.let { eta ->
+                                        append(
+                                            "  ·  ${islandEta(eta)} left"
+                                        )
+                                    }
+                                    append(
+                                        "  ·  ${summary.runningCount} running" +
+                                            "  ·  ${summary.queuedCount} waiting"
+                                    )
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fg.copy(alpha = 0.75f),
+                                maxLines = 2,
+                                textAlign = TextAlign.Center
+                            )
                         }
                         Spacer(Modifier.height(14.dp))
                         Text(

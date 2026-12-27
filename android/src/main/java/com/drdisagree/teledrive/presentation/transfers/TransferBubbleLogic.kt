@@ -554,8 +554,40 @@ data class TransferBubbleSummary(
      * batch (DB aggregate, since-batch-queued window). Both
      * sides of [byteProgress] include them.
      */
-    val batchCompletedBytes: Long = 0
+    val batchCompletedBytes: Long = 0,
+    /** vc273: name of the first running file, for the island card. */
+    val currentName: String? = null,
+    /** vc273: claimed slots still preparing locally (subset of running). */
+    val preparingCount: Int = 0,
+    /** vc273: per-direction batch-completed bytes for speed truth. */
+    val uploadingBatchCompletedBytes: Long = 0,
+    val downloadingBatchCompletedBytes: Long = 0
 ) {
+    /** Bytes done in this batch, completed files included. */
+    val doneBytes: Long
+        get() = uploadingTransferredBytes + downloadingTransferredBytes +
+            batchCompletedBytes
+
+    /** Bytes in this batch, completed files included. */
+    val totalBytes: Long
+        get() = uploadingTotalBytes + downloadingTotalBytes +
+            batchCompletedBytes
+
+    /** Combined live speed, both directions. */
+    val speedBytesPerSecond: Long
+        get() = uploadingSpeedBytesPerSecond + downloadingSpeedBytesPerSecond
+
+    /** Seconds left at the current speed; null when no speed is known. */
+    val etaSeconds: Long?
+        get() {
+            val speed = speedBytesPerSecond
+            val remaining = (totalBytes - doneBytes).coerceAtLeast(0L)
+            return if (speed > 0L && remaining > 0L) {
+                (remaining + speed - 1L) / speed
+            } else {
+                null
+            }
+        }
     val anyCancellable: Boolean
         get() = anyRunning || anyQueued || pausedCount > 0
 
@@ -729,7 +761,17 @@ fun summarizeTransfers(
             state.completed.size
         },
         stageLabel = stageLabel,
-        batchCompletedBytes = totals?.batchCompletedBytes ?: 0L
+        batchCompletedBytes = totals?.batchCompletedBytes ?: 0L,
+        currentName = state.active.firstOrNull {
+            it.state == TransferState.RUNNING
+        }?.displayName,
+        preparingCount = totals?.preparingCount ?: state.active.count {
+            it.state == TransferState.RUNNING && it.stage != null
+        },
+        uploadingBatchCompletedBytes =
+            totals?.uploadingBatchCompletedBytes ?: 0L,
+        downloadingBatchCompletedBytes =
+            totals?.downloadingBatchCompletedBytes ?: 0L
     )
 }
 

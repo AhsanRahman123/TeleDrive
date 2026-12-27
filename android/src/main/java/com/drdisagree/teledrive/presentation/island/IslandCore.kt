@@ -331,26 +331,78 @@ fun islandColors(s: IslandSettings): IslandColors = when (s.appearance) {
  * vc272 transfer truth: speed derived from byte deltas only.
  * No byte movement for >1.5s = speed 0 (never a claimed speed
  * beside a frozen percent). Pure; unit-tested.
+ *
+ * vc273: samples are taken over a real window, not per
+ * recomposition. The old version divided each recomposition's
+ * byte delta by the few milliseconds since the previous one,
+ * so the island speed spiked, collapsed to 0 between TDLib
+ * events, and read "waiting" while bytes were moving. Now a
+ * sample only lands once [WINDOW_MS] has elapsed, and the
+ * published speed is an exponential average of window samples,
+ * so it moves like LocalSend's: steady while bytes flow, and
+ * honestly 0 after [STALE_MS] with no movement.
  */
 class IslandTransferTruth {
-    private var lastBytes = -1L
-    private var lastAt = 0L
+    private var windowBytes = -1L
+    private var windowAt = 0L
     private var lastMoveAt = 0L
+    private var lastSeenBytes = -1L
     private var speed = 0L
+
     fun update(transferredBytes: Long, nowMillis: Long): Long {
-        if (lastBytes < 0L || transferredBytes < lastBytes) {
-            lastBytes = transferredBytes; lastAt = nowMillis
-            lastMoveAt = nowMillis; speed = 0L; return 0L
+        if (windowBytes < 0L || transferredBytes < windowBytes) {
+            // First sight, or the batch shrank (cancel/clear):
+            // re-baseline, claim no speed from the jump.
+            windowBytes = transferredBytes; windowAt = nowMillis
+            lastSeenBytes = transferredBytes; lastMoveAt = nowMillis
+            speed = 0L; return 0L
         }
-        val dt = nowMillis - lastAt
-        if (transferredBytes > lastBytes && dt > 0L) {
-            speed = (transferredBytes - lastBytes) * 1000L / dt
+        if (transferredBytes > lastSeenBytes) {
+            lastSeenBytes = transferredBytes
             lastMoveAt = nowMillis
-        } else if (nowMillis - lastMoveAt > 1_500L) {
-            speed = 0L
         }
-        lastBytes = transferredBytes; lastAt = nowMillis
+        val dt = nowMillis - windowAt
+        if (dt >= WINDOW_MS) {
+            val moved = transferredBytes - windowBytes
+            val sample = if (moved > 0L) moved * 1000L / dt else 0L
+            speed = if (speed == 0L) {
+                sample
+            } else {
+                // EMA: new window counts half, so one coarse
+                // TDLib step cannot double or halve the readout.
+                (speed + sample) / 2L
+            }
+            windowBytes = transferredBytes; windowAt = nowMillis
+        }
+        if (nowMillis - lastMoveAt > STALE_MS) speed = 0L
         return speed
+    }
+
+    private companion object {
+        const val WINDOW_MS = 500L
+        const val STALE_MS = 1_500L
+    }
+}
+
+/**
+ * vc273: the displayed batch percent never walks backwards.
+ * Adding a second batch grows the byte total, so the raw ratio
+ * drops (32% -> 18% in the vc272 recording) even though no
+ * work was undone. While work is continuous the display holds
+ * its high-water mark and catches up as bytes land; it resets
+ * only when the queue goes idle. Pure; unit-tested.
+ */
+class MonotonicTransferPercent {
+    private var highWater = 0f
+
+    fun update(rawProgress: Float, hasWork: Boolean): Float {
+        if (!hasWork) {
+            highWater = 0f
+            return rawProgress.coerceIn(0f, 1f)
+        }
+        val clamped = rawProgress.coerceIn(0f, 1f)
+        if (clamped > highWater) highWater = clamped
+        return highWater
     }
 }
 

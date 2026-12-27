@@ -100,6 +100,7 @@ import com.drdisagree.teledrive.presentation.components.ConfirmDialog
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
 import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import com.drdisagree.teledrive.presentation.components.EmptyState
+import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
 import com.drdisagree.teledrive.presentation.components.SwipeDismissSnackbarHost
 import com.drdisagree.teledrive.presentation.components.TooltipIconButton
 import com.drdisagree.teledrive.presentation.components.collectionCommandShortcuts
@@ -1402,7 +1403,10 @@ private fun TransferRow(
                     Text(
                         text = transfer.displayName,
                         style = MaterialTheme.typography.bodyLarge,
-                        maxLines = 1,
+                        // vc273: on Android the name wraps to a
+                        // second line instead of truncating to
+                        // "Screenshot…" at phone width.
+                        maxLines = if (LocalAndroidLayout.current) 2 else 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
@@ -1421,7 +1425,8 @@ private fun TransferRow(
                             append(" · ")
                             append(
                                 when {
-                                    transfer.state == TransferState.QUEUED -> "Queued"
+                                    transfer.state == TransferState.QUEUED ->
+                                        "Waiting in queue for a free slot"
                                     // vc260: claimed but still preparing
                                     // locally, then send-issued with no
                                     // bytes yet — neither is a bare
@@ -1435,7 +1440,7 @@ private fun TransferRow(
                                         nowMillis = System.currentTimeMillis(),
                                         stage = transfer.stage
                                     ) == RunningProgressLabel.PREPARING ->
-                                        "Preparing…"
+                                        "Preparing this file on the phone…"
                                     runningProgressLabel(
                                         type = transfer.type,
                                         state = transfer.state,
@@ -1445,7 +1450,7 @@ private fun TransferRow(
                                         nowMillis = System.currentTimeMillis(),
                                         stage = transfer.stage
                                     ) == RunningProgressLabel.WAITING_FOR_TELEGRAM ->
-                                        "Waiting for Telegram…"
+                                        "Waiting for Telegram to start sending this file…"
                                     // vc259: near-end quiet upload is the
                                     // server finishing the file, not a
                                     // stall; "No recent progress" needs a
@@ -1471,7 +1476,8 @@ private fun TransferRow(
                                         ) == RunningProgressLabel.NO_RECENT_PROGRESS ->
                                         "No recent progress"
                                     transfer.state == TransferState.RUNNING -> "Running"
-                                    transfer.state == TransferState.PAUSED -> "Paused"
+                                    transfer.state == TransferState.PAUSED ->
+                                        "Paused — tap play to continue"
                                     transfer.state == TransferState.FAILED -> "Failed"
                                     transfer.state == TransferState.COMPLETED -> "Completed"
                                     else -> "Canceled"
@@ -1488,7 +1494,9 @@ private fun TransferRow(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        maxLines = 2,
+                        // vc273: the waiting reason in full
+                        // plain words, never truncated away.
+                        maxLines = if (LocalAndroidLayout.current) 3 else 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

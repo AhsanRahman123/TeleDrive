@@ -40,3 +40,38 @@ class ProgressTicker(
         const val INTERVAL_MS = 1_000L
     }
 }
+
+/**
+ * vc273: bounds progress database writes. TDLib can emit many
+ * progress events per second per file; writing every one woke
+ * every totals/list/notification collector each time (battery
+ * warning, scroll jank, ghost digits). Bytes now persist at
+ * most every [MIN_INTERVAL_MS], sooner when a large chunk
+ * landed, and always at completion — still far finer than the
+ * old once-per-second jumps, and monotonicity stays with the
+ * DAO's MAX() guard.
+ */
+class ProgressWriteGate(
+    private val minIntervalMs: Long = MIN_INTERVAL_MS,
+    private val minDeltaBytes: Long = MIN_DELTA_BYTES
+) {
+    private var lastWriteAt = Long.MIN_VALUE
+    private var lastWriteBytes = Long.MIN_VALUE
+
+    fun shouldWrite(bytes: Long, totalBytes: Long, now: Long): Boolean {
+        val due = lastWriteAt == Long.MIN_VALUE ||
+            now - lastWriteAt >= minIntervalMs ||
+            bytes - lastWriteBytes >= minDeltaBytes ||
+            (totalBytes > 0L && bytes >= totalBytes)
+        if (due) {
+            lastWriteAt = now
+            lastWriteBytes = bytes
+        }
+        return due
+    }
+
+    private companion object {
+        const val MIN_INTERVAL_MS = 200L
+        const val MIN_DELTA_BYTES = 256L * 1024L
+    }
+}

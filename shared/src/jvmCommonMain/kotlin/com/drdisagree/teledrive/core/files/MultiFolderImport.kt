@@ -164,6 +164,16 @@ fun workingCopyDecision(
     if (usableBytes >= sourceSize + reserveBytes) {
         return WorkingCopyDecision.READY
     }
+    // vc273: a small file that fits with the minimum reserve
+    // never waits behind a big file's working copy. Pacing
+    // exists to stop gigabytes of copies piling ahead of the
+    // queue on a nearly full phone; a few megabytes cannot do
+    // that, and making it wait starved small files behind one
+    // large upload despite free slots (vc272 finding 17). The
+    // next file is rechecked against the then-current space.
+    if (fits && sourceSize <= SMALL_SOURCE_BYTES) {
+        return WorkingCopyDecision.READY
+    }
     if (growth == 0L || (growth <= capBytes && fits)) {
         return if (fits) WorkingCopyDecision.READY else WorkingCopyDecision.NO_SPACE
     }
@@ -172,3 +182,6 @@ fun workingCopyDecision(
     }
     return WorkingCopyDecision.WAIT
 }
+
+/** vc273: at or below this size a working copy never paces. */
+const val SMALL_SOURCE_BYTES: Long = 32L * 1024 * 1024
