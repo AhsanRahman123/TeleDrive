@@ -972,8 +972,8 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-expanded")
             .performTouchInput {
                 swipe(
-                    Offset(width * 0.85f, height * 0.05f),
-                    Offset(width * 0.15f, height * 0.05f),
+                    Offset(width * 0.85f, height * 0.30f),
+                    Offset(width * 0.15f, height * 0.30f),
                     250L
                 )
             }
@@ -982,8 +982,8 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-expanded")
             .performTouchInput {
                 swipe(
-                    Offset(width * 0.15f, height * 0.05f),
-                    Offset(width * 0.85f, height * 0.05f),
+                    Offset(width * 0.15f, height * 0.30f),
+                    Offset(width * 0.85f, height * 0.30f),
                     250L
                 )
             }
