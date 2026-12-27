@@ -1602,7 +1602,12 @@ internal fun IslandPlayer(
                     // touch re-arms auto-collapse.
                     .islandBodySwipe(
                         onSwipe = { forward, startMs, _, dy ->
+                            // Swipe up anywhere on the card
+                            // (handle included) collapses. One
+                            // observer only: a second handle
+                            // observer double-switched pages.
                             if (dy < -60f) {
+                                expanded = false
                                 return@islandBodySwipe
                             }
                             // A seek/volume drag during THIS
@@ -1646,18 +1651,6 @@ internal fun IslandPlayer(
                         .fillMaxWidth()
                         .height(32.dp)
                         .clickable { expanded = false }
-                        .islandBodySwipe(
-                            onSwipe = { forward, _, dx, dy ->
-                                when {
-                                    dy < -60f -> expanded = false
-                                    kotlin.math.abs(dx) > 50f ->
-                                        switchIslandPage(forward)
-                                }
-                            },
-                            onAnyInteraction = {
-                                interactionTick++
-                            }
-                        )
                         .semantics {
                             contentDescription = "Collapse player island"
                         }
