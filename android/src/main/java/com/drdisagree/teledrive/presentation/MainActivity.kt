@@ -1391,9 +1391,9 @@ internal fun IslandPlayer(
     val resolution = resolveIsland(
         activities = buildList {
             add(IslandActivity(IslandActivityKind.MEDIA, 1L))
-            if (transferSummary?.hasUnfinishedWork == true) {
-                add(IslandActivity(IslandActivityKind.TRANSFERS, 2L))
-            }
+            // Transfers page always exists (idle page says
+            // so); bubble display gates on live work.
+            add(IslandActivity(IslandActivityKind.TRANSFERS, 2L))
             if (finishFlash) {
                 add(
                     IslandActivity(
