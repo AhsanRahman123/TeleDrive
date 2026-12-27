@@ -1239,7 +1239,9 @@ internal fun IslandPlayer(
     var customizeOpen by remember(parked.fileId) {
         mutableStateOf(false)
     }
-    var islandTab by androidx.compose.runtime.saveable.rememberSaveable {
+    // Remembered across collapse/expand for this track, never
+    // restored stale into a new session/track.
+    var islandTab by remember(parked.fileId) {
         mutableStateOf("media")
     }
     var playing by remember(parked) { mutableStateOf(parked.isPlaying()) }
