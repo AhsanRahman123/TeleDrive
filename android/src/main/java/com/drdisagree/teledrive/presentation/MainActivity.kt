@@ -2508,13 +2508,11 @@ internal fun IslandCustomizePanel() {
     // with its first visible slider row half-clipped under
     // the transport row (guardian re-check defect).
     // vc272 point 5: scroll position kept across reopen.
-    val panelScroll = remember {
-        androidx.compose.foundation.ScrollState(
-            IslandCustomizeScroll.value
-        )
-    }
-    LaunchedEffect(panelScroll.value) {
-        IslandCustomizeScroll.value = panelScroll.value
+    // One ScrollState per orientation, kept across reopen.
+    val panelScroll = if (landscape) {
+        IslandCustomizeScroll.landscapeState
+    } else {
+        IslandCustomizeScroll.portraitState
     }
     Column(
         modifier = Modifier
@@ -2835,7 +2833,10 @@ internal fun IslandCustomizePanel() {
     }
 }
 
-internal object IslandCustomizeScroll { var value = 0 }
+internal object IslandCustomizeScroll {
+    val portraitState = androidx.compose.foundation.ScrollState(0)
+    val landscapeState = androidx.compose.foundation.ScrollState(0)
+}
 
 /** Compact slider track: thin, thumb contained, no stop dot. */
 @Composable
