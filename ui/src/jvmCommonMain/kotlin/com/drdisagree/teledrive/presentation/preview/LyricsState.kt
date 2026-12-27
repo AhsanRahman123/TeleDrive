@@ -293,8 +293,66 @@ data class LyricsPickerUiState(
      * intro shift, never growing drift. Effective display offset =
      * global + this.
      */
-    val perSongOffsetMs: Long = 0
+    val perSongOffsetMs: Long = 0,
+    /**
+     * vc273 point 18c: "Word-synced" / "Line-synced" / "Plain text"
+     * for the lyrics now showing, null when none. Shown beside the
+     * source label, untruncated, on the playing lyrics.
+     */
+    val syncKindLabel: String? = null,
+    /**
+     * vc273 point 18a: what the loader is doing right now, in plain
+     * words ("Reading lyrics from the file…", "Searching online
+     * sources…"). Loading is never a silent empty screen.
+     */
+    val loadingStageLabel: String = LYRICS_STAGE_READING_FILE
 )
+
+const val LYRICS_STAGE_READING_FILE = "Reading lyrics from the file…"
+const val LYRICS_STAGE_SEARCHING_ONLINE = "Searching online sources…"
+const val LYRICS_STAGE_CHECKING_MATCH = "Checking the best match…"
+
+/** vc273 point 18c: the honest sync kind of [content]. */
+fun lyricsSyncKindLabel(content: LyricsContent): String = when {
+    !content.synced -> "Plain text"
+    content.lines.any { !it.words.isNullOrEmpty() } -> "Word-synced"
+    else -> "Line-synced"
+}
+
+/**
+ * vc273 point 18f: whether an automatic lyrics attempt is worth
+ * making for this file at all. Voice messages, recordings and
+ * instrumentals burned a full online search (and a Loading screen)
+ * on every queue pass. Conservative: a real song name always
+ * attempts; only clear voice/recording/instrumental signals skip.
+ * Embedded lyrics are unaffected for instrumentals (the caller
+ * still reads the file; this gates the online attempt + loading
+ * state for voice-like files).
+ */
+fun lyricsAttemptWorthwhile(
+    fileName: String,
+    durationMs: Long?,
+    mimeType: String = ""
+): Boolean {
+    val base = fileName.substringBeforeLast('.').lowercase().trim()
+    if (base.isEmpty()) return false
+    val voiceSignals = listOf(
+        "voice message", "voice note", "voicemail", "audio message",
+        "recording", "voice_", "voice-", "aud-", "aud_", "ptt-",
+        "ptt_", "whatsapp audio", "telegram audio"
+    )
+    if (voiceSignals.any { base.contains(it) }) return false
+    if (base.contains("instrumental")) return false
+    // Short opus/ogg with a generic or numeric name is a voice
+    // message shape, not a song (songs carry a real title).
+    val shortVoiceShape = (durationMs ?: Long.MAX_VALUE) <= 90_000L &&
+        (mimeType.contains("opus") || mimeType.contains("ogg") ||
+            base.endsWith(".opus")) &&
+        (base.all { it.isDigit() || it in " -_." } ||
+            base in setOf("audio", "voice", "message", "untitled"))
+    if (shortVoiceShape) return false
+    return true
+}
 
 /** vc258: picker callbacks; every audio route wires the real ones. */
 data class LyricsPickerActions(

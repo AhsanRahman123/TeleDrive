@@ -2689,9 +2689,9 @@ class OnlineLyricsLookup(
         const val TAG = "OnlineLyricsLookup"
 
         /** vc215: see the [OnlineLyricsLookup] constructor doc. */
-        const val DEFAULT_PER_SOURCE_BUDGET_MS = 10_000L
-        const val DEFAULT_OVERALL_BUDGET_MS = 15_000L
-        const val DEFAULT_STAGGER_MS = 700L
+        const val DEFAULT_PER_SOURCE_BUDGET_MS = 7_000L
+        const val DEFAULT_OVERALL_BUDGET_MS = 10_000L
+        const val DEFAULT_STAGGER_MS = 400L
 
         /** vc258: candidate-list cap per source in the picker. */
         const val MAX_CANDIDATE_OPTIONS = 20

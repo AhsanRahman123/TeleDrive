@@ -32,10 +32,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  * PreviewViewModel.terminalContentForAdvance — contentFor().first
  * terminal, bypassing lifecycle collection), swaps the SAME
  * player's media source via [buildMediaSource], prepares and plays,
- * and leaves a pending pager target for the ON_START sync. Video is
- * never swapped: a non-audio target pauses here and the pager sync
- * on return opens it through the ordinary page path (PiP and the
- * video player are untouched).
+ * and leaves a pending pager target for the ON_START sync. vc273
+ * point 14: same-kind video swaps like audio (island next/prev);
+ * a cross-kind/non-media target pauses here and the pager sync on
+ * return opens it through the ordinary page path.
  */
 
 /**
@@ -102,6 +102,29 @@ internal fun buildMediaSource(
 internal fun PreviewContent.isAudioMedia(): Boolean = when (this) {
     is PreviewContent.LocalMedia -> isAudio
     is PreviewContent.StreamedMedia -> isAudio
+    else -> false
+}
+
+/** Whether [content] is playable video for a same-player swap. */
+internal fun PreviewContent.isVideoMedia(): Boolean = when (this) {
+    is PreviewContent.LocalMedia -> !isAudio
+    is PreviewContent.StreamedMedia -> !isAudio
+    else -> false
+}
+
+/**
+ * vc273 point 14: a same-player swap is allowed within one kind —
+ * audio to audio (existing) and video to video (the island's dead
+ * next/prev). Cross-kind and non-media targets keep the old
+ * stop-and-pager-sync behaviour, so a mixed queue never turns the
+ * audio player into a video surface or the reverse.
+ */
+internal fun advanceSwapAllowed(
+    currentCategory: FileCategory,
+    content: PreviewContent
+): Boolean = when (currentCategory) {
+    FileCategory.AUDIO -> content.isAudioMedia()
+    FileCategory.VIDEO -> content.isVideoMedia()
     else -> false
 }
 
@@ -285,14 +308,24 @@ internal suspend fun executeQueueAdvance(
         if (files.size > 1) Random.nextInt(files.size - 1) else 0
     }
 ): AdvanceOutcome {
-    val liveFileId = controller.active?.takeIf { it.isAudio }?.fileId
-        ?: controller.parked?.takeIf { it.isAudio }?.fileId
+    // vc273 point 14: the live record is the parked one when no
+    // full player is on screen (island next/prev, audio or video),
+    // else the active full-player record (audio; video full-player
+    // next/prev keep the pager step and never reach here).
+    val liveFileId = if (controller.fullPlayerFileId == null) {
+        controller.parked?.fileId ?: controller.active?.fileId
+    } else {
+        controller.active?.fileId ?: controller.parked?.fileId
+    }
     state.adoptIdentity(files, liveFileId)
     val currentIndex = state.currentIndex
     val current = files.getOrNull(currentIndex) ?: return AdvanceOutcome.FAILED
     if (liveFileId != current.id) return AdvanceOutcome.FAILED
-    val player = (controller.active?.player ?: controller.parked?.player)
-        as? ExoPlayer ?: return AdvanceOutcome.FAILED
+    val player = (if (controller.fullPlayerFileId == null) {
+        controller.parked?.player ?: controller.active?.player
+    } else {
+        controller.active?.player ?: controller.parked?.player
+    }) as? ExoPlayer ?: return AdvanceOutcome.FAILED
     if (!controller.isCurrentPlaybackPlayer(player)) return AdvanceOutcome.FAILED
 
     // vc265: end-of-song timer armed — stop here, never advance.
@@ -407,10 +440,11 @@ internal suspend fun executeQueueAdvance(
         return AdvanceOutcome.FAILED
     }
 
-    if (!content.isAudioMedia()) {
-        // Next file is video/image/document: stop audio here, leave
-        // the pager target pending, and let the return sync open it
-        // through its ordinary page. Video/PiP untouched.
+    if (!advanceSwapAllowed(current.category, content)) {
+        // Cross-kind or non-media target: stop here, leave the
+        // pager target pending, and let the return sync open it
+        // through its ordinary page. Same-kind video swaps below
+        // exactly like audio (vc273 point 14).
         if (direction == AdvanceDirection.FINISHED) {
             PlaybackResumeStore.clear(context, current.id)
         } else {
@@ -490,7 +524,7 @@ internal suspend fun executeQueueAdvance(
             player = player,
             fileId = target.id,
             title = target.name,
-            isAudio = true,
+            isAudio = target.category == FileCategory.AUDIO,
             session = session
         ),
         // Guardian finding: a foreground advance with the toggle

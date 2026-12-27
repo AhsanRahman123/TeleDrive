@@ -118,7 +118,7 @@ internal class LocalLyricsController(
         job?.cancel()
         job = scope.launch {
             // vc270 hard ceiling: never endless Loading.
-            val result = kotlinx.coroutines.withTimeoutOrNull(18_000L) {
+            val result = kotlinx.coroutines.withTimeoutOrNull(12_000L) {
                 runCatching { readAndSettle(path, displayName) }
                     .getOrElse { LyricsState.None }
             } ?: LyricsState.None
@@ -541,6 +541,15 @@ internal class LocalLyricsController(
     private fun refreshPicker() {
         _pickerState.value = _pickerState.value.copy(
             originLabel = lyricsSourceEntryLabel(_lyricsState.value),
+            syncKindLabel = (_lyricsState.value as? LyricsState.Found)
+                ?.let { lyricsSyncKindLabel(it.content) },
+            loadingStageLabel = if (
+                _lyricsState.value is LyricsState.Loading
+            ) {
+                LYRICS_STAGE_SEARCHING_ONLINE
+            } else {
+                _pickerState.value.loadingStageLabel
+            },
             hasFileLyrics = embeddedAssessment?.usable == true,
             fileLyricsIsCurrent = currentSource == LYRICS_SOURCE_FILE,
             sourceOptions = sourceOptions,

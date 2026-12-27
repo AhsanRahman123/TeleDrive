@@ -310,7 +310,24 @@ class PreviewViewModel(
             val queueKind = FileKind.fromName(route.kind)
             val sortField = route.sortField
                 ?.let { name -> runCatching { FileSortField.valueOf(name) }.getOrNull() }
+            // vc273 point 15: a huge remembered queue rides the route
+            // as a marker (see PreviewSequence.routeOrderedFileIds).
+            // Resolved here to the exact ids; unresolved (process
+            // death lost the memory) fails closed below instead of
+            // walking the sort-only query over every file.
+            val resolvedOrderedIds = resolveRouteOrderedIds(route.orderedFileIds)
+            val queueMarkerUnresolved = resolvedOrderedIds == null
             val spec = when {
+                queueMarkerUnresolved -> FileQuerySpec(
+                    folderId = target.folderId,
+                    filterByFolder = true,
+                    categories = bareRouteQueueCategories(target.category),
+                    showHidden = target.isHidden,
+                    showArchived = target.isArchived,
+                    sortField = prefs.sortField,
+                    sortDirection = prefs.sortDirection
+                )
+
                 sortField != null -> FileQuerySpec(
                     folderId = route.folderId,
                     filterByFolder = route.filterByFolder,
@@ -372,10 +389,7 @@ class PreviewViewModel(
             }
             // vc235 item 23: an explicit ordered queue (Recent) walks
             // exactly the ids the listing showed, in that order.
-            val orderedIds = route.orderedFileIds
-                ?.split(ORDERED_ID_SEPARATOR)
-                ?.filter { it.isNotBlank() }
-                .orEmpty()
+            val orderedIds = resolvedOrderedIds.orEmpty()
             val siblings = if (orderedIds.isNotEmpty()) {
                 val byId = fileRepository.filesByIds(orderedIds).associateBy { it.id }
                 orderedIds.mapNotNull { byId[it] }
@@ -391,7 +405,8 @@ class PreviewViewModel(
                 categories = when {
                     route.mediaOnly ->
                         listOf(FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO)
-                    isBarePreviewRoute(route) -> bareRouteQueueCategories(target.category)
+                    queueMarkerUnresolved || isBarePreviewRoute(route) ->
+                        bareRouteQueueCategories(target.category)
                     else -> categories
                 }
             )
@@ -434,7 +449,7 @@ class PreviewViewModel(
         const val LYRICS_MAX_TAG_BYTES = 16_777_216
         const val LYRICS_MAX_SIDECAR_BYTES = 524_288
         /** vc270 hard ceiling for any lyrics load/search. */
-        const val LYRICS_LOAD_TIMEOUT_MS = 18_000L
+        const val LYRICS_LOAD_TIMEOUT_MS = 12_000L
     }
 
     private val _lyricsState = MutableStateFlow<LyricsState>(LyricsState.Idle)
@@ -508,11 +523,22 @@ class PreviewViewModel(
         refreshLyricsPicker()
     }
 
+    /** vc273 point 18a: plain stage words while lyrics load. */
+    private fun setLyricsLoadingStage(label: String) {
+        if (_lyricsState.value is LyricsState.Loading) {
+            _lyricsPickerState.value = _lyricsPickerState.value.copy(
+                loadingStageLabel = label
+            )
+        }
+    }
+
     private fun refreshLyricsPicker() {
         val state = _lyricsState.value
         val options = lyricsSourceOptions.value
         _lyricsPickerState.value = _lyricsPickerState.value.copy(
             originLabel = lyricsSourceEntryLabel(state),
+            syncKindLabel = (state as? LyricsState.Found)
+                ?.let { lyricsSyncKindLabel(it.content) },
             hasFileLyrics = lyricsEmbeddedAssessment?.usable == true,
             fileLyricsIsCurrent = lyricsCurrentSource == LYRICS_SOURCE_FILE,
             sourceOptions = options,
@@ -560,6 +586,27 @@ class PreviewViewModel(
     fun loadLyrics(file: DriveFile) {
         if (file.category != FileCategory.AUDIO) {
             clearLyrics()
+            return
+        }
+        // vc273 point 18f: voice messages / instrumentals settle
+        // to honest None at once — no Loading screen, no online
+        // search burned on every queue pass. The picker keeps the
+        // filename identity so a manual search still works.
+        if (!lyricsAttemptWorthwhile(file.name, file.durationMs, file.mimeType)) {
+            if (lyricsKey == file.id &&
+                _lyricsState.value is LyricsState.None
+            ) {
+                return
+            }
+            lyricsKey = file.id
+            lyricsGeneration.next()
+            resetLyricsSession()
+            lyricsJob?.cancel()
+            val query = LyricsQuery.fromFileName(file.name, file.durationMs)
+            lyricsBaseQuery = query
+            lyricsPickerTrack = query.track
+            lyricsPickerArtist = query.artist
+            publishLyricsState(LyricsState.None)
             return
         }
         startLyricsLoad(file.id) {
@@ -687,6 +734,7 @@ class PreviewViewModel(
             publishLyricsState(cached)
         } else {
             publishLyricsState(LyricsState.Loading)
+            setLyricsLoadingStage(LYRICS_STAGE_READING_FILE)
         }
         lyricsJob = viewModelScope.launch {
             // vc270 hard ceiling: lyrics can never load forever.
@@ -722,6 +770,9 @@ class PreviewViewModel(
      */
     fun prefetchLyrics(file: DriveFile) {
         if (file.category != FileCategory.AUDIO) return
+        if (!lyricsAttemptWorthwhile(file.name, file.durationMs, file.mimeType)) {
+            return
+        }
         if (lyricsPrefetchedKey == file.id || lyricsKey == file.id) return
         lyricsPrefetchedKey = file.id
         lyricsPrefetchJob?.cancel()
@@ -969,6 +1020,7 @@ class PreviewViewModel(
             }
         }
         if (effectiveQuery != null && !effectiveQuery.isBlank) {
+            setLyricsLoadingStage(LYRICS_STAGE_SEARCHING_ONLINE)
             val online = onlineLyricsOrNone(effectiveQuery, rejected)
             if (online is LyricsState.Found) return online
         }
@@ -1049,6 +1101,7 @@ class PreviewViewModel(
                 if (lyricsKey == earlyKey &&
                     _lyricsState.value is LyricsState.Loading
                 ) {
+                    setLyricsLoadingStage(LYRICS_STAGE_CHECKING_MATCH)
                     publishLyricsState(
                         LyricsState.Found(
                             content = early.content,

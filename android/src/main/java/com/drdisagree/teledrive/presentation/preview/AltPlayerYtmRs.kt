@@ -1516,25 +1516,14 @@ private fun YtmRsLyricsBody(
                         stringResource(Res.string.player_lyrics_unavailable),
                         secondaryColor
                     )
-                    LyricsState.Idle, LyricsState.Loading -> Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                    LyricsState.Idle, LyricsState.Loading -> Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(
-                            color = secondaryColor,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = stringResource(
-                                Res.string.player_lyrics_loading
-                            ),
-                            color = secondaryColor,
-                            textAlign = TextAlign.Center
+                        LyricsLoadingMessage(
+                            stageLabel = actions.lyricsPickerState
+                                .loadingStageLabel,
+                            contentColor = contentColor
                         )
                     }
                     LyricsState.None -> YtmRsLyricsMessage(
@@ -1661,8 +1650,35 @@ private fun YtmRsKaraokeLines(
         }
     }
     val clipboard = LocalClipboardManager.current
-    val fontSize = (24f * textScale).sp
-    Box(modifier = modifier) {
+    val fontSize = lyricsFontSizeSp(textScale).sp
+    // vc273 point 18d: resume chip in layout above the list,
+    // never overlaid on the top lyric line.
+    Column(modifier = modifier) {
+        if (lyricsShouldShowReturnToCurrentLine(follow, synced, activeIndex)) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(vertical = 8.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(contentColor.copy(alpha = 0.14f))
+                    .border(
+                        1.dp,
+                        contentColor.copy(alpha = 0.22f),
+                        RoundedCornerShape(50)
+                    )
+                    .clickable {
+                        follow = lyricsFollowOnReturnToCurrentLine(follow)
+                    }
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "Resume autoscroll",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = contentColor
+                )
+            }
+        }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -1826,29 +1842,6 @@ private fun YtmRsKaraokeLines(
                 }
             }
         }
-        if (lyricsShouldShowReturnToCurrentLine(follow, synced, activeIndex)) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 8.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(contentColor.copy(alpha = 0.14f))
-                    .border(
-                        1.dp,
-                        contentColor.copy(alpha = 0.22f),
-                        RoundedCornerShape(50)
-                    )
-                    .clickable {
-                        follow = lyricsFollowOnReturnToCurrentLine(follow)
-                    }
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = "Resume autoscroll",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = contentColor
-                )
-            }
         }
     }
 }

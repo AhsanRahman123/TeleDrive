@@ -1196,10 +1196,16 @@ private fun MetrolistLyrics(
                 null -> MetrolistLyricsMessage(
                     stringResource(Res.string.player_lyrics_unavailable)
                 )
-                LyricsState.Idle, LyricsState.Loading ->
-                    MetrolistLyricsMessage(
-                        stringResource(Res.string.player_lyrics_loading)
+                LyricsState.Idle, LyricsState.Loading -> Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    LyricsLoadingMessage(
+                        stageLabel = actions.lyricsPickerState
+                            .loadingStageLabel,
+                        contentColor = scheme.onSurface
                     )
+                }
                 LyricsState.None -> MetrolistLyricsMessage(
                     stringResource(Res.string.player_lyrics_none)
                 )
@@ -1333,7 +1339,10 @@ private fun MetrolistLyricsLines(
             )
         }
     }
-    Box(modifier = modifier) {
+    // vc273 point 18d: the return chip lives in layout under the
+    // list, never overlaid on a lyric line.
+    Column(modifier = modifier) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize()
@@ -1385,9 +1394,9 @@ private fun MetrolistLyricsLines(
                         Text(
                             text = line.text,
                             style = TextStyle(
-                                fontSize = (28f * state.lyricsTextScale).sp,
+                                fontSize = lyricsFontSizeSp(state.lyricsTextScale).sp,
                                 lineHeight =
-                                    (36f * state.lyricsTextScale).sp,
+                                    lyricsLineHeightSp(state.lyricsTextScale).sp,
                                 fontWeight = FontWeight.SemiBold,
                                 textAlign = TextAlign.Center
                             ),
@@ -1433,19 +1442,23 @@ private fun MetrolistLyricsLines(
                 follow = lyricsFollowOnUserScroll(follow)
             }
         )
+        }
         if (lyricsShouldShowReturnToCurrentLine(
                 follow, content.synced, activeIndex
             )
         ) {
+            Box(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
             Surface(
                 onClick = {
                     follow = lyricsFollowOnReturnToCurrentLine(follow)
                 },
                 shape = RoundedCornerShape(50),
                 color = scheme.surfaceContainerHigh,
-                contentColor = scheme.onSurface,
-                modifier = Modifier.align(Alignment.BottomCenter)
-                    .padding(bottom = 12.dp)
+                contentColor = scheme.onSurface
             ) {
                 Text(
                     text = "Back to current line",
@@ -1454,6 +1467,7 @@ private fun MetrolistLyricsLines(
                         horizontal = 16.dp, vertical = 8.dp
                     )
                 )
+            }
             }
         }
     }
@@ -1479,8 +1493,8 @@ private fun MetrolistGlyphMaskLine(
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val widthPx = with(density) { maxWidth.roundToPx() }
         val style = TextStyle(
-            fontSize = (28f * textScale).sp,
-            lineHeight = (36f * textScale).sp,
+            fontSize = lyricsFontSizeSp(textScale).sp,
+            lineHeight = lyricsLineHeightSp(textScale).sp,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center
         )
