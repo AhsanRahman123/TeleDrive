@@ -636,7 +636,7 @@ internal fun IslandProgressBar(
  */
 @Composable
 private fun Modifier.islandBodySwipe(
-    onSwipe: (forward: Boolean, startMs: Long) -> Unit,
+    onSwipe: (forward: Boolean, startMs: Long, dx: Float, dy: Float) -> Unit,
     onAnyInteraction: () -> Unit
 ): Modifier {
     val currentOnSwipe by rememberUpdatedState(onSwipe)
@@ -667,10 +667,11 @@ private fun Modifier.islandBodySwipe(
                 }
                 val dx = last.x - start.x
                 val dy = last.y - start.y
-                if (kotlin.math.abs(dx) > 90f &&
-                    kotlin.math.abs(dy) < 60f
+                if ((kotlin.math.abs(dx) > 90f &&
+                        kotlin.math.abs(dy) < 60f) ||
+                    dy < -60f
                 ) {
-                    currentOnSwipe(dx < 0f, startMs)
+                    currentOnSwipe(dx < 0f, startMs, dx, dy)
                 }
             }
         }
@@ -1598,7 +1599,10 @@ internal fun IslandPlayer(
                     // drags suppress via lastSliderMs. Any
                     // touch re-arms auto-collapse.
                     .islandBodySwipe(
-                        onSwipe = { forward, startMs ->
+                        onSwipe = { forward, startMs, _, dy ->
+                            if (dy < -60f) {
+                                return@islandBodySwipe
+                            }
                             // A seek/volume drag during THIS
                             // swipe must not flip the page; a
                             // slider touch before it must not
@@ -1639,16 +1643,17 @@ internal fun IslandPlayer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(32.dp)
-                        .islandGestures(
-                            onTap = { expanded = false },
-                            onDragEnd = { dragX, dragY ->
+                        .clickable { expanded = false }
+                        .islandBodySwipe(
+                            onSwipe = { forward, _, dx, dy ->
                                 when {
-                                    dragY < -30f -> expanded = false
-                                    dragX < -50f ->
-                                        switchIslandPage(true)
-                                    dragX > 50f ->
-                                        switchIslandPage(false)
+                                    dy < -60f -> expanded = false
+                                    kotlin.math.abs(dx) > 50f ->
+                                        switchIslandPage(forward)
                                 }
+                            },
+                            onAnyInteraction = {
+                                interactionTick++
                             }
                         )
                         .semantics {
