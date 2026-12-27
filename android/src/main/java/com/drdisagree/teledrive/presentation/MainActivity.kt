@@ -1883,6 +1883,7 @@ internal fun IslandPlayer(
                             )
                         }
                     }
+                    if (!(islandCompactCard && customizeOpen)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1978,6 +1979,7 @@ internal fun IslandPlayer(
                                 tint = fg
                             )
                         }
+                    }
                     }
                     Row(
                         modifier = Modifier
