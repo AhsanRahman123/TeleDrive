@@ -209,6 +209,7 @@ fun TeleDriveApp(
                     onUpdateRequested = { viewModel.checkForUpdate(force = true) },
                     driveMissing = viewModel.driveMissing,
                     miniPlayerVisible = miniPlayerVisible,
+                    onTransfersRouteChanged = onTransfersRouteChanged,
                     miniPlayer = miniPlayer
                 )
             }
@@ -245,6 +246,7 @@ private fun MainScaffold(
     onUpdateRequested: () -> Unit,
     driveMissing: Flow<Unit>,
     miniPlayerVisible: Boolean = false,
+    onTransfersRouteChanged: (Boolean) -> Unit = {},
     miniPlayer: @Composable BoxScope.(navVisible: Boolean) -> Unit = {}
 ) {
     // vc249 guardian: seed chosen layout from loaded prefs before any
