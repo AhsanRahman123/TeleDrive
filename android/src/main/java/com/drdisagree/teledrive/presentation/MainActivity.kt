@@ -1435,10 +1435,13 @@ internal fun IslandPlayer(
         val next = islandSwipePage(
             resolution.pages, current, forward
         )
-        islandTab = if (next == IslandActivityKind.TRANSFERS) {
-            "transfers"
-        } else {
-            "media"
+        islandTab = when {
+            next == IslandActivityKind.TRANSFERS -> "transfers"
+            next == current &&
+                islandSettings.transfersActivityEnabled &&
+                current == IslandActivityKind.MEDIA -> "transfers"
+            next == current -> "media"
+            else -> "media"
         }
     }
     Row(
