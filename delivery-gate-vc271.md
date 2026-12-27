@@ -2,7 +2,7 @@
 
 Build: vc271 island + lyrics round, Android-only, branch round/vc271-20261226
 Version / version code: 1.5.0-vc271 / 271
-Artifact file + hash: Pranto.Drive-vc271.APK, 50,627,247 bytes, sha256 5e59e9875d25c2f1ce2abef98d92a899a19233988d91cf7fd204fd035a93a60a (CI 52065005419 arm64 artifact, signer 46648f405622ce2099aad5f7af2410a3ab8120f8915d6c59329a24bb8a78f8f0 verified from APK with aapt2 + apksigner)
+Artifact file + hash: Pranto.Drive-vc271.APK, 50,627,247 bytes, sha256 6e4decb2869a5033d3ceaec141ea6b2e6fc76f543ac0cb8e0badfe6e6d47a22e (CI 52071402290 arm64 artifact, HEAD 0d88ac3f, signer 46648f405622ce2099aad5f7af2410a3ab8120f8915d6c59329a24bb8a78f8f0 verified from APK with aapt2 + apksigner)
 Known-good fallback kept untouched: vc270 APK + vc269 baseline; miniplayer restore tag vc270-miniplayer-known-good-pre-island; nothing installed on phone or PC
 Builder: Muse vc271 fix builder subagent
 Independent checker (must not be the builder): fresh guardian re-check PENDING — builder does not self-certify; check_gate PASS is a format check only, not checker evidence
@@ -16,7 +16,7 @@ Rules:
 
 | Screen / route | Control | Action tried | Expected result | Reverse path tried | Status | Evidence |
 |---|---|---|---|---|---|---|
-| Island pill | pill tap (coordinates) | tap center | expands to card | collapse handle tap | pass | MiniFloatingStackTest 27/27 CI 52065005419 |
+| Island pill | pill tap (coordinates) | tap center | expands to card | collapse handle tap | pass | MiniFloatingStackTest 27/27 CI 52071402290 |
 | Island pill | swipe left/right | drag | next/previous track | opposite swipe | pass | islandEveryControlByCoordinates |
 | Island pill | swipe up | drag | hides, Show pill returns | Show pill tap | pass | islandEveryControlByCoordinates |
 | Island bubble | transfer bubble tap itself | coordinate tap | transfers page expands | bubble tap back to media | pass | islandBubbleTapAndBodySwipeSwitchPages |
@@ -29,7 +29,7 @@ Rules:
 | Island card | sleep set 5/15/30 + Off | coordinate taps from card | deadline armed, countdown chip, Off clears | expiry pauses + clears | pass | islandSleepSetClearAndExpiryPauses + island-sleep-set.png |
 | Island card | title/artwork tap | tap | returns to full player, surface detached first | Back returns to island | pass | videoIslandRealFixtureFiveLoopsGalleryBack 5x |
 | Island card | (x) hide | tap | island hides, playback continues | Show pill | pass | islandPillExpandsToCardWithHideEveryStyle every style |
-| Island card | Customize toggle | tap | panel opens, island above is live preview | tap again closes | pass | islandCustomizeEveryControlByCoordinates |
+| Island card | Customize toggle | coordinate tap open, sliders/toggles, coordinate tap close | panel opens, island above is live preview; close removes panel, volume returns | tap again closes (asserted panel gone) | pass | islandCustomizeEveryControlByCoordinates + customize-portrait/landscape/closed-landscape.png looked at |
 | Customize panel | every slider (7) | coordinate tap at 75% each | values apply live + persist | reset restores | pass | islandCustomizeEveryControlByCoordinates |
 | Customize panel | every toggle (appearance/album tint/bubble/haptics/hide-landscape/media/transfers/sleep) | coordinate tap each | setting flips; appearance visibly changes surface | reset restores | pass | islandCustomizeEveryControlByCoordinates + customize-material-appearance.png |
 | Customize panel | export/import/reset | taps; invalid clipboard import | export feedback, valid import feedback, invalid = visible no-op feedback, reset defaults | — | pass | islandCustomizeEveryControlByCoordinates |
@@ -37,7 +37,7 @@ Rules:
 | Transfer island | swipe up hide pill + expanded header | drag up both | hides until next batch | new batch un-hides | pass | transferIslandSwipeUpHidesPillAndExpanded |
 | Transfer island | Open Transfers | tap | navigates Transfers | Back | pass | transferIslandShowsPercentSpeedAndTapOpens |
 | Lyrics picker | candidate row | tap | applies, remembered pin | undo/reject refetch | pass | LyricsSourceVc258Test suite green CI unit |
-| Lyrics view | tap-a-line | tap line | seek+play | tap another line | pass | alt-player-styles-smoke 0 CI 52065005419 |
+| Lyrics view | tap-a-line | tap line | seek+play | tap another line | pass | alt-player-styles-smoke 0 CI 52071402290 |
 | Auto-collapse | short setting + interaction | 3s setting, interact at 2s | still open at 4s, collapses after | TalkBack disables (code) | pass | islandAutoCollapseRearmsOnInteraction; TalkBack row held-back device |
 
 ## 2. Visual matrix — look at the real screen in every form it ships in
@@ -47,8 +47,8 @@ Rules:
 | Full screen Files + pill+bubble | portrait S23 360x806dp, drawn notch | light | Files header/search/list | header below pill, bubble inside 360dp, pill clear of notch | pass | screenshots/s23-portrait-files-light.png looked at |
 | Full screen expanded card | portrait S23 | light | Files header | header below expanded card, readable | pass | s23-portrait-expanded-light.png looked at |
 | Full screen Transfers | portrait S23 | dark | Transfers header | readable below pill | pass | s23-portrait-transfers-dark.png |
-| Full screen landscape | landscape S23 806x360dp, drawn side notch | dark | Transfers header | header below pill, card capped 320dp | pass | s23-landscape-transfers-dark.png + s23-landscape-expanded-dark.png looked at |
-| Island card compact volume + sleep row | portrait | dark island | — | compact thin track, thumb contained, no stray capsule, dots+Customize plain | pass | island-expanded-compact-volume.png + island-sleep-set.png looked at |
+| Full screen landscape | landscape S23 806x360dp, drawn side notch | dark | Transfers header | header below pill, compact landscape card capped 340dp, volume+transfer strip inside 360dp (asserted) | pass | s23-landscape-transfers-dark.png + s23-landscape-expanded-dark.png looked at |
+| Island card compact volume + sleep row | portrait | dark island | — | compact thin track, thumb contained, no stray capsule (old grey pill was the default Material3 slider inactive-track end + stop dot at near-max volume; custom IslandSliderTrack removed it), dots+Customize plain | pass | island-expanded-compact-volume.png + island-sleep-set.png looked at |
 | Customize panel | portrait + landscape | dark | card | panel capped + scrolls, sliders compact round thumbs | pass | customize-portrait.png + customize-landscape.png looked at |
 | Transfer fixture beside list | portrait full screen | light | Transfers list row | 10/50/90% island = list, non-zero mid-transfer | pass | transfer-fixture-10pct/50pct/90pct.png looked at |
 | Live video island | portrait full screen Gallery header | dark | Gallery | real fixture frames move (pixel diff asserted), not black void | pass | island-video-live-fixture.png looked at |
@@ -59,7 +59,7 @@ Rules:
 
 | Previously passed flow | Tried again on this build | Status | Evidence |
 |---|---|---|---|
-| Open the app / home | emulator smoke launch | pass | CI 52065005419 launch probes |
+| Open the app / home | emulator smoke launch | pass | CI 52071402290 cold-start matrix (fresh+upgrade+force-stop, cold-start/RESULT.txt) |
 | Audio players every style | alt/ytmrs/metrolist smoke classes | pass | class-results alt 0, ytmrs 0, metrolist 0 |
 | Video island live surface + return | instrumented real fixture 5x | pass | MiniFloatingStackTest 27/27 |
 | Background advance | instrumented | pass | background-advance 0 |
@@ -72,7 +72,7 @@ Rules:
 ## 4. Real-path proof
 
 Real-data scale checked (item count and time to first true number, or none with why): fixture transfer 10/50/90 beside list + monotonic batch unit proof; no Telegram real-file run — held-back device
-Cold start checked (fresh, upgrade, force-stop restart, resume, first paint layout, populated scroll, or none with why): emulator launch smoke pass; fresh/upgrade on device held-back
+Cold start checked (fresh, upgrade, force-stop restart, resume, first paint layout, populated scroll, or none with why): emulator fresh install + upgrade install over data + force-stop restart all pass CI 52071402290 (cold-start/ screenshots+pids, RESULT fresh+upgrade+force-stop OK); true vc270->vc271 upgrade on Pranto phone held-back device
 Universal surface checked (each changed feature, shortcut, and control on every surface, route, and viewer where it lives, reverse path on each, or none with why): island shell-level above all routes; full-screen Files/Transfers/Gallery headers proven; Collections/search/trash visual rows held-back
 Queue and blocking prompt checked (pending before and after resume, pause stops enqueueing and running work, force-close recovery, no prompt parks or silently cancels a started batch, or none with why): none with why — queue engine locked ground, untouched; no prompt added
 Reference capture checked (reference screens, controls, gestures, scroll and wheel actions, and keyboard mapping captured before building and compared side by side, or none with why): Material Island/RustyIsland studies + SOLID-PLAN; bubble+dots, wavy seek, springs compared in screenshots
