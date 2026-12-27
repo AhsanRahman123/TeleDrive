@@ -164,7 +164,7 @@ class MiniFloatingStackTest {
             }
         }
         composeRule.waitForIdle()
-        val density = 1f // S23Config pins Density(1f)
+        val density = composeRule.density.density
         val navBefore = composeRule.onNodeWithTag("nav-pill-replica")
             .fetchSemanticsNode().boundsInRoot
 
@@ -1274,7 +1274,7 @@ class MiniFloatingStackTest {
             }
         }
         composeRule.waitForIdle()
-        val density = composeRule.density.density
+        val density = 1f // S23Config pins Density(1f): px == dp
         fun bounds(tag: String) = composeRule.onNodeWithTag(tag)
             .fetchSemanticsNode().boundsInRoot
         // Portrait light: pill above header, no overlap,
@@ -1341,6 +1341,19 @@ class MiniFloatingStackTest {
             "landscape card inside 360dp",
             bounds("island-expanded").bottom <=
                 360f * density + 1f
+        )
+        assertTrue(
+            "landscape card inside 806dp width: " +
+                bounds("island-expanded"),
+            bounds("island-expanded").left >= -1f &&
+                bounds("island-expanded").right <=
+                806f * density + 1f
+        )
+        assertTrue(
+            "landscape bubble inside 806dp width: " +
+                bounds("island-bubble"),
+            bounds("island-bubble").right <=
+                806f * density + 1f
         )
         composeRule.onNodeWithTag("island-volume")
             .assertIsDisplayed()
