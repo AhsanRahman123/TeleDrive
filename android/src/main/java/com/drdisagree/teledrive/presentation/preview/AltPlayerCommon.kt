@@ -1222,11 +1222,9 @@ internal fun AltLyricsBody(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
             )
         } else when (lyricsState) {
-            LyricsState.Idle, LyricsState.Loading -> Text(
-                text = stringResource(Res.string.player_lyrics_loading),
-                style = MaterialTheme.typography.bodyMedium,
-                color = secondaryColor,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+            LyricsState.Idle, LyricsState.Loading -> LyricsLoadingMessage(
+                stageLabel = actions.lyricsPickerState.loadingStageLabel,
+                contentColor = contentColor
             )
 
             LyricsState.None -> Text(

@@ -156,6 +156,19 @@ fun lyricsTextScaleStep(current: Float, deltaSteps: Int): Float {
 fun lyricsTextScaleLabel(scale: Float): String =
     "${kotlin.math.round(scale * 100f).toInt()}%"
 
+/**
+ * vc273 point 18c: ONE lyrics base size for every style. The Aa
+ * percent was the same setting everywhere, but each style multiplied
+ * a different base (16/24/28 sp), so the size jumped when he switched
+ * styles. Every surface now derives from this base x his scale.
+ */
+const val LYRICS_BASE_FONT_SIZE_SP: Float = 22f
+const val LYRICS_BASE_LINE_HEIGHT_SP: Float = 30f
+
+fun lyricsFontSizeSp(scale: Float): Float = LYRICS_BASE_FONT_SIZE_SP * scale
+
+fun lyricsLineHeightSp(scale: Float): Float = LYRICS_BASE_LINE_HEIGHT_SP * scale
+
 // ---- Lyrics source badges ----
 
 /** Honest capability badge for a lyrics source/candidate. */

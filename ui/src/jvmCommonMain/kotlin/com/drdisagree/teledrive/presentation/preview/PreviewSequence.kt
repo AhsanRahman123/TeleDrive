@@ -73,8 +73,7 @@ data class PreviewSequence(
         shuffleQueue = shuffleQueue,
         kind = kind?.name,
         folderSubtree = folderSubtree,
-        orderedFileIds = orderedFileIds.takeIf { it.isNotEmpty() }
-            ?.joinToString(ORDERED_ID_SEPARATOR)
+        orderedFileIds = routeOrderedFileIds(orderedFileIds)
     )
 }
 
@@ -93,6 +92,53 @@ internal fun applyShuffleQueue(
     val target = files.firstOrNull { it.id == targetId } ?: return files
     val rest = files.filterNot { it.id == targetId }.shuffled(random)
     return listOf(target) + rest
+}
+
+/**
+ * vc273 (vc272 point 15, title-tap crash): a remembered Gallery queue
+ * holds thousands of ids (7,746 in the captured crash). Joining them
+ * into the navigation route put a several-hundred-KB string into the
+ * destination arguments / saved state on the island return tap — the
+ * one navigation that built its route from [PreviewQueueMemory] —
+ * and the app died with "keeps stopping" before the player opened.
+ * The first Gallery open never carried the ids (query sequence), so
+ * only the return path crashed, and only on huge queues.
+ *
+ * Fix: routes carry at most [MAX_ROUTE_ORDERED_IDS_CHARS] of ids.
+ * A larger queue stays in [PreviewQueueMemory] (in-process, where it
+ * already lived) and the route carries [QUEUE_MEMORY_MARKER];
+ * PreviewViewModel resolves the marker back to the exact queue.
+ * Process death loses the memory: the marker then resolves to
+ * nothing and the reopen fails closed to the target's own category
+ * in its folder (the bare-route rule) — same file, never a wrong
+ * item and never a giant route.
+ */
+const val QUEUE_MEMORY_MARKER = "\u0000queue-memory"
+const val MAX_ROUTE_ORDERED_IDS_CHARS = 8_192
+
+internal fun isQueueMemoryMarker(value: String?): Boolean =
+    value == QUEUE_MEMORY_MARKER
+
+/** The route form of an ordered queue: ids inline when small, else marker. */
+internal fun routeOrderedFileIds(ids: List<String>): String? {
+    if (ids.isEmpty()) return null
+    val joined = ids.joinToString(ORDERED_ID_SEPARATOR)
+    if (joined.length <= MAX_ROUTE_ORDERED_IDS_CHARS) return joined
+    PreviewQueueMemory.remember(ids)
+    return QUEUE_MEMORY_MARKER
+}
+
+/**
+ * Resolve a route's ordered-ids value back to queue ids: the marker
+ * reads [PreviewQueueMemory]; null means "marker, but the memory is
+ * gone" (process death) and the caller must fail closed, never walk
+ * an unrelated query. A plain value splits as before.
+ */
+internal fun resolveRouteOrderedIds(value: String?): List<String>? = when {
+    value.isNullOrBlank() -> emptyList()
+    isQueueMemoryMarker(value) ->
+        PreviewQueueMemory.snapshotIds().takeIf { it.isNotEmpty() }
+    else -> value.split(ORDERED_ID_SEPARATOR).filter { it.isNotBlank() }
 }
 
 const val CATEGORY_SEPARATOR = ","
@@ -213,6 +259,9 @@ internal object PreviewQueueMemory {
     /** The remembered sequence iff [fileId] belongs to it. */
     fun recall(fileId: String): PreviewSequence? =
         queueIds.takeIf { fileId in it }?.let { PreviewSequence(orderedFileIds = it) }
+
+    /** The remembered queue ids, for resolving [QUEUE_MEMORY_MARKER]. */
+    fun snapshotIds(): List<String> = queueIds
 
     fun clear() {
         queueIds = emptyList()

@@ -139,7 +139,14 @@ data class LyricsQualityAssessment(
     val strippedBoilerplate: Boolean,
     val strippedCaptionTags: Boolean,
     /** Lines stripped as boilerplate/caption junk (blanks excluded). */
-    val junkLines: Int = 0
+    val junkLines: Int = 0,
+    /**
+     * vc273 point 18b: lines carrying an INLINE caption tag
+     * ("...where is your [music] dad?") — auto-caption prose, the
+     * Papaoutai shape. The tags are stripped from the cleaned
+     * text; a payload where they recur is caption-dominated.
+     */
+    val captionTagLines: Int = 0
 ) {
     val fillerRatio: Double
         get() = if (totalLines == 0) 1.0 else fillerLines.toDouble() / totalLines
@@ -161,7 +168,8 @@ data class LyricsQualityAssessment(
      * Blank separator lines are not junk either.
      */
     val fillerDominated: Boolean
-        get() = !usable || (junkLines > 0 && junkLines >= realLines)
+        get() = !usable || (junkLines > 0 && junkLines >= realLines) ||
+            (captionTagLines >= 3 && captionTagLines * 3 >= totalLines)
 
     /** True when cleaning removed something (shown as a quality flag). */
     val hadJunk: Boolean get() = strippedBoilerplate || strippedCaptionTags
@@ -233,7 +241,27 @@ object LyricsJunkFilter {
             }
         }
 
-        val keptLines = lines.filterIndexed { index, _ -> keep[index] }
+        // vc273 point 18b: inline caption tags anywhere in a line
+        // are stripped (closed tag list only — [Chorus] and real
+        // bracketed words survive), the line is counted as caption
+        // prose, and its word timings are dropped because the text
+        // changed under them (line timing stays).
+        var captionTagLines = 0
+        val cleanedLines = lines.mapIndexed { index, line ->
+            if (!keep[index]) return@mapIndexed line
+            val stripped = stripInlineCaptionTags(line.text)
+            if (stripped != line.text) {
+                captionTagLines++
+                strippedCaptionTags = true
+                line.copy(
+                    text = stripped,
+                    words = null
+                )
+            } else {
+                line
+            }
+        }
+        val keptLines = cleanedLines.filterIndexed { index, _ -> keep[index] }
             .filter { it.text.isNotBlank() }
         val filler = lines.size - keptLines.size
         val uniqueReal = keptLines
@@ -252,8 +280,26 @@ object LyricsJunkFilter {
             uniqueRealLines = uniqueReal,
             strippedBoilerplate = strippedBoilerplate,
             strippedCaptionTags = strippedCaptionTags,
-            junkLines = junkLines
+            junkLines = junkLines,
+            captionTagLines = captionTagLines
         )
+    }
+
+    /**
+     * Remove inline `[music]` / `(applause)`-style caption tags
+     * (closed list) from a line, collapsing the gap. A line that is
+     * only a tag becomes blank and is dropped by the caller.
+     */
+    private fun stripInlineCaptionTags(text: String): String {
+        var result = text
+        for (tag in CAPTION_TAGS) {
+            result = result.replace("[$tag]", " ", ignoreCase = true)
+            result = result.replace("($tag)", " ", ignoreCase = true)
+        }
+        if (result == text) return text
+        return result.replace(Regex("\\s+"), " ").trim()
+            .replace(" ,", ",").replace(" .", ".")
+            .replace(" ?", "?").replace(" !", "!")
     }
 
     private fun isBoilerplate(text: String): Boolean =

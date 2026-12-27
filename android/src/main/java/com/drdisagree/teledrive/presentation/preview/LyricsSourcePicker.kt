@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -90,19 +91,23 @@ internal fun LyricsSourceEntryRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
+            // vc273 point 18c: full, untruncated labels — the row
+            // wraps instead of ellipsising beside the Aa control,
+            // and the sync kind (Word/Line/Plain) rides with the
+            // source on the playing lyrics.
             Text(
-                text = "Lyrics source · Wrong lyrics?",
+                text = "Lyrics source \u00b7 Wrong lyrics?",
                 style = MaterialTheme.typography.labelLarge,
                 color = contentColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                maxLines = 2
             )
             Text(
-                text = picker.originLabel,
+                text = picker.syncKindLabel?.let { kind ->
+                    "${picker.originLabel} \u00b7 $kind"
+                } ?: picker.originLabel,
                 style = MaterialTheme.typography.labelMedium,
                 color = secondaryColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                maxLines = 2
             )
         }
         Icon(
@@ -110,6 +115,43 @@ internal fun LyricsSourceEntryRow(
             contentDescription = "Change lyrics source",
             tint = secondaryColor
         )
+    }
+}
+
+/**
+ * vc273 point 18a: loading with stage words and a spinner — never
+ * a silent empty (purple) screen. Shared by every lyrics surface.
+ */
+@Composable
+internal fun LyricsLoadingMessage(
+    stageLabel: String,
+    contentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 16.dp)
+            .testTag("lyrics-loading"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        androidx.compose.material3.CircularProgressIndicator(
+            color = contentColor,
+            strokeWidth = 2.dp,
+            modifier = Modifier.size(22.dp).padding(end = 12.dp)
+        )
+        Column {
+            Text(
+                text = "Loading lyrics",
+                style = MaterialTheme.typography.bodyLarge,
+                color = contentColor
+            )
+            Text(
+                text = stageLabel,
+                style = MaterialTheme.typography.bodyMedium,
+                color = contentColor.copy(alpha = 0.75f)
+            )
+        }
     }
 }
 
@@ -138,7 +180,7 @@ internal fun LyricsSourcePicker(
             state = listState,
             modifier = Modifier.fillMaxSize()
         ) {
-            item {
+            item(key = "picker-header") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -167,7 +209,7 @@ internal fun LyricsSourcePicker(
             // vc265: Automatic — the app picks the best source and
             // says which one is showing; tapping re-runs the automatic
             // search. Playback never stops for a source switch.
-            item {
+            item(key = "picker-row-1") {
                 PickerRow(
                     label = "Automatic",
                     detail = "Showing ${picker.originLabel}",
@@ -179,7 +221,7 @@ internal fun LyricsSourcePicker(
                 }
             }
             if (picker.allSourcesDisabled) {
-                item {
+                item(key = "picker-row-2") {
                     Text(
                         text = "All online lyrics sources are off in Settings. " +
                             "Turn one on in Settings → Playback → Online lyrics " +
@@ -191,7 +233,7 @@ internal fun LyricsSourcePicker(
                 }
             }
             if (picker.hasFileLyrics) {
-                item {
+                item(key = "picker-row-3") {
                     PickerRow(
                         label = if (picker.fileLyricsIsCurrent) {
                             "▶  From file"
@@ -208,7 +250,7 @@ internal fun LyricsSourcePicker(
                 }
             }
             if (picker.hasCurrentLyrics) {
-                item {
+                item(key = "picker-row-4") {
                     PickerRow(
                         label = "Wrong lyrics — find another",
                         detail = "Never show these lyrics for this song again",
@@ -219,7 +261,7 @@ internal fun LyricsSourcePicker(
                         onClose()
                     }
                 }
-                item {
+                item(key = "picker-row-5") {
                     PickerRow(
                         label = "Search again",
                         detail = "Fresh automatic search for this song",
@@ -232,7 +274,7 @@ internal fun LyricsSourcePicker(
                 }
             }
             if (picker.canUndo) {
-                item {
+                item(key = "picker-row-6") {
                     PickerRow(
                         label = "Undo last change",
                         detail = "Bring back the previous lyrics",
@@ -244,7 +286,7 @@ internal fun LyricsSourcePicker(
                     }
                 }
             }
-            item {
+            item(key = "picker-row-7") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -287,7 +329,7 @@ internal fun LyricsSourcePicker(
                     }
                 }
             }
-            items(picker.sourceOptions) { label ->
+            items(picker.sourceOptions, key = { "source-$it" }) { label ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -328,7 +370,7 @@ internal fun LyricsSourcePicker(
                 }
             }
             if (picker.candidatesLoading) {
-                item {
+                item(key = "picker-row-8") {
                     Text(
                         text = "Searching…",
                         style = MaterialTheme.typography.bodyMedium,
@@ -339,7 +381,7 @@ internal fun LyricsSourcePicker(
             } else if (picker.candidatesSourceLabel != null &&
                 picker.candidates.isEmpty()
             ) {
-                item {
+                item(key = "picker-row-9") {
                     Text(
                         text = "No candidates found. Edit the title or artist " +
                             "above and search again.",
@@ -349,7 +391,7 @@ internal fun LyricsSourcePicker(
                     )
                 }
             }
-            items(picker.candidates) { option ->
+            items(picker.candidates, key = { "candidate-${it.fingerprint}" }) { option ->
                 CandidateRow(
                     option = option,
                     contentColor = contentColor,
@@ -366,7 +408,7 @@ internal fun LyricsSourcePicker(
             // there is nothing to shift otherwise, and a stepper
             // with no song behind it would be a dead control.
             if (onTimingOffsetChange != null && picker.hasCurrentLyrics) {
-                item {
+                item(key = "picker-row-10") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

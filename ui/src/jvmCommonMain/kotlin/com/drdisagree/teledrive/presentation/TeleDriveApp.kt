@@ -359,11 +359,17 @@ private fun MainScaffold(
                 // vc238 item 6: reopen walks the original queue when it is
                 // still remembered (Videos-only stays Videos-only); the
                 // bare fallback fails closed in PreviewViewModel.
+                // vc273 point 15: repeated island title taps must
+                // never stack duplicate full players (each duplicate
+                // is another surface owner for the same player).
+                // launchSingleTop reuses the top preview destination.
                 navController.navigate(
                     com.drdisagree.teledrive.presentation.preview.PreviewQueueMemory
                         .recall(fileId)?.routeFor(fileId)
                         ?: Route.Preview(fileId = fileId)
-                )
+                ) {
+                    launchSingleTop = true
+                }
             }
             onDestinationHandled()
             return@LaunchedEffect

@@ -572,12 +572,21 @@ class BackgroundPlaybackController(
         resetFloatingWindow()
     }
 
-    /** The mini-player visibility predicate, evaluated against live state. */
+    /**
+     * The mini-player visibility predicate, evaluated against live
+     * state. vc273 point 18d: a pending pager target means an
+     * advance just transferred playback to the next file while its
+     * full-player page is still syncing — the island must not pop
+     * over that page (the stale pill over the next song's lyrics).
+     * It returns when the sync consumes the target and the page
+     * either claims the file or the user leaves the player.
+     */
     fun miniPlayerVisible(toggleOn: Boolean): Boolean =
         BackgroundPlaybackPolicy.miniPlayerVisible(
             toggleOn = toggleOn,
             hasParkedPlayback = parked != null,
-            fullPlayerOnScreen = fullPlayerFileId != null
+            fullPlayerOnScreen = fullPlayerFileId != null ||
+                pendingPagerFileId != null
         )
 
     // ---- vc260 slice D: controller-owned queue advance ----
@@ -714,25 +723,52 @@ class BackgroundPlaybackController(
     val hasAdvanceHandler: Boolean get() = advanceHandler != null
 
     fun canAdvanceNext(): Boolean =
-        currentAudioIdentity() != null && advanceHandler?.hasNext?.invoke() == true
+        currentIdentity(audioOnly = false) != null &&
+            advanceHandler?.hasNext?.invoke() == true
 
     fun canAdvancePrevious(): Boolean =
-        currentAudioIdentity() != null &&
+        currentIdentity(audioOnly = false) != null &&
             advanceHandler?.hasPrevious?.invoke() == true
 
     /**
-     * The live audio playback identity: (fileId, player, ended).
+     * The live playback identity: (fileId, player, ended) + isAudio.
      * Active (full player, possibly backgrounded) wins over parked;
      * after a transfer both carry the new file id.
+     *
+     * vc273 point 14: manual Next/Previous include VIDEO — the old
+     * audio-only identity is why the island's video next/prev were
+     * dead pressable buttons (every request returned IGNORED).
+     * FINISHED stays audio-only: video end behaviour (pager step in
+     * the full player, stop when parked) is locked ground.
      */
-    private fun currentAudioIdentity(): Triple<String, Any, Boolean>? {
-        active?.takeIf { it.isAudio }?.let {
-            return Triple(it.fileId, it.player, it.isEnded())
+    private fun currentIdentity(
+        audioOnly: Boolean
+    ): Pair<Triple<String, Any, Boolean>, Boolean>? {
+        // Island context (no full player): the parked record is the
+        // one the buttons act on. Full-player context: active wins.
+        val parkedFirst = fullPlayerFileId == null
+        val records = if (parkedFirst) {
+            listOf(
+                parked?.let {
+                    Triple(it.fileId, it.player, it.isEnded()) to it.isAudio
+                },
+                active?.let {
+                    Triple(it.fileId, it.player, it.isEnded()) to it.isAudio
+                }
+            )
+        } else {
+            listOf(
+                active?.let {
+                    Triple(it.fileId, it.player, it.isEnded()) to it.isAudio
+                },
+                parked?.let {
+                    Triple(it.fileId, it.player, it.isEnded()) to it.isAudio
+                }
+            )
         }
-        parked?.takeIf { it.isAudio }?.let {
-            return Triple(it.fileId, it.player, it.isEnded())
+        return records.firstOrNull {
+            it != null && (!audioOnly || it.second)
         }
-        return null
     }
 
     /** The file id [player] is currently owned for, or null. */
@@ -772,7 +808,9 @@ class BackgroundPlaybackController(
     fun requestAdvance(direction: AdvanceDirection): AdvanceRequestResult {
         val handler = advanceHandler ?: return AdvanceRequestResult.NO_HANDLER
         if (advancePending) return AdvanceRequestResult.ALREADY_PENDING
-        val identity = currentAudioIdentity() ?: return AdvanceRequestResult.IGNORED
+        val identity = currentIdentity(
+            audioOnly = direction == AdvanceDirection.FINISHED
+        )?.first ?: return AdvanceRequestResult.IGNORED
         if (identity.first !in handler.queueFileIds) {
             return AdvanceRequestResult.IGNORED
         }
@@ -880,7 +918,7 @@ class BackgroundPlaybackController(
         // warming it is wasted network (bug-hunt H1).
         if (!handler.queueAutoplay()) return
         val preResolve = handler.preResolveNext ?: return
-        if (currentAudioIdentity() == null) return
+        if (currentIdentity(audioOnly = true) == null) return
         preResolveJob?.cancel()
         preResolveJob = guardScope.launch {
             try {

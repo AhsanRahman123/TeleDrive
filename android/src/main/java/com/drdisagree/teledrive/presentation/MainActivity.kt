@@ -1305,7 +1305,11 @@ internal fun IslandPlayer(
             )
         }
     }
-    var expanded by remember(parked.fileId) { mutableStateOf(false) }
+    // vc273 points 3/14: expanded is NOT keyed on the file — a
+    // track/video change from the expanded card stays expanded.
+    // The island leaves composition entirely when playback stops,
+    // so a fresh session still starts as the pill.
+    var expanded by remember { mutableStateOf(false) }
     var customizeOpen by remember(parked.fileId) {
         mutableStateOf(false)
     }
@@ -1364,12 +1368,26 @@ internal fun IslandPlayer(
     var durationMs by remember(parked) {
         mutableLongStateOf(parked.durationMs())
     }
+    // vc273 point 14: the video's real aspect (portrait clips were
+    // tiny in a fixed 16:9 box with thick black bars) and whether
+    // it is buffering (first expanded frame was pure black).
+    var videoAspect by remember(parked) { mutableStateOf(16f / 9f) }
+    var videoBuffering by remember(parked) { mutableStateOf(false) }
     LaunchedEffect(parked) {
         while (true) {
             playing = parked.isPlaying()
             positionMs = parked.currentPositionMs().coerceAtLeast(0L)
             durationMs = parked.durationMs()
-            kotlinx.coroutines.delay(500L)
+            videoBuffering = parked.isBuffering()
+            (parked.player as? ExoPlayer)?.videoSize?.let { size ->
+                if (size.width > 0 && size.height > 0) {
+                    videoAspect = (size.width.toFloat() / size.height)
+                        .coerceIn(9f / 16f, 21f / 9f)
+                }
+            }
+            // 250 ms: seek time must read truthfully, not stuck at
+            // 0:00 / jumping in half-second steps on short clips.
+            kotlinx.coroutines.delay(250L)
         }
     }
     // vc270 crash seam, kept: the island video surface detaches
@@ -1884,51 +1902,93 @@ internal fun IslandPlayer(
                 }
                 if (islandTabEffective == "media") {
                     if (videoPlayer != null && islandSurfaceBound) {
-                        Box(
+                        // vc273 point 14: the box takes the video's
+                        // real aspect (capped height), centred — a
+                        // portrait clip fills its box instead of
+                        // sitting tiny between thick black bars. The
+                        // poster thumbnail sits behind a transparent
+                        // shutter, so the first expanded frame is the
+                        // poster, never pure black; buffering shows
+                        // its spinner over the poster.
+                        BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                .heightIn(max = 190.dp)
-                                .aspectRatio(16f / 9f)
-                                .clip(
-                                    androidx.compose.foundation.shape
-                                        .RoundedCornerShape(16.dp)
-                                )
-                                .background(ComposeColor.Black)
-                                .clickable { returnToFullPlayer() }
-                                .semantics {
-                                    contentDescription =
-                                        "Open full player"
-                                }
-                                .testTag("island-video-surface")
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            AndroidView(
-                                factory = { viewContext ->
-                                    (android.view.LayoutInflater.from(viewContext)
-                                        .inflate(
-                                            com.drdisagree.teledrive.R.layout
-                                                .player_view_texture,
-                                            null
-                                        ) as PlayerView).apply {
-                                        useController = false
-                                        player = videoPlayer
-                                        setShutterBackgroundColor(
-                                            android.graphics.Color.BLACK
-                                        )
-                                    }
-                                },
-                                update = { view ->
-                                    if (view.player !== videoPlayer) {
-                                        view.player = videoPlayer
-                                    }
-                                },
-                                onRelease = { view ->
-                                    if (view.player === videoPlayer) {
-                                        view.player = null
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize()
+                            val videoHeight = minOf(
+                                190.dp, maxWidth / videoAspect
                             )
+                            val videoWidth = videoHeight * videoAspect
+                            Box(
+                                modifier = Modifier
+                                    .width(videoWidth)
+                                    .height(videoHeight)
+                                    .clip(
+                                        androidx.compose.foundation.shape
+                                            .RoundedCornerShape(16.dp)
+                                    )
+                                    .background(ComposeColor.Black)
+                                    .clickable { returnToFullPlayer() }
+                                    .semantics {
+                                        contentDescription =
+                                            "Open full player"
+                                    }
+                                    .testTag("island-video-surface"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                coil3.compose.AsyncImage(
+                                    model = com.drdisagree.teledrive
+                                        .core.media.ThumbnailModel(
+                                            parked.fileId, 0L
+                                        ),
+                                    contentDescription = null,
+                                    contentScale = androidx.compose.ui
+                                        .layout.ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                AndroidView(
+                                    factory = { viewContext ->
+                                        (android.view.LayoutInflater
+                                            .from(viewContext)
+                                            .inflate(
+                                                com.drdisagree.teledrive
+                                                    .R.layout
+                                                    .player_view_texture,
+                                                null
+                                            ) as PlayerView).apply {
+                                            useController = false
+                                            player = videoPlayer
+                                            setShutterBackgroundColor(
+                                                android.graphics.Color
+                                                    .TRANSPARENT
+                                            )
+                                        }
+                                    },
+                                    update = { view ->
+                                        if (view.player !== videoPlayer) {
+                                            view.player = videoPlayer
+                                        }
+                                    },
+                                    onRelease = { view ->
+                                        if (view.player === videoPlayer) {
+                                            view.player = null
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (videoBuffering) {
+                                    androidx.compose.material3
+                                        .CircularProgressIndicator(
+                                            color = ComposeColor.White,
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .testTag(
+                                                    "island-video-buffering"
+                                                )
+                                        )
+                                }
+                            }
                         }
                     }
                     if (!(islandCompactCard && customizeOpen)) {
@@ -1998,15 +2058,22 @@ internal fun IslandPlayer(
                                     style = MaterialTheme.typography
                                         .titleMedium,
                                     color = fg,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = islandTitleArtist(parked.title).second
-                                        ?: if (parked.isAudio) {
-                                            if (durationMs <= 0L) "Preparing\u2026" else "Tap to open"
+                                        ?: if (durationMs <= 0L) {
+                                            "Preparing\u2026"
+                                        } else if (parked.isAudio) {
+                                            miniSeekDurationLabel(
+                                                miniSeekDurationMs(durationMs)
+                                            )
                                         } else {
-                                            "Video · tap to open"
+                                            "Video \u00b7 " +
+                                                miniSeekDurationLabel(
+                                                    miniSeekDurationMs(durationMs)
+                                                )
                                         },
                                     style = MaterialTheme.typography
                                         .labelMedium,
@@ -2100,14 +2167,25 @@ internal fun IslandPlayer(
                                 modifier = Modifier.size(32.dp)
                             )
                         }
+                        // vc273 point 14: no-next is greyed with
+                        // its reason, never a dead pressable.
+                        val islandCanNext = controller.canAdvanceNext()
                         IconButton(
                             onClick = {
                                 controller.requestNext()
                                 playing = parked.isPlaying()
                             },
+                            enabled = islandCanNext,
                             modifier = Modifier.size(
                                 if (islandCompactCard) 40.dp else 52.dp
                             )
+                                .semantics {
+                                    contentDescription = if (islandCanNext) {
+                                        "Next"
+                                    } else {
+                                        "Next unavailable: last in queue"
+                                    }
+                                }
                                 .testTag("mini-player-next")
                         ) {
                             Icon(
@@ -2115,7 +2193,9 @@ internal fun IslandPlayer(
                                 contentDescription = stringResource(
                                     Res.string.preview_next
                                 ),
-                                tint = fg,
+                                tint = fg.copy(
+                                    alpha = if (islandCanNext) 1f else 0.35f
+                                ),
                                 modifier = Modifier.size(30.dp)
                             )
                         }
@@ -3725,12 +3805,22 @@ internal fun MiniPlayerBar(
             // vc265: Next — missing in vc263 (previous/pause/close
             // only). Same controller advance the notification and
             // background engine use, so identity follows the queue.
+            val miniCanNext = controller.canAdvanceNext()
             IconButton(
                 onClick = {
                     controller.requestNext()
                     playing = parked.isPlaying()
                 },
-                modifier = Modifier.testTag("mini-player-next")
+                enabled = miniCanNext,
+                modifier = Modifier
+                    .semantics {
+                        contentDescription = if (miniCanNext) {
+                            "Next"
+                        } else {
+                            "Next unavailable: last in queue"
+                        }
+                    }
+                    .testTag("mini-player-next")
             ) {
                 Icon(
                     imageVector = Icons.Filled.SkipNext,

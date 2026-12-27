@@ -3538,11 +3538,9 @@ private fun LyricsSheetContent(
                 }
             }
             when (state) {
-                LyricsState.Idle, LyricsState.Loading -> Text(
-                    text = stringResource(Res.string.player_lyrics_loading),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = lyricsSecondary,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+                LyricsState.Idle, LyricsState.Loading -> LyricsLoadingMessage(
+                    stageLabel = pickerState.loadingStageLabel,
+                    contentColor = lyricsContent
                 )
 
                 LyricsState.None -> Text(
@@ -3858,11 +3856,13 @@ internal fun LyricsLines(
                         // near-black (content colour, full alpha);
                         // past/future are grey as a group.
                         val baseStyle = MaterialTheme.typography.bodyLarge
+                        // vc273 point 18c: shared base size x his
+                        // Aa scale, same in every style.
                         val lineStyle = baseStyle.copy(
                             fontWeight = androidx.compose.ui.text.font
                                 .FontWeight.SemiBold,
-                            fontSize = baseStyle.fontSize * textScale,
-                            lineHeight = baseStyle.lineHeight * textScale
+                            fontSize = lyricsFontSizeSp(textScale).sp,
+                            lineHeight = lyricsLineHeightSp(textScale).sp
                         )
                         // vc270: every active synced line sweeps —
                         // word-timed by word, line-synced across
@@ -3920,26 +3920,21 @@ internal fun LyricsLines(
                     }
                 }
             }
-        }
-        // vc258: draggable scrollbar on the lyrics list; grabbing it
-        // pauses auto-follow exactly like a user drag, and the
-        // Back-to-current-line pill below restores following.
-        DesktopVerticalScrollbar(
-            state = listState,
-            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
-            onUserDragStart = { follow = lyricsFollowOnUserScroll(follow) }
-        )
+            // vc273 point 18d: return chip in layout under the
+            // list, never overlaid on a lyric line.
         // The return affordance: shown only while the user holds the
         // scroll (pure predicate in LyricsState.kt, unit-tested).
-        if (lyricsShouldShowReturnToCurrentLine(follow, content.synced, activeIndex)) {
+            if (lyricsShouldShowReturnToCurrentLine(follow, content.synced, activeIndex)) {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
             Surface(
                 onClick = { follow = lyricsFollowOnReturnToCurrentLine(follow) },
                 shape = MaterialTheme.shapes.extraLarge,
                 color = playerSurfaceColor(tokens, playerTheme),
                 contentColor = lyricsContent,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 12.dp)
+                modifier = Modifier.padding(vertical = 8.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -3957,7 +3952,17 @@ internal fun LyricsLines(
                     )
                 }
             }
+                }
+            }
         }
+        // vc258: draggable scrollbar on the lyrics list; grabbing it
+        // pauses auto-follow exactly like a user drag, and the
+        // Back-to-current-line pill below restores following.
+        DesktopVerticalScrollbar(
+            state = listState,
+            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+            onUserDragStart = { follow = lyricsFollowOnUserScroll(follow) }
+        )
     }
 }
 
@@ -4142,10 +4147,8 @@ private fun UnsyncedLyricsLines(
             Text(
                 text = interaction.selectableText,
                 style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = MaterialTheme.typography.bodyLarge.fontSize *
-                        textScale,
-                    lineHeight = MaterialTheme.typography.bodyLarge
-                        .lineHeight * textScale
+                    fontSize = lyricsFontSizeSp(textScale).sp,
+                    lineHeight = lyricsLineHeightSp(textScale).sp
                 ),
                 color = lyricsContent,
                 modifier = Modifier
