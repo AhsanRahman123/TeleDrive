@@ -927,6 +927,9 @@ internal fun TransferIsland(
     var lastCompleted by remember { mutableIntStateOf(-1) }
     var expanded by remember { mutableStateOf(false) }
     var hiddenBySwipe by remember { mutableStateOf(false) }
+    // Auto-pop collapses after 4s only if untouched; a
+    // finger on the card holds it open.
+    var popInteracted by remember { mutableStateOf(false) }
     LaunchedEffect(summary.completedHistoryCount, summary.hasUnfinishedWork) {
         if (!summary.hasUnfinishedWork &&
             summary.completedHistoryCount > 0 &&
@@ -951,8 +954,9 @@ internal fun TransferIsland(
         if (summary.badgeCount > lastBadge) {
             hiddenBySwipe = false
             expanded = true
+            popInteracted = false
             kotlinx.coroutines.delay(4_000L)
-            expanded = false
+            if (!popInteracted) expanded = false
         }
         lastBadge = summary.badgeCount
     }
@@ -1001,7 +1005,7 @@ internal fun TransferIsland(
                 modifier = Modifier
                     .height(islandSettings.pillThicknessDp.dp)
                     .islandGestures(
-                        onTap = { expanded = true },
+                        onTap = { popInteracted = true; expanded = true },
                         onDragEnd = { _, dragY ->
                             if (dragY < -40f) hiddenBySwipe = true
                         }
@@ -1096,7 +1100,10 @@ internal fun TransferIsland(
                         textAlign = TextAlign.Center
                     )
                     IconButton(
-                        onClick = { expanded = false },
+                        onClick = {
+                            popInteracted = true
+                            expanded = false
+                        },
                         modifier = Modifier.size(40.dp)
                             .testTag("transfer-island-collapse")
                     ) {
@@ -1151,7 +1158,10 @@ internal fun TransferIsland(
                                 .RoundedCornerShape(50.dp)
                         )
                         .background(accent)
-                        .clickable { onOpenTransfers() }
+                        .clickable {
+                            popInteracted = true
+                            onOpenTransfers()
+                        }
                         .padding(horizontal = 18.dp, vertical = 10.dp)
                         .testTag("transfer-island-open")
                 )

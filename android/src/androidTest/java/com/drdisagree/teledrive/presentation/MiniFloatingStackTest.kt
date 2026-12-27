@@ -3,6 +3,7 @@ package com.drdisagree.teledrive.presentation
 import android.content.res.Configuration
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,6 +36,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
@@ -733,7 +735,30 @@ class MiniFloatingStackTest {
                 onOpenTransfers = { transfersOpened++ }
             )
         }
-        composeRule.onNodeWithTag("island-transfer-badge", useUnmergedTree = true).assertIsDisplayed()
+        // Guardian fix: transfer already live at first
+        // compose auto-pops expanded transfers, transiently:
+        // persisted preferredPage stays media, bubble hidden
+        // while expanded (no detached circle outside card).
+        composeRule.onNodeWithTag("island-expanded")
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("island-transfers-tab")
+            .assertIsDisplayed()
+        composeRule.onAllNodesWithTag("island-bubble")
+            .assertCountEquals(0)
+        assertEquals(
+            "media",
+            com.drdisagree.teledrive.presentation.island
+                .IslandSettingsStore.settings.value.preferredPage
+        )
+        // Collapse restores remembered media page + bubble.
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-pill")
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag(
+            "island-transfer-badge", useUnmergedTree = true
+        ).assertIsDisplayed()
         composeRule.onNodeWithTag("island-pill")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
@@ -778,6 +803,14 @@ class MiniFloatingStackTest {
             IslandPlayer(controller = controller, playerStyle = "ARC",
                 onOpen = {}, transferSummary = summary)
         }
+        // Auto-pop expanded transfers; bubble collapsed-only.
+        composeRule.onNodeWithTag("island-transfers-tab")
+            .assertIsDisplayed()
+        composeRule.onAllNodesWithTag("island-bubble")
+            .assertCountEquals(0)
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
         // vc271: satellite bubble present beside the pill.
         composeRule.onNodeWithTag("island-bubble", useUnmergedTree = true)
             .assertIsDisplayed()
@@ -827,16 +860,23 @@ class MiniFloatingStackTest {
         composeRule.setContent {
             TransferIsland(summary = summary, onOpenTransfers = { opened++ })
         }
+        // Guardian fix: already live at first compose
+        // auto-pops expanded; collapse shows the pill;
+        // tap expands again (vc270 tap only navigated, a
+        // visible no-op on Transfers = dead pill).
+        composeRule.onNodeWithTag("transfer-island-expanded")
+            .assertIsDisplayed()
+        saveIslandScreenshot("island-transfer-expanded.png")
+        composeRule.onNodeWithTag("transfer-island-collapse")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("transfer-island").assertIsDisplayed()
         saveIslandScreenshot("island-transfer.png")
-        // vc271: tap expands first (vc270 tap only navigated,
-        // a visible no-op on the Transfers screen = dead pill).
         composeRule.onNodeWithTag("transfer-island")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("transfer-island-expanded")
             .assertIsDisplayed()
-        saveIslandScreenshot("island-transfer-expanded.png")
         assertEquals(0, opened)
         composeRule.onNodeWithTag("transfer-island-open")
             .performTouchInput { click(center) }
@@ -1140,6 +1180,12 @@ class MiniFloatingStackTest {
         )
 
     private fun resetIslandSettings() {
+        // Customize scroll is kept across reopen by design;
+        // reset it between tests so order cannot leak.
+        IslandCustomizeScroll.portraitState
+            .dispatchRawDelta(-100_000f)
+        IslandCustomizeScroll.landscapeState
+            .dispatchRawDelta(-100_000f)
         val context = androidx.test.platform.app
             .InstrumentationRegistry.getInstrumentation()
             .targetContext
@@ -1154,12 +1200,23 @@ class MiniFloatingStackTest {
     }
 
     /**
-     * Guardian fix: REAL full-screen composition (production
-     * IslandReservedShell, S23 proportions 360x806dp portrait /
-     * 806x360 landscape), Files + Transfers headers readable
-     * below pill AND expanded card, light + dark, drawn notch.
-     * Replaces the old replica-padding test.
+     * Guardian fix (vc272 round 2): production
+     * IslandReservedShell at S23 proportions (360x806dp
+     * portrait / 806x360 landscape) over the REAL header
+     * component the app screens use (Material3 TopAppBar,
+     * 64dp, title + Search action, Files/Gallery/Search/
+     * Transfers geometry) below a 24dp status/notch zone.
+     * TeleDriveApp itself needs Koin session + onboarding
+     * (no alt login in the emulator, session-broken dialog),
+     * so the header component + shell are the real seams
+     * under test here; cold-start screenshots cover the
+     * real app launch. Assertions: pill AND expanded card
+     * sit BELOW the header bar (no overlap, inverted
+     * assertion removed), Search stays tappable in both
+     * states, bubble collapsed-only, landscape card bottom
+     * inside 360dp with volume + transfer strip visible.
      */
+    @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
     @Test
     fun islandReservedShellFullScreenS23() {
         resetIslandSettings()
@@ -1168,6 +1225,7 @@ class MiniFloatingStackTest {
         var landscape by mutableStateOf(false)
         var dark by mutableStateOf(false)
         var header by mutableStateOf("Files")
+        var searchTaps by mutableStateOf(0)
         composeRule.setContent {
             MaterialTheme(
                 colorScheme = if (dark) {
@@ -1210,48 +1268,67 @@ class MiniFloatingStackTest {
                                 .Column(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        // Landscape side notch
-                                        // gets its own margin:
-                                        // list text never sits
-                                        // under the drawn notch.
-                                        .padding(
-                                            start = if (landscape) {
-                                                40.dp
-                                            } else {
-                                                16.dp
-                                            },
-                                            end = 16.dp,
-                                            top = 16.dp,
-                                            bottom = 16.dp
-                                        )
                                 ) {
-                                    androidx.compose.material3.Text(
-                                        text = header,
-                                        style = MaterialTheme
-                                            .typography
-                                            .headlineMedium,
-                                        color = MaterialTheme
-                                            .colorScheme
-                                            .onBackground,
+                                    // Status/notch zone the
+                                    // real TopAppBar inset
+                                    // occupies in the app.
+                                    Box(
                                         modifier = Modifier
-                                            .testTag("screen-header")
+                                            .fillMaxWidth()
+                                            .height(24.dp)
                                     )
-                                    androidx.compose.material3.Text(
-                                        text = "Search files",
-                                        color = MaterialTheme
-                                            .colorScheme
-                                            .onBackground,
-                                        modifier = Modifier
-                                            .testTag("screen-search")
-                                    )
-                                    repeat(8) { index ->
+                                    androidx.compose.material3
+                                        .TopAppBar(
+                                            title = {
+                                                androidx.compose
+                                                    .material3.Text(
+                                                        text = header,
+                                                        modifier =
+                                                            Modifier
+                                                                .testTag(
+                                                                    "screen-header"
+                                                                )
+                                                    )
+                                            },
+                                            actions = {
+                                                androidx.compose
+                                                    .material3.Text(
+                                                        text = "Search",
+                                                        modifier =
+                                                            Modifier
+                                                                .clickable {
+                                                                    searchTaps++
+                                                                }
+                                                                .padding(12.dp)
+                                                                .testTag(
+                                                                    "screen-search"
+                                                                )
+                                                    )
+                                            },
+                                            modifier = Modifier
+                                                .testTag(
+                                                    "screen-topbar"
+                                                )
+                                        )
+                                    repeat(12) { index ->
                                         androidx.compose.material3
                                             .Text(
                                                 text =
                                                     "file-$index.zip",
                                                 color = MaterialTheme
                                                     .colorScheme
-                                                    .onBackground
+                                                    .onBackground,
+                                                modifier = Modifier
+                                                    .padding(
+                                                        start = if (
+                                                            landscape
+                                                        ) {
+                                                            40.dp
+                                                        } else {
+                                                            16.dp
+                                                        },
+                                                        top = 6.dp
+                                                    )
                                             )
                                     }
                                 }
@@ -1284,89 +1361,110 @@ class MiniFloatingStackTest {
             }
         }
         composeRule.waitForIdle()
-        val density = 1f // S23Config pins Density(1f): px == dp
         fun bounds(tag: String) = composeRule.onNodeWithTag(tag)
             .fetchSemanticsNode().boundsInRoot
-        // Portrait light: pill above header, no overlap,
-        // bubble contained inside 360dp.
-        composeRule.onNodeWithTag("screen-header")
+        fun assertNoHeaderOverlap(islandTag: String) {
+            val bar = bounds("screen-topbar")
+            val island = bounds(islandTag)
+            assertTrue(
+                "$islandTag below header bar: island=$island " +
+                    "bar=$bar",
+                island.top >= bar.bottom - 1f
+            )
+            val search = bounds("screen-search")
+            assertTrue(
+                "search clear of $islandTag: search=$search " +
+                    "island=$island",
+                search.bottom <= island.top + 1f
+            )
+            composeRule.onNodeWithTag("screen-header")
+                .assertIsDisplayed()
+            composeRule.onNodeWithTag("screen-search")
+                .assertIsDisplayed()
+        }
+        // Transfer live at first compose: auto-pop expanded
+        // transfers BELOW the header, bubble hidden, Search
+        // tappable while the card is open.
+        composeRule.onNodeWithTag("island-expanded")
             .assertIsDisplayed()
-        // vc272 overlay: content full height, header at top
-        // under the floating pill (no reserved band).
-        assertTrue(
-            "header full-height under overlay pill",
-            bounds("screen-header").top <
-                bounds("island-pill").bottom
-        )
+        composeRule.onNodeWithTag("island-transfers-tab")
+            .assertIsDisplayed()
+        composeRule.onAllNodesWithTag("island-bubble")
+            .assertCountEquals(0)
+        assertNoHeaderOverlap("island-expanded")
+        composeRule.onNodeWithTag("screen-search")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertEquals(1, searchTaps)
+        saveIslandScreenshot("s23-portrait-expanded-light.png")
+        // Collapse: pill + bubble below header, Search
+        // tappable, bubble contained inside 360dp.
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-pill")
+            .assertIsDisplayed()
+        assertNoHeaderOverlap("island-pill")
         assertTrue(
             "bubble inside 360dp",
-            bounds("island-bubble").right <= 360f * density + 1f
+            bounds("island-bubble").right <= 361f
         )
         assertTrue(
             "pill clear of notch",
             bounds("island-pill").top >=
-                bounds("drawn-notch").bottom - 2f ||
-                bounds("island-pill").top > 20f * density
+                bounds("drawn-notch").bottom - 2f
         )
+        composeRule.onNodeWithTag("screen-search")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertEquals(2, searchTaps)
         saveIslandScreenshot("s23-portrait-files-light.png")
-        // Expanded card still reserves: header pushed, readable.
+        // Dark + Transfers header, expanded media card.
+        dark = true
+        header = "Transfers"
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-pill")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-expanded")
             .assertIsDisplayed()
-        assertTrue(
-            "header full-height under overlay card",
-            bounds("screen-header").top <
-                bounds("island-expanded").bottom
-        )
-        saveIslandScreenshot("s23-portrait-expanded-light.png")
+        composeRule.onNodeWithTag("island-play-pause")
+            .assertIsDisplayed()
+        composeRule.onAllNodesWithTag("island-bubble")
+            .assertCountEquals(0)
+        assertNoHeaderOverlap("island-expanded")
+        saveIslandScreenshot("s23-portrait-transfers-dark.png")
+        // Landscape: collapse to pill below header, then
+        // expanded card fits 360dp height, header clear,
+        // volume + transfer strip visible, no bubble.
         composeRule.onNodeWithTag("island-collapse-handle")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
-        // Dark + Transfers header.
-        dark = true
-        header = "Transfers"
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("screen-header")
-            .assertIsDisplayed()
-        saveIslandScreenshot("s23-portrait-transfers-dark.png")
-        // Landscape: side notch, header readable.
         landscape = true
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-pill")
             .assertIsDisplayed()
-        assertTrue(
-            "landscape header full-height under overlay",
-            bounds("screen-header").top <
-                bounds("island-pill").bottom
-        )
+        assertNoHeaderOverlap("island-pill")
         saveIslandScreenshot("s23-landscape-transfers-dark.png")
         composeRule.onNodeWithTag("island-pill")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-expanded")
             .assertIsDisplayed()
-        // No row clips inside the 360dp landscape height:
-        // card bottom inside, volume + transfer strip shown.
+        assertNoHeaderOverlap("island-expanded")
         assertTrue(
-            "landscape card inside 360dp",
-            bounds("island-expanded").bottom <=
-                360f * density + 1f
+            "landscape card inside 360dp: " +
+                bounds("island-expanded"),
+            bounds("island-expanded").bottom <= 361f
         )
         assertTrue(
             "landscape card inside 806dp width: " +
                 bounds("island-expanded"),
             bounds("island-expanded").left >= -1f &&
-                bounds("island-expanded").right <=
-                806f * density + 1f
+                bounds("island-expanded").right <= 807f
         )
-        assertTrue(
-            "landscape bubble inside 806dp width: " +
-                bounds("island-bubble"),
-            bounds("island-bubble").right <=
-                806f * density + 1f
-        )
+        composeRule.onAllNodesWithTag("island-bubble")
+            .assertCountEquals(0)
         composeRule.onNodeWithTag("island-volume")
             .assertIsDisplayed()
         composeRule.onNodeWithTag("island-transfers")
@@ -1395,19 +1493,25 @@ class MiniFloatingStackTest {
             }
         }
         composeRule.waitForIdle()
-        // Bubble itself, by coordinates.
+        // Auto-pop expanded transfers; no detached bubble.
+        composeRule.onNodeWithTag("island-transfers-tab")
+            .assertIsDisplayed()
+        composeRule.onAllNodesWithTag("island-bubble")
+            .assertCountEquals(0)
+        // Collapse: bubble beside pill, tap it by
+        // coordinates -> expanded transfers again.
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-bubble")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-transfers-tab")
             .assertIsDisplayed()
-        // Bubble again returns to media.
-        composeRule.onNodeWithTag("island-bubble")
-            .performTouchInput { click(center) }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("island-play-pause")
-            .assertIsDisplayed()
-        // Card BODY swipe (not handle) switches both ways.
+        composeRule.onAllNodesWithTag("island-bubble")
+            .assertCountEquals(0)
+        // Card BODY swipe (not handle) switches both ways:
+        // transfers -> media -> transfers -> media.
         composeRule.onNodeWithTag("island-expanded")
             .performTouchInput {
                 swipe(
@@ -1417,13 +1521,24 @@ class MiniFloatingStackTest {
                 )
             }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("island-transfers-tab")
+        composeRule.onNodeWithTag("island-play-pause")
             .assertIsDisplayed()
         composeRule.onNodeWithTag("island-expanded")
             .performTouchInput {
                 swipe(
                     Offset(width * 0.15f, height * 0.30f),
                     Offset(width * 0.85f, height * 0.30f),
+                    250L
+                )
+            }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-transfers-tab")
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("island-expanded")
+            .performTouchInput {
+                swipe(
+                    Offset(width * 0.85f, height * 0.30f),
+                    Offset(width * 0.15f, height * 0.30f),
                     250L
                 )
             }
@@ -1449,6 +1564,12 @@ class MiniFloatingStackTest {
                 }
             }
         }
+        composeRule.waitForIdle()
+        // Already live at first compose: auto-pop expanded.
+        composeRule.onNodeWithTag("transfer-island-expanded")
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("transfer-island-collapse")
+            .performTouchInput { click(center) }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("transfer-island")
             .performTouchInput { swipeUp() }
@@ -1691,6 +1812,15 @@ class MiniFloatingStackTest {
               }
             }
         }
+        // Auto-pop expanded transfers, bubble hidden;
+        // collapse + pill tap returns remembered media.
+        composeRule.onNodeWithTag("island-transfers-tab")
+            .assertIsDisplayed()
+        composeRule.onAllNodesWithTag("island-bubble")
+            .assertCountEquals(0)
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-pill")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
@@ -1699,12 +1829,15 @@ class MiniFloatingStackTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-customize-panel")
             .assertIsDisplayed()
+        composeRule.onAllNodesWithTag("island-bubble")
+            .assertCountEquals(0)
         saveIslandScreenshot("customize-portrait.png")
         val store = com.drdisagree.teledrive.presentation
             .island.IslandSettingsStore
         // Every slider by coordinate tap at 75%.
         for (tag in listOf(
-            "island-set-thickness", "island-set-margin",
+            "island-set-thickness", "island-set-pillwidth",
+            "island-set-margin",
             "island-set-corner", "island-set-offset",
             "island-set-bounce", "island-set-speed",
             "island-set-autocollapse"
@@ -1717,6 +1850,11 @@ class MiniFloatingStackTest {
             composeRule.waitForIdle()
         }
         assertTrue(store.settings.value.pillThicknessDp > 50f)
+        assertTrue(
+            "pill length slider tap: " +
+                store.settings.value.pillWidthDp,
+            store.settings.value.pillWidthDp > 240f
+        )
         assertTrue(store.settings.value.cardMarginDp > 12f)
         // Appearance visibly flips.
         composeRule.onNodeWithTag("island-set-appearance")
@@ -1941,9 +2079,10 @@ class MiniFloatingStackTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("transfer-island")
-            .performTouchInput { click(center) }
-        composeRule.waitForIdle()
+        // Auto-pop expanded beside the list (fixture seam;
+        // real transfer proof is device-only, named in gate).
+        composeRule.onNodeWithTag("transfer-island-expanded")
+            .assertIsDisplayed()
         for ((transferred, pct) in listOf(
             100L to "10%", 500L to "50%", 900L to "90%"
         )) {
@@ -2235,6 +2374,498 @@ class MiniFloatingStackTest {
                     player.release()
                 }
         }
+    }
+
+    /**
+     * Guardian fix: auto-pop is transient and page memory
+     * survives it + restart. Already-live at first compose
+     * pops; collapse restores remembered media; his own
+     * pill swipe persists transfers across a fresh compose
+     * (restart); a later transfer start pops again without
+     * overwriting the persisted page.
+     */
+    @Test
+    fun islandAutoPopTransientAndRestartMemory() {
+        resetIslandSettings()
+        val controller = BackgroundPlaybackController()
+            .also { fakeParked(it) }
+        var summary by mutableStateOf<
+            com.drdisagree.teledrive.presentation.transfers
+                .TransferBubbleSummary?
+            >(islandSummary(100, 1000))
+        var generation by mutableStateOf(0)
+        val store = com.drdisagree.teledrive.presentation
+            .island.IslandSettingsStore
+        composeRule.setContent {
+            MaterialTheme {
+                Box(
+                    modifier = Modifier.size(DpSize(360.dp, 806.dp))
+                ) {
+                    androidx.compose.runtime.key(generation) {
+                        IslandPlayer(
+                            controller = controller,
+                            playerStyle = "",
+                            onOpen = {},
+                            transferSummary = summary,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        // Already live at first compose: expanded transfers,
+        // persisted page untouched.
+        composeRule.onNodeWithTag("island-transfers-tab")
+            .assertIsDisplayed()
+        assertEquals("media", store.settings.value.preferredPage)
+        saveIslandScreenshot("island-autopop-transfers.png")
+        // Collapse restores remembered media pill + card.
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-pill")
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("Test Song", substring = true)
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-play-pause")
+            .assertIsDisplayed()
+        // His own pill swipe persists transfers; fresh
+        // compose (restart) restores it with no transfer.
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        summary = null
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { swipeLeft() }
+        composeRule.waitForIdle()
+        assertEquals(
+            "transfers", store.settings.value.preferredPage
+        )
+        generation++
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-pill")
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-transfers-tab")
+            .assertIsDisplayed()
+        // Back to media by his swipe, then a transfer START
+        // transition pops transfers transiently again.
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { swipeRight() }
+        composeRule.waitForIdle()
+        assertEquals("media", store.settings.value.preferredPage)
+        summary = islandSummary(200, 1000)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-transfers-tab")
+            .assertIsDisplayed()
+        assertEquals("media", store.settings.value.preferredPage)
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Test Song", substring = true)
+            .assertIsDisplayed()
+        resetIslandSettings()
+    }
+
+    /**
+     * Guardian fix: customize by FINGER. Pill-length slider
+     * coordinate tap + multi-step drag changes the real
+     * pill width; colour swatch coordinate tap applies
+     * CUSTOM and persists in prefs; multi-step finger
+     * swipes (never performScrollTo) scroll the panel to
+     * its bottom in portrait + landscape; scroll position
+     * kept on reopen; collapse closes the panel.
+     */
+    @Test
+    fun islandCustomizeFingerScrollPillLengthSwatches() {
+        resetIslandSettings()
+        val controller = BackgroundPlaybackController()
+            .also { fakeParked(it) }
+        var landscape by mutableStateOf(false)
+        val store = com.drdisagree.teledrive.presentation
+            .island.IslandSettingsStore
+        composeRule.setContent {
+            MaterialTheme {
+              S23Config(landscape) {
+                Box(
+                    modifier = Modifier.size(
+                        if (landscape) {
+                            DpSize(806.dp, 360.dp)
+                        } else {
+                            DpSize(360.dp, 806.dp)
+                        }
+                    ).background(MaterialTheme.colorScheme.background)
+                ) {
+                    IslandReservedShell(
+                        islandPresent = true,
+                        hidden = false,
+                        verticalOffsetDp = 6f,
+                        dampingRatio = 0.68f,
+                        stiffness = 380f,
+                        island = {
+                            IslandPlayer(
+                                controller = controller,
+                                playerStyle = "",
+                                onOpen = {}
+                            )
+                        },
+                        content = {
+                            androidx.compose.foundation.layout
+                                .Column(
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(88.dp)
+                                            .padding(
+                                                start = 16.dp,
+                                                top = 40.dp
+                                            )
+                                    ) {
+                                        androidx.compose.material3
+                                            .Text(
+                                                text = "Files",
+                                                style = MaterialTheme
+                                                    .typography
+                                                    .headlineMedium
+                                            )
+                                    }
+                                    repeat(10) { index ->
+                                        androidx.compose.material3
+                                            .Text(
+                                                text = "file-$index.zip",
+                                                modifier = Modifier
+                                                    .padding(
+                                                        start = 16.dp,
+                                                        top = 6.dp
+                                                    )
+                                            )
+                                    }
+                                }
+                        }
+                    )
+                }
+              }
+            }
+        }
+        fun bounds(tag: String) = composeRule.onNodeWithTag(tag)
+            .fetchSemanticsNode().boundsInRoot
+        fun insidePanel(tag: String): Boolean {
+            val panel = bounds("island-customize-panel")
+            val node = bounds(tag)
+            return node.top >= panel.top - 1f &&
+                node.bottom <= panel.bottom + 1f
+        }
+        fun fingerSwipePanelUp() {
+            composeRule.onNodeWithTag("island-customize-panel")
+                .performTouchInput {
+                    down(Offset(width * 0.5f, height * 0.85f))
+                    moveBy(Offset(0f, -height * 0.2f))
+                    moveBy(Offset(0f, -height * 0.2f))
+                    moveBy(Offset(0f, -height * 0.2f))
+                    up()
+                }
+            composeRule.waitForIdle()
+        }
+        composeRule.waitForIdle()
+        val pillWidthBefore = bounds("island-pill").width
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-customize")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-customize-panel")
+            .assertIsDisplayed()
+        // Pill length: coordinate tap at 75%.
+        composeRule.onNodeWithTag("island-set-pillwidth")
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("island-set-pillwidth")
+            .performTouchInput {
+                click(Offset(width * 0.75f, height / 2f))
+            }
+        composeRule.waitForIdle()
+        val tappedWidth = store.settings.value.pillWidthDp
+        assertTrue(
+            "pill length tap: $tappedWidth", tappedWidth > 240f
+        )
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertTrue(
+            "pill really longer: before=$pillWidthBefore " +
+                "after=${bounds("island-pill").width}",
+            bounds("island-pill").width > pillWidthBefore + 30f
+        )
+        // Multi-step finger drag back down the slider.
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-customize")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-set-pillwidth")
+            .performTouchInput {
+                down(Offset(width * 0.75f, height / 2f))
+                moveBy(Offset(-width * 0.15f, 0f))
+                moveBy(Offset(-width * 0.15f, 0f))
+                moveBy(Offset(-width * 0.15f, 0f))
+                up()
+            }
+        composeRule.waitForIdle()
+        val draggedWidth = store.settings.value.pillWidthDp
+        assertTrue(
+            "pill length drag: $draggedWidth vs tap $tappedWidth",
+            draggedWidth < tappedWidth - 40f &&
+                draggedWidth < 220f
+        )
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertTrue(
+            "pill really shorter: ${bounds("island-pill").width}",
+            bounds("island-pill").width < 210f
+        )
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-customize")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        // Colour swatch by coordinates (finger-scroll to it).
+        val swatchTag = "island-swatch-background-4293467747"
+        var guard = 0
+        while (!insidePanel(swatchTag) && guard < 12) {
+            fingerSwipePanelUp()
+            guard++
+        }
+        assertTrue("swatch reached by finger", insidePanel(swatchTag))
+        composeRule.onNodeWithTag(swatchTag)
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertEquals(
+            com.drdisagree.teledrive.presentation.island
+                .IslandAppearance.CUSTOM,
+            store.settings.value.appearance
+        )
+        assertEquals(
+            4293467747L, store.settings.value.backgroundArgb
+        )
+        val prefsJson = androidx.test.platform.app
+            .InstrumentationRegistry.getInstrumentation()
+            .targetContext
+            .getSharedPreferences(
+                "island_settings_vc271",
+                android.content.Context.MODE_PRIVATE
+            ).getString("settings_json", "") ?: ""
+        assertTrue(
+            "swatch colour persisted: $prefsJson",
+            prefsJson.contains("4293467747") &&
+                prefsJson.contains("CUSTOM")
+        )
+        saveIslandScreenshot("customize-swatch-custom.png")
+        // Finger-scroll to the very bottom, portrait.
+        guard = 0
+        while (!insidePanel("island-set-reset") && guard < 25) {
+            fingerSwipePanelUp()
+            guard++
+        }
+        assertTrue(
+            "customize bottom by finger portrait",
+            insidePanel("island-set-reset") &&
+                insidePanel("island-set-export") &&
+                insidePanel("island-set-import")
+        )
+        composeRule.onNodeWithTag("island-set-reset")
+            .assertIsDisplayed()
+        composeRule.onAllNodesWithTag("island-bubble")
+            .assertCountEquals(0)
+        saveIslandScreenshot("customize-bottom-portrait.png")
+        // Scroll position kept on reopen.
+        composeRule.onNodeWithTag("island-customize")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-customize-panel")
+            .assertDoesNotExist()
+        composeRule.onNodeWithTag("island-customize")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertTrue(
+            "scroll kept on reopen",
+            insidePanel("island-set-reset")
+        )
+        // Collapse closes the panel; next expand is compact.
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-pill")
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-customize-panel")
+            .assertDoesNotExist()
+        composeRule.onNodeWithTag("island-play-pause")
+            .assertIsDisplayed()
+        // Landscape bottom by finger, card inside 360dp.
+        landscape = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-customize")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-customize-panel")
+            .assertIsDisplayed()
+        guard = 0
+        while (!insidePanel("island-set-reset") && guard < 40) {
+            fingerSwipePanelUp()
+            guard++
+        }
+        assertTrue(
+            "customize bottom by finger landscape",
+            insidePanel("island-set-reset") &&
+                insidePanel("island-set-export")
+        )
+        assertTrue(
+            "landscape customize card inside 360dp: " +
+                bounds("island-expanded"),
+            bounds("island-expanded").bottom <= 361f
+        )
+        saveIslandScreenshot("customize-bottom-landscape.png")
+        resetIslandSettings()
+    }
+
+    /**
+     * Guardian fix: hidden state is a small dot with arrow
+     * only — no text box, no band, header/content unmoved —
+     * and a coordinate tap on the dot itself reveals.
+     */
+    @Test
+    fun islandHiddenDotScreenshotAndTapReveal() {
+        resetIslandSettings()
+        val controller = BackgroundPlaybackController()
+            .also { fakeParked(it) }
+        composeRule.setContent {
+            MaterialTheme {
+              S23Config(false) {
+                Box(
+                    modifier = Modifier.size(DpSize(360.dp, 806.dp))
+                        .background(MaterialTheme.colorScheme.background)
+                ) {
+                    IslandReservedShell(
+                        islandPresent = true,
+                        hidden = false,
+                        verticalOffsetDp = 6f,
+                        dampingRatio = 0.68f,
+                        stiffness = 380f,
+                        island = {
+                            if (controller.miniBarHidden) {
+                                MiniPlayerShowPill(
+                                    controller = controller,
+                                    navVisible = false
+                                )
+                            } else {
+                                IslandPlayer(
+                                    controller = controller,
+                                    playerStyle = "",
+                                    onOpen = {}
+                                )
+                            }
+                        },
+                        content = {
+                            androidx.compose.foundation.layout
+                                .Column(
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(88.dp)
+                                            .padding(
+                                                start = 16.dp,
+                                                top = 40.dp
+                                            )
+                                    ) {
+                                        androidx.compose.material3
+                                            .Text(
+                                                text = "Files",
+                                                style = MaterialTheme
+                                                    .typography
+                                                    .headlineMedium,
+                                                modifier = Modifier
+                                                    .testTag(
+                                                        "dot-screen-header"
+                                                    )
+                                            )
+                                    }
+                                    repeat(10) { index ->
+                                        androidx.compose.material3
+                                            .Text(
+                                                text = "file-$index.zip",
+                                                modifier = Modifier
+                                                    .padding(
+                                                        start = 16.dp,
+                                                        top = 6.dp
+                                                    )
+                                            )
+                                    }
+                                }
+                        }
+                    )
+                }
+              }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-pill")
+            .assertIsDisplayed()
+        val headerBefore = composeRule
+            .onNodeWithTag("dot-screen-header")
+            .fetchSemanticsNode().boundsInRoot
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { swipeUp() }
+        composeRule.waitForIdle()
+        assertTrue(controller.miniBarHidden)
+        composeRule.onNodeWithTag("island-hidden-dot")
+            .assertIsDisplayed()
+        val dot = composeRule.onNodeWithTag("island-hidden-dot")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "dot is small: $dot",
+            dot.width in 30f..40f && dot.height in 30f..40f
+        )
+        assertTrue(
+            "dot below header zone: $dot",
+            dot.top >= 88f
+        )
+        composeRule.onAllNodesWithText("Show player")
+            .assertCountEquals(0)
+        val headerAfter = composeRule
+            .onNodeWithTag("dot-screen-header")
+            .fetchSemanticsNode().boundsInRoot
+        assertEquals(headerBefore.top, headerAfter.top, 1f)
+        assertEquals(headerBefore.bottom, headerAfter.bottom, 1f)
+        saveIslandScreenshot("island-hidden-dot.png")
+        // Coordinate tap on the dot itself reveals.
+        composeRule.onNodeWithTag("island-hidden-dot")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        assertTrue(!controller.miniBarHidden)
+        composeRule.onNodeWithTag("island-pill")
+            .assertIsDisplayed()
+        composeRule.onAllNodesWithTag("island-hidden-dot")
+            .assertCountEquals(0)
     }
 
     /** Evidence screenshots land in Pictures/island-evidence
