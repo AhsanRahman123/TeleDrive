@@ -811,9 +811,9 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-collapse-handle")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
-        // vc271: satellite bubble present beside the pill.
-        composeRule.onNodeWithTag("island-bubble", useUnmergedTree = true)
-            .assertIsDisplayed()
+        // vc273 extra 9: satellite bubble REMOVED, one island.
+        composeRule.onAllNodesWithTag("island-bubble")
+            .assertCountEquals(0)
         composeRule.onNodeWithTag("island-pill")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
@@ -1406,9 +1406,11 @@ class MiniFloatingStackTest {
             .assertIsDisplayed()
         assertNoHeaderOverlap("island-pill")
         assertTrue(
-            "bubble inside 360dp",
-            bounds("island-bubble").right <= 361f
+            "pill inside 360dp, no satellite bubble",
+            bounds("island-pill").right <= 361f
         )
+        composeRule.onAllNodesWithTag("island-bubble")
+            .assertCountEquals(0)
         assertTrue(
             "pill clear of notch",
             bounds("island-pill").top >=
@@ -1498,12 +1500,17 @@ class MiniFloatingStackTest {
             .assertIsDisplayed()
         composeRule.onAllNodesWithTag("island-bubble")
             .assertCountEquals(0)
-        // Collapse: bubble beside pill, tap it by
-        // coordinates -> expanded transfers again.
+        // Collapse: no satellite bubble (vc273); pill tap
+        // expands, transfers dot opens transfers again.
         composeRule.onNodeWithTag("island-collapse-handle")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("island-bubble")
+        composeRule.onAllNodesWithTag("island-bubble")
+            .assertCountEquals(0)
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-dot-transfers")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-transfers-tab")
@@ -1870,7 +1877,7 @@ class MiniFloatingStackTest {
         saveIslandScreenshot("customize-material-appearance.png")
         // Every toggle.
         for (tag in listOf(
-            "island-set-albumtint", "island-set-bubble",
+            "island-set-albumtint",
             "island-set-haptics", "island-set-hidelandscape",
             "island-set-media", "island-set-transfers",
             "island-set-sleep"
@@ -2850,9 +2857,17 @@ class MiniFloatingStackTest {
             .assertIsDisplayed()
         val dot = composeRule.onNodeWithTag("island-hidden-dot")
             .fetchSemanticsNode().boundsInRoot
+        // vc273 point 8: 48dp tap area, tiny 10dp visual dot.
         assertTrue(
-            "dot is small: $dot",
-            dot.width in 30f..40f && dot.height in 30f..40f
+            "dot tap area kept: $dot",
+            dot.width in 44f..52f && dot.height in 44f..52f
+        )
+        val dotVisual = composeRule
+            .onNodeWithTag("island-hidden-dot-visual")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "dot visual is tiny: $dotVisual",
+            dotVisual.width <= 14f && dotVisual.height <= 14f
         )
         assertTrue(
             "dot below header zone: $dot",

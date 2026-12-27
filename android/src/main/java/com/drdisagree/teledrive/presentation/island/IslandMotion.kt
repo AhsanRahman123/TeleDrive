@@ -1,0 +1,182 @@
+package com.drdisagree.teledrive.presentation.island
+
+/**
+ * vc273 island motion/state pure logic: idle auto-close,
+ * slider-vs-page-swipe ownership, expanded-card metrics,
+ * slider readouts, word-safe titles. No Compose/Android.
+ */
+
+/**
+ * Idle-only auto-close (point 9). Any touch, drag, scroll,
+ * slider move or song change calls [touch] and restarts the
+ * clock; the card closes only after a full idle window.
+ * Customize-open and TalkBack hold it open (vc272 behaviour).
+ */
+class IslandIdleClock(private val startMillis: Long) {
+    private var lastTouchMillis: Long = startMillis
+
+    fun touch(nowMillis: Long) {
+        lastTouchMillis = nowMillis
+    }
+
+    fun shouldClose(
+        nowMillis: Long,
+        autoCollapseSeconds: Int,
+        expanded: Boolean,
+        customizeOpen: Boolean,
+        talkBackOn: Boolean
+    ): Boolean {
+        if (!expanded || customizeOpen || talkBackOn) return false
+        if (autoCollapseSeconds <= 0) return false
+        return nowMillis - lastTouchMillis >=
+            autoCollapseSeconds * 1_000L
+    }
+
+    /** Milliseconds left before idle close; -1 = never. */
+    fun remainingMillis(
+        nowMillis: Long,
+        autoCollapseSeconds: Int
+    ): Long {
+        if (autoCollapseSeconds <= 0) return -1L
+        return (autoCollapseSeconds * 1_000L -
+            (nowMillis - lastTouchMillis)).coerceAtLeast(0L)
+    }
+}
+
+/**
+ * Slider ownership (point 6): a seek/volume/customize slider
+ * that received the finger-down owns the whole gesture; the
+ * card body observer must not flip the page for that gesture,
+ * however slow or fast the drag. A later gesture that starts
+ * outside any slider may swipe the page.
+ */
+class IslandGestureOwnership {
+    private var sliderDownAtMillis: Long = Long.MIN_VALUE
+
+    fun onSliderDown(nowMillis: Long) {
+        sliderDownAtMillis = nowMillis
+    }
+
+    /** True when the body swipe starting at [gestureStartMillis]
+     * may flip the page (no slider claimed this gesture). */
+    fun bodySwipeAllowed(gestureStartMillis: Long): Boolean =
+        sliderDownAtMillis < gestureStartMillis
+}
+
+/**
+ * Expanded stays expanded (point 3): track change (prev/next/
+ * auto-advance) never collapses the card or closes customize;
+ * it only restarts the idle clock.
+ */
+data class IslandExpansion(
+    val expanded: Boolean = false,
+    val customizeOpen: Boolean = false
+) {
+    fun onTrackChanged(): IslandExpansion = this
+    fun onCollapse(): IslandExpansion =
+        IslandExpansion(expanded = false, customizeOpen = false)
+    fun onExpand(): IslandExpansion = copy(expanded = true)
+}
+
+/** Expanded-card size metrics (point 7). Content scales with
+ * [scalePercent]; tap targets never go below 40dp. */
+data class IslandCardMetrics(
+    val widthDp: Float,
+    val maxHeightDp: Float,
+    val transportDp: Float,
+    val playDp: Float,
+    val artworkDp: Float,
+    val seekRowDp: Float,
+    val titleSp: Float,
+    val horizontalPaddingDp: Float
+)
+
+fun islandCardMetrics(
+    screenWidthDp: Float,
+    screenHeightDp: Float,
+    cardMarginDp: Float,
+    cardWidthPercent: Float,
+    cardScalePercent: Float,
+    compact: Boolean
+): IslandCardMetrics {
+    val scale = cardScalePercent.coerceIn(60f, 100f) / 100f
+    val available = (screenWidthDp - cardMarginDp * 2f)
+        .coerceAtLeast(160f)
+    val width = (available *
+        cardWidthPercent.coerceIn(55f, 100f) / 100f)
+        .coerceIn(176f, 560f)
+    val baseMaxHeight = if (compact) {
+        (screenHeightDp - 108f).coerceIn(220f, 340f)
+    } else {
+        560f
+    }
+    return IslandCardMetrics(
+        widthDp = width,
+        maxHeightDp = (baseMaxHeight * (0.7f + 0.3f * scale))
+            .coerceAtLeast(200f),
+        transportDp = maxOf(40f, (if (compact) 40f else 52f) * scale),
+        playDp = maxOf(44f, (if (compact) 48f else 60f) * scale),
+        artworkDp = maxOf(32f, (if (compact) 36f else 44f) * scale),
+        seekRowDp = maxOf(32f, 40f * scale),
+        titleSp = maxOf(13f, 16f * scale),
+        horizontalPaddingDp = maxOf(10f, 16f * scale)
+    )
+}
+
+/** Hidden-state dot (point 8): tiny visual, full tap area. */
+object IslandHiddenDot {
+    const val VISUAL_DP = 10f
+    const val TAP_DP = 48f
+}
+
+/** Live numeric readout with unit (point 12). */
+fun islandSliderReadout(
+    value: Float,
+    unit: String,
+    decimals: Int = 0
+): String {
+    val number = if (decimals <= 0) {
+        value.toInt().toString()
+    } else {
+        "%.${decimals}f".format(value)
+    }
+    return if (unit.isEmpty()) number else "$number$unit"
+}
+
+/** Auto-collapse readout: 0 reads as Off, never a bare 0. */
+fun islandAutoCollapseReadout(seconds: Int): String =
+    if (seconds <= 0) "Off" else "${seconds}s"
+
+/**
+ * Word-safe shortening (extras): never cut mid-word. Returns
+ * whole words plus an ellipsis, or the text unchanged.
+ */
+fun islandEllipsizeWords(text: String, maxChars: Int): String {
+    val clean = text.trim()
+    if (clean.length <= maxChars) return clean
+    if (maxChars < 4) return clean.take(maxChars)
+    val budget = maxChars - 1 // room for the ellipsis
+    val cut = clean.take(budget)
+    val lastSpace = cut.lastIndexOf(' ')
+    val head = if (lastSpace > budget / 3) {
+        cut.substring(0, lastSpace)
+    } else {
+        cut
+    }.trimEnd(' ', '-', ',', '·')
+    return "$head\u2026"
+}
+
+/**
+ * Process-wide slider-ownership registry: every island slider
+ * (seek, volume, customize, picker) registers its finger-down
+ * here; the card body-swipe observer consults it before
+ * flipping the page. One island, one registry.
+ */
+object IslandSliderOwnership {
+    val ownership = IslandGestureOwnership()
+    fun sliderDown(nowMillis: Long = System.currentTimeMillis()) {
+        ownership.onSliderDown(nowMillis)
+    }
+    fun bodySwipeAllowed(gestureStartMillis: Long): Boolean =
+        ownership.bodySwipeAllowed(gestureStartMillis)
+}

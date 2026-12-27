@@ -80,11 +80,11 @@ fun resolveIsland(
         add(primary)
         sorted.forEach { if (it.kind != primary) add(it.kind) }
     }.filter { it != IslandActivityKind.FINISH_ALERT || it == primary }
-    val bubble = if (bubbleEnabled) {
-        pages.firstOrNull { it != primary }
-    } else {
-        null
-    }
+    // vc273 extra 9: satellite bubble REMOVED — one island.
+    // bubbleEnabled is kept only so old stored settings and
+    // imports still parse; it never produces a bubble again.
+    @Suppress("UNUSED_EXPRESSION") bubbleEnabled
+    val bubble: IslandActivityKind? = null
     val mode = when {
         expanded -> IslandMode.EXPANDED
         primary == IslandActivityKind.FINISH_ALERT -> IslandMode.WIDE
@@ -135,7 +135,16 @@ data class IslandSettings(
     val bouncePercent: Float = 32f,
     val speedMultiplier: Float = 1f,
     val autoCollapseSeconds: Int = 8,
-    val bubbleEnabled: Boolean = true,
+    val bubbleEnabled: Boolean = false,
+    // vc273: liquid transparency (cheap alpha, no blur),
+    // expanded-card size, per-element colours, recents.
+    val opacityPercent: Float = 100f,
+    val cardWidthPercent: Float = 100f,
+    val cardScalePercent: Float = 100f,
+    val dotArgb: Long = 0xFF111111L,
+    val progressArgb: Long = 0xFF3F51B5L,
+    val buttonsArgb: Long = 0xFF3F51B5L,
+    val recentColorsCsv: String = "",
     val hapticsEnabled: Boolean = true,
     val hideInLandscape: Boolean = false,
     val mediaActivityEnabled: Boolean = true,
@@ -152,17 +161,45 @@ data class IslandSettings(
         verticalOffsetDp = verticalOffsetDp.coerceIn(0f, 24f),
         bouncePercent = bouncePercent.coerceIn(0f, 90f),
         speedMultiplier = speedMultiplier.coerceIn(0.5f, 2.5f),
-        autoCollapseSeconds = autoCollapseSeconds.coerceIn(0, 60)
+        autoCollapseSeconds = autoCollapseSeconds.coerceIn(0, 60),
+        opacityPercent = opacityPercent.coerceIn(35f, 100f),
+        cardWidthPercent = cardWidthPercent.coerceIn(55f, 100f),
+        cardScalePercent = cardScalePercent.coerceIn(60f, 100f),
+        bubbleEnabled = false
     )
 
-    /** Spring damping from bounce: 0% bounce = critically damped. */
-    val dampingRatio: Float
-        get() = (1f - bouncePercent.coerceIn(0f, 90f) / 100f)
-            .coerceIn(0.35f, 1f)
+    /** Recent picker colours, most recent first. */
+    val recentColors: List<Long>
+        get() = recentColorsCsv.split(',')
+            .mapNotNull { it.trim().toLongOrNull() }
 
-    /** Spring stiffness from speed (plan base 380). */
+    fun withRecent(color: Long): IslandSettings = copy(
+        recentColorsCsv = islandPushRecent(recentColors, color)
+            .joinToString(",")
+    )
+
+    /**
+     * Spring damping from bounce (vc273 point 2): extremes
+     * must FEEL different. 0% = critically damped (no
+     * overshoot at all); 90% = damping 0.235, a clear visible
+     * overshoot like Material Island's resting spring.
+     * vc272 clamped at 0.35 and the morph read the same.
+     */
+    val dampingRatio: Float
+        get() = (1f - bouncePercent.coerceIn(0f, 90f) / 100f * 0.85f)
+            .coerceIn(0.2f, 1f)
+
+    /**
+     * Spring stiffness from speed (vc273 point 2): exponential
+     * map so the ends are unmistakable — 0.5x is a slow soft
+     * morph (~105), 1x is the reference 380, 2.5x snaps
+     * (~1950). vc272's linear 190..950 read as one speed.
+     */
     val stiffness: Float
-        get() = 380f * speedMultiplier.coerceIn(0.5f, 2.5f)
+        get() {
+            val m = speedMultiplier.coerceIn(0.5f, 2.5f)
+            return 380f * Math.pow(m.toDouble(), 1.8).toFloat()
+        }
 
     fun toJson(): String = buildString {
         append("{")
@@ -188,7 +225,14 @@ data class IslandSettings(
         append("\"hideInLandscape\":$hideInLandscape,")
         append("\"mediaActivityEnabled\":$mediaActivityEnabled,")
         append("\"transfersActivityEnabled\":$transfersActivityEnabled,")
-        append("\"sleepTimerEnabled\":$sleepTimerEnabled")
+        append("\"sleepTimerEnabled\":$sleepTimerEnabled,")
+        append("\"opacityPercent\":$opacityPercent,")
+        append("\"cardWidthPercent\":$cardWidthPercent,")
+        append("\"cardScalePercent\":$cardScalePercent,")
+        append("\"dotArgb\":$dotArgb,")
+        append("\"progressArgb\":$progressArgb,")
+        append("\"buttonsArgb\":$buttonsArgb,")
+        append("\"recentColorsCsv\":\"$recentColorsCsv\"")
         append("}")
     }
 
@@ -210,7 +254,10 @@ data class IslandSettings(
                 "bubbleEnabled", "hapticsEnabled",
                 "hideInLandscape", "mediaActivityEnabled", "pillWidthDp",
                 "backgroundArgb", "preferredPage",
-                "transfersActivityEnabled", "sleepTimerEnabled"
+                "transfersActivityEnabled", "sleepTimerEnabled",
+                "opacityPercent", "cardWidthPercent",
+                "cardScalePercent", "dotArgb", "progressArgb",
+                "buttonsArgb", "recentColorsCsv"
             )
             val trimmed = json.trim()
             if (!trimmed.startsWith("{") ||
@@ -302,7 +349,27 @@ data class IslandSettings(
                 ),
                 sleepTimerEnabled = boolOf(
                     "sleepTimerEnabled", DEFAULT.sleepTimerEnabled
-                )
+                ),
+                opacityPercent = floatOf(
+                    "opacityPercent", DEFAULT.opacityPercent
+                ),
+                cardWidthPercent = floatOf(
+                    "cardWidthPercent", DEFAULT.cardWidthPercent
+                ),
+                cardScalePercent = floatOf(
+                    "cardScalePercent", DEFAULT.cardScalePercent
+                ),
+                dotArgb = longOf("dotArgb", DEFAULT.dotArgb),
+                progressArgb = longOf(
+                    "progressArgb", DEFAULT.progressArgb
+                ),
+                buttonsArgb = longOf(
+                    "buttonsArgb", DEFAULT.buttonsArgb
+                ),
+                recentColorsCsv = Regex(
+                    "\"recentColorsCsv\"\\s*:\\s*\"([0-9,\\-]*)\""
+                ).find(json)?.groupValues?.get(1)
+                    ?: DEFAULT.recentColorsCsv
             ).clamped()
         }
     }
@@ -312,7 +379,11 @@ data class IslandSettings(
 /** vc272 resolved island colours (ARGB). White-based first. */
 data class IslandColors(
     val background: Long, val tint: Long, val accent: Long,
-    val text: Long, val outline: Long
+    val text: Long, val outline: Long,
+    // vc273 per-element: dot / progress / buttons. Presets
+    // derive them; CUSTOM uses his picked colours.
+    val dot: Long = text, val progress: Long = accent,
+    val buttons: Long = accent
 )
 fun islandColors(s: IslandSettings): IslandColors = when (s.appearance) {
     IslandAppearance.WHITE -> IslandColors(
@@ -324,7 +395,8 @@ fun islandColors(s: IslandSettings): IslandColors = when (s.appearance) {
     IslandAppearance.AMOLED -> IslandColors(
         0xFF000000L, 0xFF1A1A1AL, 0xFFFFFFFFL, 0xFFFFFFFFL, 0xFF444444L)
     IslandAppearance.CUSTOM -> IslandColors(
-        s.backgroundArgb, s.tintArgb, s.accentArgb, s.textArgb, s.outlineArgb)
+        s.backgroundArgb, s.tintArgb, s.accentArgb, s.textArgb,
+        s.outlineArgb, s.dotArgb, s.progressArgb, s.buttonsArgb)
 }
 
 /**
