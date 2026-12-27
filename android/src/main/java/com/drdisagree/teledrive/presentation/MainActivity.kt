@@ -949,6 +949,9 @@ internal fun TransferIsland(
         ),
         shadowElevation = 8.dp,
         modifier = modifier
+            // Landscape: surface capped at 560dp and centred
+            // by the shell Box, never stretched past content.
+            .widthIn(max = 560.dp)
             .padding(horizontal = islandSettings.cardMarginDp.dp)
             .animateContentSize(
                 animationSpec = spring(
@@ -1028,11 +1031,6 @@ internal fun TransferIsland(
         } else {
             Column(
                 modifier = Modifier
-                    // Landscape: card surface stretches with
-                    // the row; content column stays centred
-                    // at its 560dp cap, never left-stuck with
-                    // empty black on the right.
-                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .widthIn(max = 560.dp)
                     .padding(horizontal = 18.dp, vertical = 14.dp)
@@ -1486,7 +1484,11 @@ internal fun IslandPlayer(
         modifier = Modifier
             // Card/pill + bubble share the row width: at
             // 360dp the bubble can never push off-screen.
-            .weight(1f)
+            // Landscape: surface capped at 560dp (fill=false)
+            // so the centred row never leaves empty card
+            // space right of the 560dp content column.
+            .weight(1f, fill = false)
+            .widthIn(max = 560.dp)
             .animateContentSize(
                 animationSpec = spring(
                     dampingRatio = islandSettings.dampingRatio,
