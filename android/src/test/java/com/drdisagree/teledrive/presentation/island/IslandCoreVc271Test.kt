@@ -10,7 +10,7 @@ import org.junit.Test
 class IslandCoreVc271Test {
 
     @Test
-    fun mediaPlusTransferMediaPillTransferBubble() {
+    fun mediaPlusTransferMediaPillNoSatelliteBubble() {
         val resolved = resolveIsland(
             listOf(
                 IslandActivity(IslandActivityKind.TRANSFERS, 1),
@@ -19,7 +19,9 @@ class IslandCoreVc271Test {
         )
         assertEquals(IslandMode.COMPACT, resolved.mode)
         assertEquals(IslandActivityKind.MEDIA, resolved.primary)
-        assertEquals(IslandActivityKind.TRANSFERS, resolved.bubble)
+        // vc273 extra 9: satellite bubble removed, one island;
+        // transfers stays reachable as the second page.
+        assertNull(resolved.bubble)
         assertEquals(
             listOf(IslandActivityKind.MEDIA, IslandActivityKind.TRANSFERS),
             resolved.pages
@@ -27,7 +29,7 @@ class IslandCoreVc271Test {
     }
 
     @Test
-    fun tappedBubbleBecomesPreferredPrimary() {
+    fun preferredPageBecomesPrimaryNoBubble() {
         val resolved = resolveIsland(
             listOf(
                 IslandActivity(IslandActivityKind.MEDIA, 1),
@@ -38,7 +40,11 @@ class IslandCoreVc271Test {
         )
         assertEquals(IslandMode.EXPANDED, resolved.mode)
         assertEquals(IslandActivityKind.TRANSFERS, resolved.primary)
-        assertEquals(IslandActivityKind.MEDIA, resolved.bubble)
+        assertNull(resolved.bubble)
+        assertEquals(
+            listOf(IslandActivityKind.TRANSFERS, IslandActivityKind.MEDIA),
+            resolved.pages
+        )
     }
 
     @Test

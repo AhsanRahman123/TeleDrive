@@ -11,8 +11,9 @@ import org.junit.Test
  * vc231 — the swipe-release decision and the duration policy, pinned
  * pure: past 35% of the card's width always dismisses, a fast fling
  * in the drag direction dismisses with less travel, everything else
- * snaps back; plain messages get the standard short duration and
- * only action messages get the longer one.
+ * snaps back; plain messages get the standard short duration;
+ * vc273 extra 5: action messages are Short too, so stale
+ * transfer words never linger as current state.
  */
 class SwipeDismissPolicyTest {
 
@@ -50,8 +51,8 @@ class SwipeDismissPolicyTest {
     }
 
     @Test
-    fun `plain messages are short, action messages are long`() {
+    fun `plain and action messages are both short, never stale`() {
         assertEquals(SnackbarDuration.Short, snackbarDurationFor(hasAction = false))
-        assertEquals(SnackbarDuration.Long, snackbarDurationFor(hasAction = true))
+        assertEquals(SnackbarDuration.Short, snackbarDurationFor(hasAction = true))
     }
 }
