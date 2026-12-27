@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation
 
+import android.content.res.Configuration
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -20,11 +22,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -75,6 +79,30 @@ class MiniFloatingStackTest {
     @Before
     fun resetIslandSettingsBeforeEach() {
         resetIslandSettings()
+    }
+
+    /** S23 proportions as real Configuration (720x1612px = 360x806dp). */
+    @androidx.compose.runtime.Composable
+    private fun S23Config(
+        landscape: Boolean,
+        content: @androidx.compose.runtime.Composable () -> Unit
+    ) {
+        val base = LocalConfiguration.current
+        CompositionLocalProvider(
+            LocalConfiguration provides Configuration(base).apply {
+                if (landscape) {
+                    orientation =
+                        Configuration.ORIENTATION_LANDSCAPE
+                    screenWidthDp = 806
+                    screenHeightDp = 360
+                } else {
+                    orientation =
+                        Configuration.ORIENTATION_PORTRAIT
+                    screenWidthDp = 360
+                    screenHeightDp = 806
+                }
+            }
+        ) { content() }
     }
 
     private fun fakeParked(
@@ -1134,6 +1162,7 @@ class MiniFloatingStackTest {
                     androidx.compose.material3.lightColorScheme()
                 }
             ) {
+              S23Config(landscape) {
                 Box(
                     modifier = Modifier
                         .size(
@@ -1215,6 +1244,7 @@ class MiniFloatingStackTest {
                             .testTag("drawn-notch")
                     )
                 }
+              }
             }
         }
         composeRule.waitForIdle()
@@ -1278,6 +1308,17 @@ class MiniFloatingStackTest {
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-expanded")
+            .assertIsDisplayed()
+        // No row clips inside the 360dp landscape height:
+        // card bottom inside, volume + transfer strip shown.
+        assertTrue(
+            "landscape card inside 360dp",
+            bounds("island-expanded").bottom <=
+                360f * density + 1f
+        )
+        composeRule.onNodeWithTag("island-volume")
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("island-transfers")
             .assertIsDisplayed()
         saveIslandScreenshot("s23-landscape-expanded-dark.png")
     }
@@ -1559,6 +1600,7 @@ class MiniFloatingStackTest {
         var landscape by mutableStateOf(false)
         composeRule.setContent {
             MaterialTheme {
+              S23Config(landscape) {
                 Box(
                     modifier = Modifier.size(
                         if (landscape) {
@@ -1576,6 +1618,7 @@ class MiniFloatingStackTest {
                         modifier = Modifier.align(Alignment.TopCenter)
                     )
                 }
+              }
             }
         }
         composeRule.onNodeWithTag("island-pill")
@@ -1716,6 +1759,15 @@ class MiniFloatingStackTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-set-reset")
             .assertIsDisplayed()
+        // Close by the same Customize control (coordinates).
+        composeRule.onNodeWithTag("island-customize")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-customize-panel")
+            .assertDoesNotExist()
+        composeRule.onNodeWithTag("island-volume")
+            .assertIsDisplayed()
+        saveIslandScreenshot("customize-closed-landscape.png")
         resetIslandSettings()
     }
 

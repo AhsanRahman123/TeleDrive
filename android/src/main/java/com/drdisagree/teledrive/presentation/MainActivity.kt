@@ -1447,6 +1447,15 @@ internal fun IslandPlayer(
             else -> "media"
         }
     }
+    // vc271 guardian fix: landscape (S23 806x360dp) card is
+    // compact so no row clips inside the height cap.
+    val islandCompactCard =
+        androidx.compose.ui.platform.LocalConfiguration.current
+            .let {
+                it.orientation ==
+                    Configuration.ORIENTATION_LANDSCAPE ||
+                    it.screenHeightDp in 1 until 500
+            }
     Row(
         verticalAlignment = Alignment.Top,
         horizontalArrangement = androidx.compose.foundation.layout
@@ -1621,13 +1630,8 @@ internal fun IslandPlayer(
                         onAnyInteraction = { interactionTick++ }
                     )
                     .heightIn(
-                        max = if (
-                            androidx.compose.ui.platform
-                                .LocalConfiguration.current
-                                .orientation ==
-                                Configuration.ORIENTATION_LANDSCAPE
-                        ) {
-                            320.dp
+                        max = if (islandCompactCard) {
+                            340.dp
                         } else {
                             560.dp
                         }
@@ -1642,7 +1646,7 @@ internal fun IslandPlayer(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(32.dp)
+                        .height(if (islandCompactCard) 24.dp else 32.dp)
                         .clickable { expanded = false }
                         .semantics {
                             contentDescription = "Collapse player island"
@@ -1780,7 +1784,14 @@ internal fun IslandPlayer(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(
+                                horizontal = 16.dp,
+                                vertical = if (islandCompactCard) {
+                                    2.dp
+                                } else {
+                                    8.dp
+                                }
+                            ),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
@@ -1796,7 +1807,13 @@ internal fun IslandPlayer(
                         ) {
                             if (videoPlayer == null) {
                                 Box(
-                                    modifier = Modifier.size(44.dp)
+                                    modifier = Modifier.size(
+                                            if (islandCompactCard) {
+                                                36.dp
+                                            } else {
+                                                44.dp
+                                            }
+                                        )
                                         .clip(
                                             androidx.compose.foundation.shape
                                                 .CircleShape
@@ -1881,7 +1898,9 @@ internal fun IslandPlayer(
                                 }
                                 playing = parked.isPlaying()
                             },
-                            modifier = Modifier.size(52.dp)
+                            modifier = Modifier.size(
+                                if (islandCompactCard) 44.dp else 52.dp
+                            )
                                 .testTag("mini-player-prev")
                         ) {
                             Icon(
@@ -1904,7 +1923,9 @@ internal fun IslandPlayer(
                                 }
                                 playing = parked.isPlaying()
                             },
-                            modifier = Modifier.size(60.dp)
+                            modifier = Modifier.size(
+                                if (islandCompactCard) 52.dp else 60.dp
+                            )
                                 .clip(
                                     androidx.compose.foundation.shape
                                         .CircleShape
@@ -1931,7 +1952,9 @@ internal fun IslandPlayer(
                                 controller.requestNext()
                                 playing = parked.isPlaying()
                             },
-                            modifier = Modifier.size(52.dp)
+                            modifier = Modifier.size(
+                                if (islandCompactCard) 44.dp else 52.dp
+                            )
                                 .testTag("mini-player-next")
                         ) {
                             Icon(
@@ -1944,83 +1967,87 @@ internal fun IslandPlayer(
                             )
                         }
                     }
-                    IslandWavySeek(
-                        positionMs = positionMs,
-                        rawDurationMs = durationMs,
-                        playing = playing,
-                        onSeekTo = { target -> parked.seekToMs(target) },
-                        resetKey = parked,
-                        onScrubbing = {
-                            lastSliderMs =
-                                System.currentTimeMillis()
-                        }
-                    )
-                    var islandVolume by remember(parked) {
-                        mutableFloatStateOf(
-                            parked.volume().coerceIn(0f, 1f)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 2.dp)
-                            .testTag("island-volume"),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Volume",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = ComposeColor.White
-                                .copy(alpha = 0.8f),
-                            maxLines = 1
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Slider(
-                            value = islandVolume,
-                            onValueChange = { value ->
+                    // Compact + customize: panel gets the
+                    // height; seek/volume return on close.
+                    if (!(islandCompactCard && customizeOpen)) {
+                        IslandWavySeek(
+                            positionMs = positionMs,
+                            rawDurationMs = durationMs,
+                            playing = playing,
+                            onSeekTo = { target -> parked.seekToMs(target) },
+                            resetKey = parked,
+                            onScrubbing = {
                                 lastSliderMs =
                                     System.currentTimeMillis()
-                                islandVolume = value
-                                parked.setVolume(value.coerceIn(0f, 1f))
-                            },
-                            valueRange = 0f..1f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = ComposeColor.White,
-                                activeTrackColor = ComposeColor.White,
-                                inactiveTrackColor = ComposeColor.White
-                                    .copy(alpha = 0.3f)
-                            ),
-                            thumb = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clip(
-                                            androidx.compose.foundation.shape
-                                                .CircleShape
-                                        )
-                                        .background(ComposeColor.White)
-                                )
-                            },
-                            track = {
-                                IslandSliderTrack(islandVolume)
-                            },
-                            // Compact: never the oversized
-                            // full-width slider.
+                            }
+                        )
+                        var islandVolume by remember(parked) {
+                            mutableFloatStateOf(
+                                parked.volume().coerceIn(0f, 1f)
+                            )
+                        }
+                        Row(
                             modifier = Modifier
-                                .widthIn(max = 170.dp)
-                                .weight(1f, fill = false)
-                                .semantics {
-                                    contentDescription = "Volume"
-                                }
-                        )
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 2.dp)
+                                .testTag("island-volume"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Volume",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ComposeColor.White
+                                    .copy(alpha = 0.8f),
+                                maxLines = 1
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Slider(
+                                value = islandVolume,
+                                onValueChange = { value ->
+                                    lastSliderMs =
+                                        System.currentTimeMillis()
+                                    islandVolume = value
+                                    parked.setVolume(value.coerceIn(0f, 1f))
+                                },
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = ComposeColor.White,
+                                    activeTrackColor = ComposeColor.White,
+                                    inactiveTrackColor = ComposeColor.White
+                                        .copy(alpha = 0.3f)
+                                ),
+                                thumb = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(
+                                                androidx.compose.foundation.shape
+                                                    .CircleShape
+                                            )
+                                            .background(ComposeColor.White)
+                                    )
+                                },
+                                track = {
+                                    IslandSliderTrack(islandVolume)
+                                },
+                                // Compact: never the oversized
+                                // full-width slider.
+                                modifier = Modifier
+                                    .widthIn(max = 170.dp)
+                                    .weight(1f, fill = false)
+                                    .semantics {
+                                        contentDescription = "Volume"
+                                    }
+                            )
+                        }
+                        if (islandSettings.sleepTimerEnabled) {
+                            IslandSleepRow(
+                                parked = parked,
+                                onChanged = { sleepTick++ }
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
                     }
-                    if (islandSettings.sleepTimerEnabled) {
-                        IslandSleepRow(
-                            parked = parked,
-                            onChanged = { sleepTick++ }
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
                 } else {
                     Column(
                         modifier = Modifier
@@ -2077,7 +2104,8 @@ internal fun IslandPlayer(
                 if (customizeOpen) {
                     IslandCustomizePanel()
                 }
-                if (islandTab == "media" && transferSummary != null &&
+                if (!(islandCompactCard && customizeOpen) &&
+                    islandTab == "media" && transferSummary != null &&
                     (transferSummary.hasUnfinishedWork || finishFlash)
                 ) {
                     Row(
@@ -2087,7 +2115,14 @@ internal fun IslandPlayer(
                             .semantics {
                                 contentDescription = "Show transfers tab"
                             }
-                            .padding(horizontal = 18.dp, vertical = 12.dp)
+                            .padding(
+                                horizontal = 18.dp,
+                                vertical = if (islandCompactCard) {
+                                    6.dp
+                                } else {
+                                    12.dp
+                                }
+                            )
                             .testTag("island-transfers"),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -2350,12 +2385,15 @@ internal fun IslandCustomizePanel() {
     fun apply(next: IslandSettings) =
         IslandSettingsStore.update(context, next)
     val landscape = androidx.compose.ui.platform
-        .LocalConfiguration.current.orientation ==
-        Configuration.ORIENTATION_LANDSCAPE
+        .LocalConfiguration.current.let {
+            it.orientation ==
+                Configuration.ORIENTATION_LANDSCAPE ||
+                it.screenHeightDp in 1 until 500
+        }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = if (landscape) 220.dp else 420.dp)
+            .heightIn(max = if (landscape) 200.dp else 420.dp)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 10.dp)
             .testTag("island-customize-panel")

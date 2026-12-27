@@ -332,8 +332,11 @@ jobs:
           disable-animations: true
           script: |
             set -x
-            mkdir -p "$GITHUB_WORKSPACE/smoke-evidence"
-            adb install -r "$(find "$GITHUB_WORKSPACE/android/build/outputs/apk/debug" -name '*-universal-debug.apk' -print -quit)"
+            mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/cold-start"
+            APK="$(find "$GITHUB_WORKSPACE/android/build/outputs/apk/debug" -name '*-universal-debug.apk' -print -quit)"
+            # vc271 cold-start matrix: fresh install first.
+            adb uninstall com.drdisagree.teledrive.preview2 || true
+            adb install "$APK" | tee "$GITHUB_WORKSPACE/smoke-evidence/cold-start/01-fresh-install.txt"
             adb logcat -c || true
             adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-book.pdf" /sdcard/Download/smoke-book.pdf
             adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-song.mp3" /sdcard/Download/smoke-song.mp3
@@ -360,6 +363,24 @@ jobs:
             adb shell input keyevent 4 || true
             sleep 2
             adb shell pidof com.drdisagree.teledrive.preview2 > "$GITHUB_WORKSPACE/smoke-evidence/pid-after-probes.txt" || true
+            # Upgrade install over existing data, then relaunch.
+            adb install -r "$APK" | tee "$GITHUB_WORKSPACE/smoke-evidence/cold-start/02-upgrade-install.txt"
+            adb shell monkey -p com.drdisagree.teledrive.preview2 -c android.intent.category.LAUNCHER 1
+            sleep 12
+            adb exec-out screencap -p > "$GITHUB_WORKSPACE/smoke-evidence/cold-start/02-after-upgrade.png"
+            adb shell pidof com.drdisagree.teledrive.preview2 > "$GITHUB_WORKSPACE/smoke-evidence/cold-start/pid-after-upgrade.txt"
+            test -s "$GITHUB_WORKSPACE/smoke-evidence/cold-start/pid-after-upgrade.txt"
+            # Force-stop restart, then relaunch.
+            adb shell am force-stop com.drdisagree.teledrive.preview2
+            sleep 2
+            adb shell monkey -p com.drdisagree.teledrive.preview2 -c android.intent.category.LAUNCHER 1
+            sleep 12
+            adb exec-out screencap -p > "$GITHUB_WORKSPACE/smoke-evidence/cold-start/03-after-force-stop.png"
+            adb shell pidof com.drdisagree.teledrive.preview2 > "$GITHUB_WORKSPACE/smoke-evidence/cold-start/pid-after-force-stop.txt"
+            test -s "$GITHUB_WORKSPACE/smoke-evidence/cold-start/pid-after-force-stop.txt"
+            adb shell dumpsys activity activities | grep -A2 "mResumedActivity" > "$GITHUB_WORKSPACE/smoke-evidence/cold-start/resumed-after-force-stop.txt" || true
+            grep -q "com.drdisagree.teledrive.preview2" "$GITHUB_WORKSPACE/smoke-evidence/cold-start/resumed-after-force-stop.txt"
+            echo "fresh+upgrade+force-stop OK" > "$GITHUB_WORKSPACE/smoke-evidence/cold-start/RESULT.txt"
             adb logcat -d > "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" || true
             grep -q "FATAL EXCEPTION" "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" && grep -q "com.drdisagree.teledrive.preview2" "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" && exit 1 || true
 
