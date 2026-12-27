@@ -333,10 +333,12 @@ jobs:
           script: |
             set -x
             mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/cold-start"
-            APK="$(find "$GITHUB_WORKSPACE/android/build/outputs/apk/debug" -name '*-universal-debug.apk' -print -quit)"
             # vc271 cold-start matrix: fresh install first.
+            # NOTE: emulator-runner runs each script line in its
+            # own shell, so no $APK variable across lines (that
+            # broke CI 52068851212: adb install "" exit 252).
             adb uninstall com.drdisagree.teledrive.preview2 || true
-            adb install "$APK" | tee "$GITHUB_WORKSPACE/smoke-evidence/cold-start/01-fresh-install.txt"
+            adb install "$(find "$GITHUB_WORKSPACE/android/build/outputs/apk/debug" -name '*-universal-debug.apk' -print -quit)" | tee "$GITHUB_WORKSPACE/smoke-evidence/cold-start/01-fresh-install.txt"
             adb logcat -c || true
             adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-book.pdf" /sdcard/Download/smoke-book.pdf
             adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-song.mp3" /sdcard/Download/smoke-song.mp3
@@ -364,7 +366,7 @@ jobs:
             sleep 2
             adb shell pidof com.drdisagree.teledrive.preview2 > "$GITHUB_WORKSPACE/smoke-evidence/pid-after-probes.txt" || true
             # Upgrade install over existing data, then relaunch.
-            adb install -r "$APK" | tee "$GITHUB_WORKSPACE/smoke-evidence/cold-start/02-upgrade-install.txt"
+            adb install -r "$(find "$GITHUB_WORKSPACE/android/build/outputs/apk/debug" -name '*-universal-debug.apk' -print -quit)" | tee "$GITHUB_WORKSPACE/smoke-evidence/cold-start/02-upgrade-install.txt"
             adb shell monkey -p com.drdisagree.teledrive.preview2 -c android.intent.category.LAUNCHER 1
             sleep 12
             adb exec-out screencap -p > "$GITHUB_WORKSPACE/smoke-evidence/cold-start/02-after-upgrade.png"
