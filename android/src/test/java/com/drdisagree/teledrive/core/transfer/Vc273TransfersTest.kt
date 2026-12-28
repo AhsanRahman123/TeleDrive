@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -152,6 +153,70 @@ class Vc273TransfersTest {
             } finally {
                 inFlight.decrementAndGet()
             }
+        }
+    }
+
+    /**
+     * vc274: the vc273 phone fault at the executor seam — bytes
+     * reach 100%, Progress keeps repeating at the same byte
+     * count, and Completed never arrives (the dropped
+     * UpdateMessageSendSucceeded). The row must settle Failed
+     * (uploadStalled), never sit RUNNING at 100% forever.
+     */
+    private class StuckAt100Telegram : TelegramClient by unused() {
+        override suspend fun getLimits(): TelegramLimits = TelegramLimits.REGULAR
+        override suspend fun ensureStorageChat(knownChatId: Long?): Long =
+            knownChatId ?: 1L
+
+        override fun uploadDocument(
+            chatId: Long,
+            localPath: String,
+            fileName: String,
+            mimeType: String,
+            caption: String,
+            thumbnailPath: String?
+        ): Flow<TelegramUploadEvent> = flow {
+            val size = File(localPath).length()
+            emit(TelegramUploadEvent.Started(7L))
+            while (true) {
+                emit(TelegramUploadEvent.Progress(size, size))
+                delay(100)
+            }
+        }
+    }
+
+    /** vc274: direct-send shape — 100% then Completed settles. */
+    private class CompletingTelegram : TelegramClient by unused() {
+        override suspend fun getLimits(): TelegramLimits = TelegramLimits.REGULAR
+        override suspend fun ensureStorageChat(knownChatId: Long?): Long =
+            knownChatId ?: 1L
+
+        override fun uploadDocument(
+            chatId: Long,
+            localPath: String,
+            fileName: String,
+            mimeType: String,
+            caption: String,
+            thumbnailPath: String?
+        ): Flow<TelegramUploadEvent> = flow {
+            val size = File(localPath).length()
+            emit(TelegramUploadEvent.Started(7L))
+            emit(TelegramUploadEvent.Progress(size, size))
+            emit(
+                TelegramUploadEvent.Completed(
+                    RemoteDocument(
+                        chatId = chatId,
+                        messageId = 42L,
+                        remoteFileId = "remote-$fileName",
+                        uniqueFileId = "unique-$fileName",
+                        fileName = fileName,
+                        mimeType = mimeType,
+                        sizeBytes = size,
+                        caption = caption,
+                        dateSeconds = 0
+                    )
+                )
+            )
         }
     }
 
@@ -581,4 +646,54 @@ class Vc273TransfersTest {
         // Completion always writes.
         assertTrue(gate.shouldWrite(1_000_000, 1_000_000, 270))
     }
+
+    @Test
+    fun `vc274 upload stuck at 100 percent repeating progress settles failed not running`() =
+        runBlocking {
+            val dao = FakeTransferDao()
+            val fileDao = UploadFileDao()
+            val settings = Settings(UserPreferences(transferConcurrency = 1))
+            addUpload(fileDao, dao, "stuck100", createdAt = 1)
+
+            val settled = withTimeoutOrNull(10_000) {
+                drainer(dao, fileDao, StuckAt100Telegram(), settings).drain(
+                    isStopped = { false },
+                    onTerminalFailure = {}
+                )
+                true
+            }
+
+            assertTrue(
+                "drain never settled; row=${dao.byId("t-stuck100")}",
+                settled == true
+            )
+            assertEquals(TransferState.FAILED, dao.byId("t-stuck100")!!.state)
+            assertTrue(
+                "error=${dao.byId("t-stuck100")!!.errorMessage}",
+                dao.byId("t-stuck100")!!.errorMessage
+                    ?.contains("uploadStalled") == true
+            )
+            Unit
+        }
+
+    @Test
+    fun `vc274 upload reaching 100 percent then completed settles completed`() =
+        runBlocking {
+            val dao = FakeTransferDao()
+            val fileDao = UploadFileDao()
+            val settings = Settings(UserPreferences(transferConcurrency = 1))
+            addUpload(fileDao, dao, "done100", createdAt = 1)
+
+            val settled = withTimeoutOrNull(10_000) {
+                drainer(dao, fileDao, CompletingTelegram(), settings).drain(
+                    isStopped = { false },
+                    onTerminalFailure = {}
+                )
+                true
+            }
+
+            assertTrue("drain never settled", settled == true)
+            assertEquals(TransferState.COMPLETED, dao.byId("t-done100")!!.state)
+            Unit
+        }
 }
