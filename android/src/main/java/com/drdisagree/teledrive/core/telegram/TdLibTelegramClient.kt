@@ -19,6 +19,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
@@ -1038,8 +1039,9 @@ class TdLibTelegramClient(
         // waiting for isUploadingCompleted (TDLib sets that only
         // after the file is sent). One inbox coroutine owns the
         // matcher; no plain vars are shared across coroutines.
-        // The vc274 changed-bytes stall watchdog in the executor
-        // is untouched and bounds every wait, zero-byte included.
+        // The executor stall watchdog bounds every wait;
+        // vc275 changed its zero-byte semantics on purpose
+        // (repeated zero bytes are not life) per cause report.
         val thumbnail = thumbnailPath?.let {
             TdApi.InputThumbnail(TdApi.InputFileLocal(it), THUMBNAIL_EDGE, THUMBNAIL_EDGE)
         }
@@ -1051,10 +1053,27 @@ class TdLibTelegramClient(
         val ready = CompletableDeferred<Unit>()
         val fallback = CompletableDeferred<Unit>()
 
-        var finished = false
-        var sentMessageId = 0L
-        var preliminaryFileId: Int? = null
-        var lastUploadedBytes = 0L
+        // Guardian fix: the session (consumer, collector and
+        // the issuing driver) lives in its OWN scope, not the
+        // flow scope. Cancelling the flow sends CancelRequested
+        // through the matcher and keeps the consumer/collector
+        // alive to execute DeleteLanded; a preliminary upload
+        // or SendMessage still in flight at cancel time still
+        // registers, and the matcher cancels/deletes the late
+        // registration instead of orphaning/duplicating it.
+        val sessionScope = CoroutineScope(
+            SupervisorJob() + Dispatchers.Default
+        )
+        val finished =
+            java.util.concurrent.atomic.AtomicBoolean(false)
+        val cancelRequested =
+            java.util.concurrent.atomic.AtomicBoolean(false)
+        val sentMessageId =
+            java.util.concurrent.atomic.AtomicLong(0L)
+        val preliminaryFileId =
+            java.util.concurrent.atomic.AtomicInteger(-1)
+        val lastUploadedBytes =
+            java.util.concurrent.atomic.AtomicLong(0L)
         var progressLogged = false
         val sessionKey = Any()
         uploadSessions[sessionKey] = false
@@ -1062,12 +1081,12 @@ class TdLibTelegramClient(
         fun aheadCount(): Int =
             uploadSessions.entries.count { it.key !== sessionKey && it.value }
 
-        val consumer = launch {
+        val consumer = sessionScope.launch {
             for (event in inbox) {
                 for (effect in matcher.onEvent(event)) {
                     when (effect) {
                         is UploadMatcherEffect.Progress -> {
-                            lastUploadedBytes = effect.transferredBytes
+                            lastUploadedBytes.set(effect.transferredBytes)
                             if (effect.transferredBytes > 0L) {
                                 uploadSessions[sessionKey] = true
                             }
@@ -1092,7 +1111,7 @@ class TdLibTelegramClient(
                         }
                         is UploadMatcherEffect.Ready -> ready.complete(Unit)
                         is UploadMatcherEffect.Completed -> {
-                            finished = true
+                            finished.set(true)
                             val document = effect.payload
                             if (document != null) {
                                 SafeLog.d(
@@ -1118,7 +1137,7 @@ class TdLibTelegramClient(
                             }
                         }
                         is UploadMatcherEffect.Failed -> {
-                            finished = true
+                            finished.set(true)
                             SafeLog.w(
                                 TAG,
                                 "Upload send failed: file=$fileName " +
@@ -1155,7 +1174,13 @@ class TdLibTelegramClient(
                                 )
                             ) { }
                         is UploadMatcherEffect.Canceled -> {
-                            finished = true
+                            finished.set(true)
+                            cancelRequested.set(true)
+                            // Wake a driver parked on ready/
+                            // fallback so it reaches its cancel
+                            // check instead of hanging.
+                            ready.complete(Unit)
+                            fallback.complete(Unit)
                             close()
                         }
                     }
@@ -1163,7 +1188,7 @@ class TdLibTelegramClient(
             }
         }
 
-        val collector = launch {
+        val collector = sessionScope.launch {
             updates.onSubscription { subscribed.complete(Unit) }
                 .collect { update ->
                     when (update) {
@@ -1211,9 +1236,9 @@ class TdLibTelegramClient(
         // what the app actually knows (connection state, how many
         // other uploads are moving first). A changed reason is
         // life for the watchdog; the same reason is not.
-        val waitReporter = launch {
+        val waitReporter = sessionScope.launch {
             var lastReason: UploadWaitReason? = null
-            while (!ready.isCompleted && lastUploadedBytes == 0L) {
+            while (!ready.isCompleted && lastUploadedBytes.get() == 0L) {
                 val reason: UploadWaitReason =
                     if (_connectionState.value !=
                         TelegramConnectionState.READY
@@ -1233,10 +1258,10 @@ class TdLibTelegramClient(
         // vc275: if progress goes quiet near full size, recheck
         // the file once in a while so a sparse final UpdateFile
         // cannot strand readiness (Defect B family).
-        val rechecker = launch {
+        val rechecker = sessionScope.launch {
             while (!ready.isCompleted) {
                 delay(30_000L.milliseconds)
-                val fileId = preliminaryFileId ?: continue
+                val fileId = preliminaryFileId.get().takeIf { it >= 0 } ?: continue
                 if (ready.isCompleted) break
                 val current = runCatching {
                     send(TdApi.GetFile(fileId))
@@ -1255,6 +1280,8 @@ class TdLibTelegramClient(
             }
         }
 
+        val driver = sessionScope.launch {
+            try {
         subscribed.await()
         val sizeBytes = runCatching { File(localPath).length() }
             .getOrDefault(-1L)
@@ -1268,6 +1295,7 @@ class TdLibTelegramClient(
                 "ahead=${aheadCount()}"
         )
 
+        if (cancelRequested.get()) return@launch
         val preliminary = if (sizeBytes == 0L) {
             null
         } else {
@@ -1297,12 +1325,13 @@ class TdLibTelegramClient(
         }
 
         val content = if (preliminary != null) {
-            preliminaryFileId = preliminary.id
+            preliminaryFileId.set(preliminary.id)
             inbox.trySend(
                 UploadMatcherEvent.PreliminaryRegistered(
                     preliminary.id, sizeBytes
                 )
             )
+            if (cancelRequested.get()) return@launch
             trySend(TelegramUploadEvent.Started(0L))
             // Cached-file case: bytes may already be up with no
             // further UpdateFile coming.
@@ -1357,9 +1386,10 @@ class TdLibTelegramClient(
             )
         }
 
+        if (cancelRequested.get()) return@launch
         val pending: TdApi.Message =
             paced { send(TdApi.SendMessage(chatId, null, null, null, null, content)) }
-        sentMessageId = pending.id
+        sentMessageId.set(pending.id)
         if (preliminary == null) {
             // Direct send (zero-byte or refused fallback): progress
             // arrives under the pending message's file id.
@@ -1367,7 +1397,7 @@ class TdLibTelegramClient(
                 (pending.content as? TdApi.MessageDocument)
                     ?.document?.document?.id
             if (pendingFileId != null) {
-                preliminaryFileId = pendingFileId
+                preliminaryFileId.set(pendingFileId)
                 inbox.trySend(
                     UploadMatcherEvent.PreliminaryRegistered(
                         pendingFileId, sizeBytes
@@ -1386,30 +1416,39 @@ class TdLibTelegramClient(
             "Upload send accepted: file=$fileName " +
                 "messageId=${pending.id} " +
                 "sendingState=${pending.sendingState?.javaClass?.simpleName ?: "sent"} " +
-                "tdlibFileId=$preliminaryFileId"
+                "tdlibFileId=${preliminaryFileId.get()}"
         )
+
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: TelegramException) {
+                if (!finished.get()) close(error)
+            }
+        }
+        @Suppress("UNUSED_EXPRESSION") driver
 
         awaitClose {
             uploadSessions.remove(sessionKey)
             waitReporter.cancel()
             rechecker.cancel()
-            collector.cancel()
-            consumer.cancel()
-            inbox.close()
-            if (!finished) {
-                if (sentMessageId != 0L) {
-                    client?.send(
-                        TdApi.DeleteMessages(
-                            chatId, longArrayOf(sentMessageId), true
-                        )
-                    ) { }
-                } else {
-                    preliminaryFileId?.let { fileId ->
-                        client?.send(
-                            TdApi.CancelPreliminaryUploadFile(fileId)
-                        ) { }
-                    }
+            if (!finished.get()) {
+                // Real cancel path: through the matcher, with
+                // the consumer/collector kept alive so a late
+                // registration or landed success is deleted.
+                cancelRequested.set(true)
+                inbox.trySend(UploadMatcherEvent.CancelRequested)
+                sessionScope.launch {
+                    delay(60_000L.milliseconds)
+                    collector.cancel()
+                    consumer.cancel()
+                    inbox.close()
+                    sessionScope.cancel()
                 }
+            } else {
+                collector.cancel()
+                consumer.cancel()
+                inbox.close()
+                sessionScope.cancel()
             }
         }
     }.buffer(capacity = 64)

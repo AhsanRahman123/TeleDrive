@@ -75,7 +75,14 @@ class TransferTruthEngine {
 
     private val tracks = mutableMapOf<String, Track>()
     private var percentLatch: Int = 0
+    // Guardian fix: ids of the batch the latch belongs to. A
+    // disjoint new batch (worker early-returned on empty, so
+    // no idle update reset the latch) starts from its own raw
+    // percent instead of inheriting a stale 100%.
+    private var latchBatchIds: Set<String> = emptySet()
 
+    // Guardian: row (composition) and snapshot (worker) share
+    // tracks; both entry points hold the same monitor.
     @Synchronized
     fun updateRow(row: TransferTask, nowMillis: Long): TransferTruth =
         truthFor(row, nowMillis)
@@ -109,10 +116,21 @@ class TransferTruthEngine {
         } else {
             0
         }
+        val batchIds = unfinished.map { it.id }.toSet()
         if (leftCount <= 0 && unfinished.isEmpty()) {
             percentLatch = 0
-        } else if (rawPercent > percentLatch) {
+            latchBatchIds = emptySet()
+        } else if (
+            latchBatchIds.isNotEmpty() && batchIds.isNotEmpty() &&
+            batchIds.intersect(latchBatchIds).isEmpty()
+        ) {
             percentLatch = rawPercent
+            latchBatchIds = batchIds
+        } else {
+            if (rawPercent > percentLatch) {
+                percentLatch = rawPercent
+            }
+            latchBatchIds = latchBatchIds + batchIds
         }
         val aggregateSpeed = perTransfer.values
             .sumOf { it.speedBytesPerSecond }

@@ -253,4 +253,98 @@ class IslandPresenceUiTest {
         }
         shot("15-auto-pop-collapsed-after-badge-rise.png")
     }
+
+    @Test
+    fun landscapeAndDarkIslandForms() {
+        val state = mutableStateOf(summary(live = true))
+        composeRule.setContent {
+            MaterialTheme(
+                colorScheme = androidx.compose.material3
+                    .darkColorScheme()
+            ) {
+                Box(
+                    Modifier
+                        .size(width = 806.dp, height = 360.dp)
+                        .background(Color(0xFF101014))
+                ) {
+                    Text(
+                        "Landscape dark content",
+                        color = Color.White
+                    )
+                    Box(
+                        Modifier.align(Alignment.TopCenter),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        TransferIsland(
+                            summary = state.value,
+                            onOpenTransfers = {}
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.onNodeWithTag("transfer-island-expanded")
+            .assertIsDisplayed()
+        shot("13-island-landscape-dark-expanded.png")
+        composeRule.onNodeWithTag("transfer-island-collapse")
+            .performTouchInput { click(center) }
+        composeRule.onNodeWithTag("transfer-island")
+            .assertIsDisplayed()
+        shot("14-island-landscape-dark-pill.png")
+        // Dark portrait dot.
+        state.value = summary(live = false)
+        composeRule.onNodeWithTag("island-hidden-dot")
+            .assertIsDisplayed()
+        shot("16-island-landscape-dark-dot.png")
+    }
+
+    @Test
+    fun dotMorphFrameTiming() {
+        val state = mutableStateOf(summary(live = false))
+        host(state)
+        composeRule.onNodeWithTag("island-hidden-dot")
+            .assertIsDisplayed()
+        // Record real frame intervals across the dot -> card
+        // morph (Note 45). Emulator numbers; the itel S23
+        // smoothness verdict stays his device check.
+        val frames = java.util.Collections.synchronizedList(
+            mutableListOf<Long>()
+        )
+        val choreographer = android.view.Choreographer.getInstance()
+        val callback = object :
+            android.view.Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                frames += frameTimeNanos
+                choreographer.postFrameCallback(this)
+            }
+        }
+        choreographer.postFrameCallback(callback)
+        state.value = summary(live = true)
+        Thread.sleep(900)
+        choreographer.removeFrameCallback(callback)
+        val intervalsMs = frames.zipWithNext { a, b ->
+            (b - a) / 1_000_000.0
+        }.sorted()
+        assert(intervalsMs.size >= 10) {
+            "too few frames recorded: ${intervalsMs.size}"
+        }
+        val median = intervalsMs[intervalsMs.size / 2]
+        val p95 = intervalsMs[
+            (intervalsMs.size * 95 / 100)
+                .coerceAtMost(intervalsMs.size - 1)
+        ]
+        val dir = File("/sdcard/Pictures/vc275-evidence")
+        dir.mkdirs()
+        File(dir, "12-dot-morph-frames.txt").writeText(
+            "dot-morph frame timing (emulator, Note 45)\n" +
+                "frames=${intervalsMs.size + 1} " +
+                "windowMs=900\n" +
+                "medianFrameMs=$median\n" +
+                "p95FrameMs=$p95\n" +
+                "maxFrameMs=${intervalsMs.last()}\n" +
+                "medianFps=${1000.0 / median}\n"
+        )
+        assert(median < 34.0) { "median frame ${median}ms" }
+        shot("17-dot-morph-settled.png")
+    }
 }

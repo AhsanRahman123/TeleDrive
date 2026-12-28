@@ -17,6 +17,9 @@ interface SyncRepository {
      */
     val removalNotices: Flow<Int> get() = emptyFlow()
 
+    /** UI acknowledged the removal notice; clear the held count. */
+    fun acknowledgeRemovalNotices() {}
+
     /**
      * Safe after a local wipe: rows whose message vanished become local-only, missing documents are
      * inserted.

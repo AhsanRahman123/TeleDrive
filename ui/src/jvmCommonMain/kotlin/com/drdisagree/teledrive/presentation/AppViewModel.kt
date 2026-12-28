@@ -55,6 +55,9 @@ class AppViewModel(
     /** vc275 (Note 6): sync prune-to-Trash announcements. */
     val removalNotices = syncRepository.removalNotices
 
+    fun acknowledgeRemovalNotices() =
+        syncRepository.acknowledgeRemovalNotices()
+
     private val _pendingUpdate = MutableStateFlow<AppRelease?>(null)
     val pendingUpdate: StateFlow<AppRelease?> = _pendingUpdate.asStateFlow()
 

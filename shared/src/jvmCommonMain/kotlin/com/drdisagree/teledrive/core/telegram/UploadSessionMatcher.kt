@@ -104,22 +104,72 @@ class UploadSessionMatcher<T>(private val chatId: Long) {
     // Terminal updates seen before MessageRegistered.
     private val bufferedTerminal = mutableListOf<UploadMatcherEvent<T>>()
 
-    val isTerminal: Boolean get() = terminalEmitted
+    val isTerminal: Boolean get() = terminalEmitted || cancelRequested
 
     fun onEvent(event: UploadMatcherEvent<T>): List<UploadMatcherEffect<T>> {
+        if (cancelRequested) {
+            // Guardian fix: cancel is not a wall registrations
+            // bounce off. A preliminary upload or a sent message
+            // that registers AFTER the cancel (cancel landed
+            // while PreliminaryUploadFile / SendMessage was in
+            // flight, ids still unknown) is cancelled/deleted
+            // here, and a success that lands after cancel is
+            // deleted, never a silent duplicate.
+            return when (event) {
+                is UploadMatcherEvent.PreliminaryRegistered -> {
+                    preliminaryFileId = event.fileId
+                    sizeBytes = event.sizeBytes
+                    listOf(
+                        UploadMatcherEffect.CancelPreliminary(event.fileId)
+                    )
+                }
+                is UploadMatcherEvent.MessageRegistered -> {
+                    pendingMessageId = event.pendingMessageId
+                    val replay = bufferedTerminal.toList()
+                    bufferedTerminal.clear()
+                    val landed = replay.filterIsInstance<
+                        UploadMatcherEvent.SendSucceeded<T>>()
+                        .firstOrNull {
+                            it.chatId == chatId &&
+                                it.oldMessageId ==
+                                event.pendingMessageId
+                        }
+                    if (landed != null) {
+                        listOf(
+                            UploadMatcherEffect.DeleteLanded(
+                                landed.newMessageId
+                            )
+                        )
+                    } else {
+                        listOf(
+                            UploadMatcherEffect.DeleteMessage(
+                                event.pendingMessageId
+                            )
+                        )
+                    }
+                }
+                is UploadMatcherEvent.SendSucceeded -> {
+                    val pending = pendingMessageId
+                    when {
+                        event.chatId != chatId -> emptyList()
+                        pending == null -> {
+                            bufferedTerminal += event
+                            emptyList()
+                        }
+                        event.oldMessageId == pending -> listOf(
+                            UploadMatcherEffect.DeleteLanded(
+                                event.newMessageId
+                            )
+                        )
+                        else -> emptyList()
+                    }
+                }
+                else -> emptyList()
+            }
+        }
         if (terminalEmitted) {
             // Exactly one terminal outcome; later duplicates ignored.
-            // A success after a cancel-terminal still must be deleted.
-            return if (
-                cancelRequested &&
-                event is UploadMatcherEvent.SendSucceeded &&
-                event.chatId == chatId &&
-                event.oldMessageId == pendingMessageId
-            ) {
-                listOf(UploadMatcherEffect.DeleteLanded(event.newMessageId))
-            } else {
-                emptyList()
-            }
+            return emptyList()
         }
         return when (event) {
             is UploadMatcherEvent.PreliminaryRegistered ->
@@ -265,7 +315,8 @@ class UploadSessionMatcher<T>(private val chatId: Long) {
             fileId != null ->
                 effects += UploadMatcherEffect.CancelPreliminary(fileId)
         }
-        terminalEmitted = true
+        // Not terminalEmitted: late registrations after this
+        // cancel must still be cancelled/deleted above.
         effects += UploadMatcherEffect.Canceled
         return effects
     }

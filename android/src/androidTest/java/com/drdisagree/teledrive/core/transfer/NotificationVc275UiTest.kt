@@ -87,17 +87,65 @@ class NotificationVc275UiTest {
             .map { it.title.toString() }
         assertEquals(listOf("Pause all", "Cancel all"), actionTitles)
 
-        // Shade screenshots: collapsed, then expanded.
+        // Guardian fix: publish banner posts on a live
+        // channel (it used the deleted legacy channel).
+        val publish = notifications.publishNotification(
+            title = "Publishing",
+            text = "1 of 2",
+            subText = null,
+            progressMax = 2,
+            progress = 1,
+            indeterminate = false
+        )
+        manager.notify(
+            AppNotifications.NOTIFICATION_ID_PUBLISH, publish
+        )
+        Thread.sleep(500)
+        val activePublish = manager.activeNotifications.first {
+            it.id == AppNotifications.NOTIFICATION_ID_PUBLISH
+        }
+        assertEquals(
+            AppNotifications.CHANNEL_TRANSFERS_LIVE,
+            activePublish.notification.channelId
+        )
+        assertTrue(
+            manager.getNotificationChannel(
+                activePublish.notification.channelId
+            ) != null
+        )
+        manager.cancel(AppNotifications.NOTIFICATION_ID_PUBLISH)
+
+        // Shade screenshots: collapsed first (one status-bar
+        // swipe = notifications, not quick settings), then
+        // expanded by swiping the notification itself down.
+        // Guardian: 10/11 were byte-identical expanded shots.
         val device = UiDevice.getInstance(instrumentation)
         val dir = File("/sdcard/Pictures/vc275-evidence")
         dir.mkdirs()
-        device.openNotification()
-        Thread.sleep(1_200)
-        device.takeScreenshot(File(dir, "10-notification-collapsed.png"))
         val width = device.displayWidth
-        device.swipe(width / 2, 300, width / 2, 700, 20)
+        device.swipe(width / 2, 0, width / 2, 600, 20)
+        Thread.sleep(1_200)
+        val collapsed = File(dir, "10-notification-collapsed.png")
+        device.takeScreenshot(collapsed)
+        val titleObject = device.findObject(
+            androidx.test.uiautomator.By.textContains("Uploading 41%")
+        )
+        if (titleObject != null) {
+            val bounds = titleObject.visibleBounds
+            device.swipe(
+                bounds.centerX(), bounds.centerY(),
+                bounds.centerX(), bounds.centerY() + 400, 20
+            )
+        } else {
+            device.swipe(width / 2, 500, width / 2, 900, 20)
+        }
         Thread.sleep(800)
-        device.takeScreenshot(File(dir, "11-notification-expanded.png"))
+        val expanded = File(dir, "11-notification-expanded.png")
+        device.takeScreenshot(expanded)
+        assertTrue(
+            "collapsed and expanded shade shots must differ",
+            !collapsed.readBytes().contentEquals(expanded.readBytes())
+        )
         device.pressBack()
         manager.cancel(
             AppNotifications.NOTIFICATION_ID_TRANSFER_QUEUE

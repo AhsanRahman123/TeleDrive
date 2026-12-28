@@ -382,7 +382,18 @@ jobs:
             test -s "$GITHUB_WORKSPACE/smoke-evidence/cold-start/pid-after-force-stop.txt"
             adb shell dumpsys activity activities | grep -A2 "mResumedActivity" > "$GITHUB_WORKSPACE/smoke-evidence/cold-start/resumed-after-force-stop.txt" || true
             grep -q "com.drdisagree.teledrive.preview2" "$GITHUB_WORKSPACE/smoke-evidence/cold-start/resumed-after-force-stop.txt"
-            echo "fresh+upgrade+force-stop OK" > "$GITHUB_WORKSPACE/smoke-evidence/cold-start/RESULT.txt"
+            # Process death: background the app, kill its
+            # process the way Android does, relaunch.
+            adb shell input keyevent 3 || true
+            sleep 2
+            adb shell am kill com.drdisagree.teledrive.preview2 || true
+            sleep 2
+            adb shell monkey -p com.drdisagree.teledrive.preview2 -c android.intent.category.LAUNCHER 1
+            sleep 12
+            adb exec-out screencap -p > "$GITHUB_WORKSPACE/smoke-evidence/cold-start/04-after-process-death.png"
+            adb shell pidof com.drdisagree.teledrive.preview2 > "$GITHUB_WORKSPACE/smoke-evidence/cold-start/pid-after-process-death.txt"
+            test -s "$GITHUB_WORKSPACE/smoke-evidence/cold-start/pid-after-process-death.txt"
+            echo "fresh+upgrade+force-stop+process-death OK" > "$GITHUB_WORKSPACE/smoke-evidence/cold-start/RESULT.txt"
             adb logcat -d > "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" || true
             grep -q "FATAL EXCEPTION" "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" && grep -q "com.drdisagree.teledrive.preview2" "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" && exit 1 || true
 

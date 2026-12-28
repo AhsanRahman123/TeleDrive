@@ -501,17 +501,27 @@ class MainActivity : FragmentActivity() {
                             IslandOverlayPresence.setVisible(false)
                         }
                     }
+                    // Guardian fix: real hidden/done state
+                    // reported by TransferIsland, never
+                    // hardcoded false into the resolver.
+                    var transferHiddenToDot by remember {
+                        mutableStateOf(false)
+                    }
+                    var transferDoneFlash by remember {
+                        mutableStateOf(false)
+                    }
                     val islandPresence = resolveIslandPresence(
                         IslandPresenceInput(
                             mediaPillVisible = miniVisible,
                             mediaHiddenToDot = miniShowPillVisible,
                             transferLive = transferIslandVisible,
-                            transferDoneFlash = false,
-                            userHidToDot = false,
+                            transferDoneFlash = transferDoneFlash,
+                            userHidToDot = transferHiddenToDot,
                             lastHiddenSurface = when {
                                 miniShowPillVisible ->
                                     IslandPresenceSurface.MEDIA
-                                transferIslandVisible ->
+                                transferHiddenToDot ||
+                                    transferIslandVisible ->
                                     IslandPresenceSurface.TRANSFERS
                                 else -> null
                             },
@@ -557,6 +567,12 @@ class MainActivity : FragmentActivity() {
                                         },
                                         onVisibleChange = { visible ->
                                             transferIslandVisible = visible
+                                        },
+                                        onHiddenChange = { hidden ->
+                                            transferHiddenToDot = hidden
+                                        },
+                                        onDoneFlashChange = { flash ->
+                                            transferDoneFlash = flash
                                         },
                                         mediaHiddenToDot =
                                             miniShowPillVisible,
@@ -1224,7 +1240,9 @@ internal fun TransferIsland(
     onVisibleChange: (Boolean) -> Unit = {},
     isOnTransfers: Boolean = false,
     mediaHiddenToDot: Boolean = false,
-    onShowMedia: () -> Unit = {}
+    onShowMedia: () -> Unit = {},
+    onHiddenChange: (Boolean) -> Unit = {},
+    onDoneFlashChange: (Boolean) -> Unit = {}
 ) {
     val islandSettings by IslandSettingsStore.settings
         .collectAsStateWithLifecycle()
@@ -1238,6 +1256,7 @@ internal fun TransferIsland(
     // Auto-pop collapses after 4s only if untouched; a
     // finger on the card holds it open.
     var popInteracted by remember { mutableStateOf(false) }
+    var doneGeneration by remember { mutableIntStateOf(0) }
     LaunchedEffect(summary.completedHistoryCount, summary.hasUnfinishedWork) {
         if (!summary.hasUnfinishedWork &&
             summary.completedHistoryCount > 0 &&
@@ -1246,11 +1265,18 @@ internal fun TransferIsland(
         ) {
             showDone = true
             hiddenBySwipe = false
+            doneGeneration++
+        }
+        lastCompleted = summary.completedHistoryCount
+    }
+    // Guardian fix: the settle delay lives in its own effect;
+    // a count change cannot cancel it and strand the card.
+    LaunchedEffect(doneGeneration) {
+        if (doneGeneration > 0) {
             kotlinx.coroutines.delay(4_000L)
             showDone = false
             expanded = false
         }
-        lastCompleted = summary.completedHistoryCount
     }
     // A rising left-count is a new batch: un-hide a swipe-hidden
     // pill. The swipe itself never changes the count.
@@ -1260,6 +1286,7 @@ internal fun TransferIsland(
     var lastBadge by remember { mutableIntStateOf(0) }
     var lastLive by remember { mutableStateOf(false) }
     var lastLeft by remember { mutableIntStateOf(0) }
+    var popGeneration by remember { mutableIntStateOf(0) }
     LaunchedEffect(
         summary.badgeCount,
         summary.hasUnfinishedWork,
@@ -1268,6 +1295,12 @@ internal fun TransferIsland(
         // vc275 Note 40: one rising-edge trigger (live, badge or
         // left rising), respecting his transfers-activity toggle.
         // Cold start with work live pops once (last* start at 0).
+        // Guardian fix: this effect only POPS. The collapse
+        // delay is a separate effect keyed by popGeneration,
+        // so a badge/left change inside the window cannot
+        // cancel the collapse and strand the expanded card.
+        // A rise while already expanded untouched does not
+        // restart the deadline either.
         if (islandAutoPopTriggered(
                 previousLive = lastLive,
                 live = summary.hasUnfinishedWork,
@@ -1278,17 +1311,27 @@ internal fun TransferIsland(
                 enabled = islandSettings.transfersActivityEnabled
             )
         ) {
+            val wasHidden = hiddenBySwipe || !expanded
             hiddenBySwipe = false
             showIdleCard = false
             expanded = true
-            popInteracted = false
-            kotlinx.coroutines.delay(4_000L)
-            if (!popInteracted) expanded = false
+            if (wasHidden) {
+                popInteracted = false
+                popGeneration++
+            }
         }
         lastBadge = summary.badgeCount
         lastLive = summary.hasUnfinishedWork
         lastLeft = summary.counts.overall.left
     }
+    LaunchedEffect(popGeneration) {
+        if (popGeneration > 0) {
+            kotlinx.coroutines.delay(4_000L)
+            if (!popInteracted) expanded = false
+        }
+    }
+    LaunchedEffect(hiddenBySwipe) { onHiddenChange(hiddenBySwipe) }
+    LaunchedEffect(showDone) { onDoneFlashChange(showDone) }
     LaunchedEffect(summary.hasUnfinishedWork) {
         if (!summary.hasUnfinishedWork) expanded = false
     }
@@ -1532,10 +1575,11 @@ internal fun TransferIsland(
                     // wrapping in full words, never truncated.
                     summary.currentName?.let { name ->
                         Text(
-                            text = name,
+                            text = islandDisplayName(name),
                             style = MaterialTheme.typography.bodyMedium,
                             color = fg,
-                            maxLines = 2,
+                            maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center
                         )
@@ -1621,7 +1665,9 @@ internal fun TransferIslandWithSummary(
     onVisibleChange: (Boolean) -> Unit = {},
     isOnTransfers: Boolean = false,
     mediaHiddenToDot: Boolean = false,
-    onShowMedia: () -> Unit = {}
+    onShowMedia: () -> Unit = {},
+    onHiddenChange: (Boolean) -> Unit = {},
+    onDoneFlashChange: (Boolean) -> Unit = {}
 ) {
     val viewModel: com.drdisagree.teledrive.presentation.transfers
         .TransfersViewModel = org.koin.compose.viewmodel.koinViewModel()
@@ -1646,7 +1692,9 @@ internal fun TransferIslandWithSummary(
         onVisibleChange = onVisibleChange,
         isOnTransfers = isOnTransfers,
         mediaHiddenToDot = mediaHiddenToDot,
-        onShowMedia = onShowMedia
+        onShowMedia = onShowMedia,
+        onHiddenChange = onHiddenChange,
+        onDoneFlashChange = onDoneFlashChange
     )
 }
 
@@ -2843,10 +2891,11 @@ internal fun IslandPlayer(
                             summary.currentName?.let { name ->
                                 Spacer(Modifier.height(8.dp))
                                 Text(
-                                    text = name,
+                                    text = islandDisplayName(name),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = fg,
-                                    maxLines = 2,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
                                     textAlign = TextAlign.Center
                                 )

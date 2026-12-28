@@ -253,3 +253,25 @@ fun islandAutoPopTriggered(
 ): Boolean = enabled && live && (
     !previousLive || badge > previousBadge || left > previousLeft
     )
+
+/**
+ * Guardian fix (never-repeat letter-wrap): one-line file name
+ * for the island card. Middle-ellipsis keeps the extension
+ * whole; a long name never wraps letter by letter
+ * ("...28.mp" / "4" on its own line).
+ */
+fun islandDisplayName(name: String, maxChars: Int = 40): String {
+    val clean = name.trim()
+    if (clean.length <= maxChars) return clean
+    val dot = clean.lastIndexOf('.')
+    val extension = if (dot > 0 && clean.length - dot <= 8) {
+        clean.substring(dot)
+    } else {
+        ""
+    }
+    val budget = (maxChars - 1 - extension.length).coerceAtLeast(8)
+    val head = budget * 2 / 3
+    val tail = budget - head
+    val stem = clean.removeSuffix(extension)
+    return stem.take(head) + "\u2026" + stem.takeLast(tail) + extension
+}

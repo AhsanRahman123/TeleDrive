@@ -197,6 +197,15 @@ class TransferQueueWorker(
                     it.state == TransferState.RUNNING
                 }
                 if (active.isEmpty() && totals.pausedCount == 0) {
+                    // Guardian fix: observe idle so the percent
+                    // latch resets; early return alone left a
+                    // stale 100% for the next batch.
+                    TransferTruthEngine.shared.update(
+                        rows = emptyList(),
+                        doneCount = 0,
+                        leftCount = 0,
+                        nowMillis = now
+                    )
                     return@collect
                 }
                 val doneCount = totals.uploadingBatchCompletedCount +

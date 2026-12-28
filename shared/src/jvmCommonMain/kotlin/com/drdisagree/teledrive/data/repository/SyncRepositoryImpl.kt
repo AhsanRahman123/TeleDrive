@@ -36,9 +36,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -75,10 +73,15 @@ class SyncRepositoryImpl(
     private val _indexedSoFar = MutableStateFlow(0)
     override val indexedSoFar: Flow<Int> = _indexedSoFar
 
-    private val _removalNotices =
-        MutableSharedFlow<Int>(extraBufferCapacity = 4)
-    override val removalNotices: Flow<Int> =
-        _removalNotices.asSharedFlow()
+    // Guardian fix: held count, not a no-replay SharedFlow.
+    // A prune that lands before the UI collects is still
+    // announced; the UI acknowledges to clear it.
+    private val _removalNotices = MutableStateFlow(0)
+    override val removalNotices: Flow<Int> = _removalNotices
+
+    override fun acknowledgeRemovalNotices() {
+        _removalNotices.value = 0
+    }
     private val syncMutex = Mutex()
     private val captionRepairsQueued = mutableSetOf<String>()
 
@@ -494,11 +497,12 @@ class SyncRepositoryImpl(
         val live = stale.filter { it.trashedAt == null }
         if (live.isEmpty()) return 0
         val now = System.currentTimeMillis()
-        database.inImmediateTransaction {
-            live.map { it.id }.chunked(400).forEach { batch ->
-                fileDao.moveToTrash(batch, now)
-            }
-        }
+        // Guardian fix: atomic trash + pendingPublish, or
+        // reconciliation restores the old folder state from
+        // the still-current manifest (FileDao contract).
+        fileDao.moveToTrashAndMarkPendingPublish(
+            live.map { it.id }, now
+        )
         live.forEach { entity ->
             SafeLog.w(
                 TAG,
@@ -507,7 +511,7 @@ class SyncRepositoryImpl(
                     "chatId=${entity.chatId} folderId=${entity.folderId}"
             )
         }
-        _removalNotices.tryEmit(live.size)
+        _removalNotices.value += live.size
         return live.size
     }
 

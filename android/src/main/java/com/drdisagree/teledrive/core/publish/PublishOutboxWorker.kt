@@ -3,7 +3,6 @@ package com.drdisagree.teledrive.core.publish
 import android.content.Context
 import android.content.pm.ServiceInfo
 import android.os.Build
-import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
@@ -98,22 +97,20 @@ class PublishOutboxWorker(
                 "%d:%02d".format(it / 60, it % 60)
             )
         } ?: progressText
-        val notification = NotificationCompat.Builder(
-            applicationContext,
-            AppNotifications.CHANNEL_TRANSFERS
+        val notification = appNotifications.publishNotification(
+            title = applicationContext.getString(
+                R.string.notification_publish_title
+            ),
+            text = text,
+            subText = if (waitSeconds != null && total > 0) {
+                progressText
+            } else {
+                null
+            },
+            progressMax = total,
+            progress = published,
+            indeterminate = total == 0
         )
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(applicationContext.getString(R.string.notification_publish_title))
-            .setContentText(text)
-            .setSubText(if (waitSeconds != null && total > 0) progressText else null)
-            .setProgress(total, published, total == 0)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setContentIntent(
-                appNotifications.screenIntent(AppNotifications.DESTINATION_FILES, REQUEST_CODE)
-            )
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .build()
         val id = AppNotifications.NOTIFICATION_ID_PUBLISH
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ForegroundInfo(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -125,6 +122,5 @@ class PublishOutboxWorker(
     companion object {
         const val UNIQUE_NAME = "publish-outbox"
         private const val TAG = "PublishOutbox"
-        private const val REQUEST_CODE = 6
     }
 }

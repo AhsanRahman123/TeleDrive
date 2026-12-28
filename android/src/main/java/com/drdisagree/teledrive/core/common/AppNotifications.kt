@@ -402,6 +402,37 @@ class AppNotifications(
         )
     }
 
+    /**
+     * Guardian fix: publish progress posts on the LIVE
+     * transfers channel. It used the legacy "transfers"
+     * channel this class deletes during migration, so the
+     * publish banner was dropped/invisible.
+     */
+    fun publishNotification(
+        title: String,
+        text: String,
+        subText: String?,
+        progressMax: Int,
+        progress: Int,
+        indeterminate: Boolean
+    ): android.app.Notification =
+        NotificationCompat.Builder(context, CHANNEL_TRANSFERS_LIVE)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setSubText(subText)
+            .setProgress(progressMax, progress, indeterminate)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setContentIntent(
+                screenIntent(DESTINATION_FILES, REQUEST_PUBLISH)
+            )
+            .setForegroundServiceBehavior(
+                NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE
+            )
+            .build()
+
     fun createChannels() {
         val manager = NotificationManagerCompat.from(context)
         // vc275 (Note 12): importance cannot be raised on the old
@@ -430,7 +461,7 @@ class AppNotifications(
                 description = context.getString(R.string.notification_channel_transfers_desc)
             }
         )
-        manager.deleteNotificationChannel(CHANNEL_TRANSFERS)
+        manager.deleteNotificationChannel(CHANNEL_TRANSFERS_LEGACY)
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_BACKUP,
@@ -474,7 +505,9 @@ class AppNotifications(
         private const val REQUEST_QUEUE = 3
         private const val REQUEST_UPDATE = 4
         private const val REQUEST_SKIP = 5
-        const val CHANNEL_TRANSFERS = "transfers"
+        private const val REQUEST_PUBLISH = 6
+        // Deleted after migration; nothing may post on it.
+        const val CHANNEL_TRANSFERS_LEGACY = "transfers"
         const val CHANNEL_TRANSFERS_LIVE = "transfers_live"
         const val CHANNEL_TRANSFERS_DONE = "transfers_done"
         const val ACTION_TRANSFER_PAUSE_ALL =

@@ -165,4 +165,17 @@ class IslandPresenceTest {
             )
         )
     }
+
+    @Test
+    fun displayNameMiddleEllipsisKeepsExtensionWhole() {
+        val shown = islandDisplayName(
+            "a-very-long-recording-file-name-2026-12-28.mp4"
+        )
+        assertEquals(true, shown.length <= 40)
+        assertEquals(true, shown.endsWith(".mp4"))
+        assertEquals(true, shown.contains("\u2026"))
+        assertEquals(
+            "short.mp4", islandDisplayName("short.mp4")
+        )
+    }
 }

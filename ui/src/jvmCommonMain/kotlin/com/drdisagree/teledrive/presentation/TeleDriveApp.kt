@@ -221,12 +221,15 @@ fun TeleDriveApp(
             var removalNoticeCount by remember { mutableIntStateOf(0) }
             LaunchedEffect(Unit) {
                 viewModel.removalNotices.collect { count ->
-                    removalNoticeCount += count
+                    removalNoticeCount = count
                 }
             }
             if (removalNoticeCount > 0 && !state.loading && !state.locked) {
                 androidx.compose.material3.AlertDialog(
-                    onDismissRequest = { removalNoticeCount = 0 },
+                    onDismissRequest = {
+                        removalNoticeCount = 0
+                        viewModel.acknowledgeRemovalNotices()
+                    },
                     title = { Text("Files moved to Trash") },
                     text = {
                         Text(
