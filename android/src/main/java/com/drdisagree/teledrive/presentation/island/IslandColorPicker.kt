@@ -734,8 +734,14 @@ private fun IslandHueSlider(
 @Composable
 private fun IslandColorPreview(settings: IslandSettings) {
     val colors = islandColors(settings)
-    val bg = Color(colors.background)
-        .copy(alpha = settings.opacityPercent / 100f)
+    // Same multiply as IslandSurface: preview must not
+    // drift from the real island (guardian fix).
+    val bg = Color(colors.background).copy(
+        alpha = islandSurfaceAlpha(
+            Color(colors.background).alpha,
+            settings.opacityPercent
+        )
+    )
     val fg = Color(colors.text)
     Row(
         verticalAlignment = Alignment.CenterVertically,

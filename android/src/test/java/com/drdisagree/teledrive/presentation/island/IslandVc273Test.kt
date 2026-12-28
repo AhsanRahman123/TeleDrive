@@ -96,6 +96,27 @@ class IslandVc273Test {
         assertEquals("#FADD00", islandHexDisplay(half))
     }
 
+    // Guardian fix: Background transparency x Liquid
+    // opacity multiply; 100%/100% is full alpha (the old
+    // replace + 0.9 stop bled rows through and left the
+    // Background Transparency slider dead).
+    @Test fun surfaceAlphaMultipliesElementAndLiquid() {
+        assertEquals(1f, islandSurfaceAlpha(1f, 100f), 0.001f)
+        assertEquals(0.5f, islandSurfaceAlpha(0.5f, 100f), 0.001f)
+        assertEquals(0.5f, islandSurfaceAlpha(1f, 50f), 0.001f)
+        assertEquals(0.25f, islandSurfaceAlpha(0.5f, 50f), 0.001f)
+        assertEquals(0.35f, islandSurfaceAlpha(1f, 35f), 0.001f)
+        // Picker alpha percent feeds the same multiply.
+        val halfPink = islandWithAlphaPercent(0xFFE91E63L, 50f)
+        assertEquals(
+            0.5f,
+            islandSurfaceAlpha(
+                islandAlphaPercent(halfPink) / 100f, 100f
+            ),
+            0.01f
+        )
+    }
+
     @Test fun perElementColoursPersistAndReset() {
         var s = IslandSettings.DEFAULT
             .withColor(IslandColorElement.DOT, 0xFFE91E63L)

@@ -1157,7 +1157,8 @@ class MiniFloatingStackTest {
         total: Long,
         completedHistory: Int = 0,
         batchCompletedBytes: Long = 0,
-        unfinished: Boolean = true
+        unfinished: Boolean = true,
+        currentName: String? = null
     ) = com.drdisagree.teledrive.presentation.transfers
         .TransferBubbleSummary(
             hasUnfinishedWork = unfinished,
@@ -1181,7 +1182,8 @@ class MiniFloatingStackTest {
             anyRunning = unfinished, anyQueued = unfinished,
             runningCount = 1,
             completedHistoryCount = completedHistory,
-            batchCompletedBytes = batchCompletedBytes
+            batchCompletedBytes = batchCompletedBytes,
+            currentName = currentName
         )
 
     private fun resetIslandSettings() {
@@ -2913,6 +2915,232 @@ class MiniFloatingStackTest {
             .assertIsDisplayed()
         composeRule.onAllNodesWithTag("island-hidden-dot")
             .assertCountEquals(0)
+    }
+
+    /**
+     * vc273 guardian FIX-THEN-DELIVER evidence, one frame
+     * sequence on white/light Files: named transfer, pressed
+     * pill/card/row held down (feedback + shadow follow the
+     * corner radius, no rectangular box — AGENTS 2026-12-27),
+     * pink card at Background 100% x Liquid 100% with NO
+     * bleed-through vs Background transparency 50% visibly
+     * translucent (pixel-averaged, not eyeballed only), and
+     * the picker element chips + full SV square + round
+     * handle in one frame.
+     */
+    @Test
+    fun guardianEvidencePressedAlphaPickerNamedTransfer() {
+        resetIslandSettings()
+        val controller = BackgroundPlaybackController()
+            .also { fakeParked(it) }
+        val context = androidx.test.platform.app
+            .InstrumentationRegistry.getInstrumentation()
+            .targetContext
+        val store = com.drdisagree.teledrive.presentation
+            .island.IslandSettingsStore
+        composeRule.setContent {
+            MaterialTheme {
+              S23Config(false) {
+                Box(
+                    modifier = Modifier.size(DpSize(360.dp, 806.dp))
+                        .background(MaterialTheme.colorScheme.background)
+                ) {
+                    IslandReservedShell(
+                        islandPresent = true,
+                        hidden = false,
+                        verticalOffsetDp = 6f,
+                        dampingRatio = 0.68f,
+                        stiffness = 380f,
+                        island = {
+                            IslandPlayer(
+                                controller = controller,
+                                playerStyle = "",
+                                onOpen = {},
+                                transferSummary = islandSummary(
+                                    500, 1000,
+                                    currentName =
+                                        "holiday-video.mp4"
+                                )
+                            )
+                        },
+                        content = {
+                            androidx.compose.foundation.layout
+                                .Column(
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(88.dp)
+                                            .padding(
+                                                start = 16.dp,
+                                                top = 40.dp
+                                            )
+                                    ) {
+                                        androidx.compose.material3
+                                            .Text(
+                                                text = "Files",
+                                                style = MaterialTheme
+                                                    .typography
+                                                    .headlineMedium
+                                            )
+                                    }
+                                    repeat(14) { index ->
+                                        androidx.compose.material3
+                                            .Text(
+                                                text = "file-$index.zip",
+                                                modifier = Modifier
+                                                    .padding(
+                                                        start = 16.dp,
+                                                        top = 6.dp
+                                                    )
+                                            )
+                                    }
+                                }
+                        }
+                    )
+                }
+              }
+            }
+        }
+        fun bounds(tag: String) = composeRule.onNodeWithTag(tag)
+            .fetchSemanticsNode().boundsInRoot
+        // Named transfer: file name on the transfers tab.
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-transfers-tab")
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("holiday-video.mp4")
+            .assertIsDisplayed()
+        saveIslandScreenshot("island-transfers-named.png")
+        // Pressed pill: finger held down, white background.
+        composeRule.onNodeWithTag("island-collapse-handle")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-pill")
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { down(center) }
+        composeRule.waitForIdle()
+        saveIslandScreenshot("pressed-pill.png")
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { up() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-expanded")
+            .assertIsDisplayed()
+        // Pressed card: title row held (ripple clipped to
+        // its 16dp radius inside the rounded card).
+        composeRule.onNodeWithTag("island-title")
+            .performTouchInput { down(center) }
+        composeRule.waitForIdle()
+        saveIslandScreenshot("pressed-card.png")
+        composeRule.onNodeWithTag("island-title")
+            .performTouchInput { up() }
+        composeRule.waitForIdle()
+        // Pressed row: transfers strip row held.
+        composeRule.onNodeWithTag("island-transfers")
+            .performTouchInput { down(center) }
+        composeRule.waitForIdle()
+        saveIslandScreenshot("pressed-row.png")
+        composeRule.onNodeWithTag("island-transfers")
+            .performTouchInput { up() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-transfers-tab")
+            .assertIsDisplayed()
+        // Pink alpha proof over the Files rows. Average a
+        // card-bottom strip (density 1: bounds are pixels);
+        // glyphs behind cannot swing an average.
+        fun cardBottomAverage(): Pair<Int, Int> {
+            val bitmap = composeRule.onRoot()
+                .captureToImage().asAndroidBitmap()
+            val card = bounds("island-expanded")
+            var red = 0L
+            var green = 0L
+            var count = 0
+            for (x in (card.left + 14).toInt()
+                until (card.left + 64).toInt()) {
+                for (y in (card.bottom - 20).toInt()
+                    until (card.bottom - 9).toInt()) {
+                    val pixel = bitmap.getPixel(x, y)
+                    red += android.graphics.Color.red(pixel)
+                    green += android.graphics.Color.green(pixel)
+                    count++
+                }
+            }
+            return (red / count).toInt() to
+                (green / count).toInt()
+        }
+        fun applyPink(backgroundArgb: Long) {
+            store.update(
+                context,
+                com.drdisagree.teledrive.presentation.island
+                    .IslandSettings.DEFAULT.copy(
+                        autoCollapseSeconds = 0,
+                        appearance = com.drdisagree.teledrive
+                            .presentation.island
+                            .IslandAppearance.CUSTOM,
+                        backgroundArgb = backgroundArgb,
+                        opacityPercent = 100f
+                    )
+            )
+            composeRule.waitForIdle()
+        }
+        // Background 100% x Liquid 100%: full pink, the
+        // Files rows behind must not bleed through.
+        applyPink(0xFFE91E63L)
+        val (redFull, greenFull) = cardBottomAverage()
+        assertTrue(
+            "pink 100/100 no bleed: r=$redFull g=$greenFull",
+            redFull > 200 && greenFull < 45
+        )
+        saveIslandScreenshot("island-pink-opacity-100.png")
+        // Background transparency 50% (liquid still 100%):
+        // the element slider now visibly translucents.
+        applyPink(0x80E91E63L)
+        val (redHalf, greenHalf) = cardBottomAverage()
+        assertTrue(
+            "pink bg 50% translucent: r=$redHalf g=$greenHalf",
+            greenHalf > 90
+        )
+        saveIslandScreenshot(
+            "island-pink-background-transparency-50.png"
+        )
+        // Picker frame: chips + full SV square + handle.
+        applyPink(0xFFE91E63L)
+        composeRule.onNodeWithTag("island-customize")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-customize-panel")
+            .assertIsDisplayed()
+        val panel = bounds("island-customize-panel")
+        val chip = composeRule.onNodeWithContentDescription(
+            "Pick Background colour", useUnmergedTree = true
+        ).fetchSemanticsNode().boundsInRoot
+        IslandCustomizeScroll.portraitState
+            .dispatchRawDelta(chip.top - panel.top - 30f)
+        composeRule.waitForIdle()
+        val panelAfter = bounds("island-customize-panel")
+        val chipAfter = composeRule
+            .onNodeWithContentDescription(
+                "Pick Background colour",
+                useUnmergedTree = true
+            ).fetchSemanticsNode().boundsInRoot
+        val sv = composeRule.onNodeWithContentDescription(
+            "Saturation and brightness square",
+            useUnmergedTree = true
+        ).fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "chips in frame: chip=$chipAfter panel=$panelAfter",
+            chipAfter.top >= panelAfter.top - 1f &&
+                chipAfter.bottom <= panelAfter.bottom + 1f
+        )
+        assertTrue(
+            "full SV square in frame: sv=$sv panel=$panelAfter",
+            sv.top >= panelAfter.top - 1f &&
+                sv.bottom <= panelAfter.bottom + 1f &&
+                sv.height > 180f
+        )
+        saveIslandScreenshot("customize-picker-sv-square.png")
+        resetIslandSettings()
     }
 
     /** Evidence screenshots land in Pictures/island-evidence

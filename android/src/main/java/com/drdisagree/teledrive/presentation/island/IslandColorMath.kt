@@ -96,6 +96,22 @@ fun islandWithAlphaPercent(argb: Long, percent: Float): Long {
 fun islandAlphaPercent(argb: Long): Float =
     ((argb shr 24) and 0xFF).toFloat() / 255f * 100f
 
+/**
+ * vc273 guardian fix: the Background element's own picker
+ * transparency and the Liquid opacity slider MULTIPLY.
+ * Replacing the element alpha with the liquid opacity made
+ * the Background Transparency slider dead, and a 0.9 gradient
+ * stop bled Files rows through at 100%/100%. At element
+ * 100% + liquid 100% this is exactly 1f: full alpha, no
+ * bleed-through; the liquid feel is the top highlight.
+ */
+fun islandSurfaceAlpha(
+    elementAlpha: Float,
+    opacityPercent: Float
+): Float = (elementAlpha.coerceIn(0f, 1f) *
+    (opacityPercent.coerceIn(0f, 100f) / 100f))
+    .coerceIn(0f, 1f)
+
 private fun islandLuminance(argb: Long): Double {
     fun lin(channel: Long): Double {
         val c = channel.toDouble() / 255.0

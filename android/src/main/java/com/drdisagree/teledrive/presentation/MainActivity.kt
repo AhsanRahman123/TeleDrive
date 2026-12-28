@@ -162,6 +162,7 @@ import com.drdisagree.teledrive.presentation.island.islandCardMetrics
 import com.drdisagree.teledrive.presentation.island.islandEllipsizeWords
 import com.drdisagree.teledrive.presentation.island.islandReadableTextOn
 import com.drdisagree.teledrive.presentation.island.islandSliderReadout
+import com.drdisagree.teledrive.presentation.island.islandSurfaceAlpha
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_expand
 import com.drdisagree.teledrive.resources.player_pause
@@ -673,11 +674,17 @@ internal fun IslandSurface(
         )
     val shape = androidx.compose.foundation.shape
         .RoundedCornerShape(radiusDp.dp)
-    val opacity = settings.opacityPercent / 100f
+    // vc273 guardian fix: element transparency x liquid
+    // opacity, full alpha at 100%/100% (no bleed-through;
+    // liquid feel from the top highlight below, not a
+    // permanent 0.9 gradient stop).
+    val surfaceAlpha = islandSurfaceAlpha(
+        background.alpha, settings.opacityPercent
+    )
     val liquid = Brush.verticalGradient(
         listOf(
-            background.copy(alpha = opacity),
-            background.copy(alpha = opacity * 0.9f)
+            background.copy(alpha = surfaceAlpha),
+            background.copy(alpha = surfaceAlpha)
         )
     )
     Box(
@@ -690,7 +697,13 @@ internal fun IslandSurface(
                 spotColor = ComposeColor.Black.copy(alpha = 0.20f)
             )
             .background(liquid, shape)
-            .border(1.dp, outline.copy(alpha = 0.9f), shape)
+            // Outline element transparency multiplies too;
+            // replacing it made that slider dead as well.
+            .border(
+                1.dp,
+                outline.copy(alpha = outline.alpha * 0.9f),
+                shape
+            )
             .clip(shape)
             .testTag(testTag)
     ) {
@@ -701,7 +714,7 @@ internal fun IslandSurface(
                     Brush.verticalGradient(
                         listOf(
                             ComposeColor.White.copy(
-                                alpha = 0.16f * opacity
+                                alpha = 0.16f * surfaceAlpha
                             ),
                             ComposeColor.Transparent
                         ),
