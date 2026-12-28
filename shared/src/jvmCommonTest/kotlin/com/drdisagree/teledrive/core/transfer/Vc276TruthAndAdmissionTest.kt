@@ -5,6 +5,7 @@ import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.domain.model.TransferType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.async
 import org.junit.Test
 
 /**
@@ -162,6 +163,7 @@ class Vc276TruthAndAdmissionTest {
     @Test
     fun t2ByteGateSmallOvertakesBigWaitsForSlot() =
         kotlinx.coroutines.runBlocking {
+            val scope = this
             val gate = UploadByteGate()
             val big = 1_800_000_000L
             val a = gate.acquire(big, 6)
@@ -172,7 +174,7 @@ class Vc276TruthAndAdmissionTest {
             }
             c.release()
             // Third big waits for a free byte slot.
-            val dDeferred = kotlinx.coroutines.async {
+            val dDeferred = scope.async {
                 gate.acquire(big, 6)
             }
             kotlinx.coroutines.delay(150L)
