@@ -75,7 +75,7 @@ class Vc275PruneQuarantineTest {
             )
             val sync = harness.newSync()
             val notice = async {
-                withTimeoutOrNull(10_000) { sync.removalNotices.first() }
+                withTimeoutOrNull(10_000) { sync.removalNotices.first { it > 0 } }
             }
             val result = sync.fullResync()
             assertEquals(
