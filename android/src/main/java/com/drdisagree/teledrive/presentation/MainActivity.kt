@@ -687,6 +687,25 @@ internal fun IslandSurface(
             background.copy(alpha = surfaceAlpha)
         )
     )
+    // vc273 guardian fix: collapsed pill pressed feedback.
+    // The pill is a gesture surface (no clickable ripple);
+    // a non-consuming Initial-pass observer tints it while
+    // held, clipped to the pill radius — never a rectangle.
+    // Expanded card controls keep their own clipped ripples.
+    var pillPressed by remember { mutableStateOf(false) }
+    LaunchedEffect(expanded) { if (expanded) pillPressed = false }
+    val pillPressAlpha by androidx.compose.animation.core
+        .animateFloatAsState(
+            targetValue = if (pillPressed && !expanded) {
+                0.10f
+            } else {
+                0f
+            },
+            animationSpec = tween(
+                if (reducedMotion) 0 else 120
+            ),
+            label = "island-pill-pressed"
+        )
     Box(
         modifier = modifier
             .shadow(
@@ -706,6 +725,19 @@ internal fun IslandSurface(
             )
             .clip(shape)
             .testTag(testTag)
+            .pointerInput(expanded) {
+                if (expanded) return@pointerInput
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(
+                            androidx.compose.ui.input.pointer
+                                .PointerEventPass.Initial
+                        )
+                        pillPressed = event.changes
+                            .any { it.pressed }
+                    }
+                }
+            }
     ) {
         // Liquid top highlight: one cheap gradient overlay.
         Box(
@@ -751,6 +783,23 @@ internal fun IslandSurface(
                         }
                 ) { content() }
             }
+        }
+        // Pressed tint, clipped by the surface shape above.
+        if (pillPressAlpha > 0f) {
+            val tint = if (
+                background.red + background.green +
+                    background.blue > 1.5f
+            ) {
+                ComposeColor.Black
+            } else {
+                ComposeColor.White
+            }
+            Box(
+                modifier = Modifier.matchParentSize()
+                    .background(
+                        tint.copy(alpha = pillPressAlpha)
+                    )
+            )
         }
     }
 }

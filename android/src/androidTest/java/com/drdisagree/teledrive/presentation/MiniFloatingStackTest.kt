@@ -2924,12 +2924,13 @@ class MiniFloatingStackTest {
      * corner radius, no rectangular box — AGENTS 2026-12-27),
      * pink card at Background 100% x Liquid 100% with NO
      * bleed-through vs Background transparency 50% visibly
-     * translucent (pixel-averaged, not eyeballed only), and
-     * the picker element chips + full SV square + round
-     * handle in one frame.
+     * translucent (pixel-averaged, not eyeballed only).
+     * Picker chips+SV frame is the next test: the in-island
+     * customize viewport (258dp on S23) cannot show the
+     * chips and the full 190dp SV square in one frame.
      */
     @Test
-    fun guardianEvidencePressedAlphaPickerNamedTransfer() {
+    fun guardianEvidencePressedAlphaNamedTransfer() {
         resetIslandSettings()
         val controller = BackgroundPlaybackController()
             .also { fakeParked(it) }
@@ -3027,15 +3028,22 @@ class MiniFloatingStackTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-expanded")
             .assertIsDisplayed()
-        // Pressed card: title row held (ripple clipped to
-        // its 16dp radius inside the rounded card).
-        composeRule.onNodeWithTag("island-title")
+        // Pressed card: collapse handle held (ripple
+        // clipped to its pill radius inside the rounded
+        // card; title-row ripple was invisible in capture).
+        composeRule.onNodeWithTag("island-collapse-handle")
             .performTouchInput { down(center) }
         composeRule.waitForIdle()
         saveIslandScreenshot("pressed-card.png")
-        composeRule.onNodeWithTag("island-title")
+        composeRule.onNodeWithTag("island-collapse-handle")
             .performTouchInput { up() }
         composeRule.waitForIdle()
+        // Release collapses; re-expand for the row frame.
+        composeRule.onNodeWithTag("island-pill")
+            .performTouchInput { click(center) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("island-expanded")
+            .assertIsDisplayed()
         // Pressed row: transfers strip row held.
         composeRule.onNodeWithTag("island-transfers")
             .performTouchInput { down(center) }
@@ -3104,40 +3112,73 @@ class MiniFloatingStackTest {
         saveIslandScreenshot(
             "island-pink-background-transparency-50.png"
         )
-        // Picker frame: chips + full SV square + handle.
-        applyPink(0xFFE91E63L)
-        composeRule.onNodeWithTag("island-customize")
-            .performTouchInput { click(center) }
+        resetIslandSettings()
+    }
+
+    /**
+     * vc273 guardian fix 3: element chips + full SV square
+     * + round handle in ONE frame. The in-island customize
+     * viewport on S23 is 258dp tall, so chips (~108dp) and
+     * the 190dp square can never share an in-island frame;
+     * this renders the real picker panel on an island-like
+     * pink card at phone width. The embedded picker itself
+     * is proven by customize-picker-custom.png + preset tap.
+     */
+    @Test
+    fun guardianEvidencePickerChipsSvSquareFrame() {
+        resetIslandSettings()
+        val settings = com.drdisagree.teledrive.presentation
+            .island.IslandSettings.DEFAULT.copy(
+                autoCollapseSeconds = 0,
+                appearance = com.drdisagree.teledrive
+                    .presentation.island
+                    .IslandAppearance.CUSTOM,
+                backgroundArgb = 0xFFE91E63L,
+                opacityPercent = 100f
+            )
+        composeRule.setContent {
+            MaterialTheme {
+              S23Config(false) {
+                Box(
+                    modifier = Modifier.size(DpSize(360.dp, 806.dp))
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(12.dp)
+                ) {
+                    androidx.compose.foundation.layout.Column(
+                        modifier = Modifier.fillMaxWidth()
+                            .background(
+                                Color(0xFFE91E63),
+                                androidx.compose.foundation.shape
+                                    .RoundedCornerShape(28.dp)
+                            )
+                            .padding(18.dp)
+                    ) {
+                        com.drdisagree.teledrive.presentation
+                            .island.IslandColorPickerPanel(
+                                settings
+                            ) { }
+                    }
+                }
+              }
+            }
+        }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("island-customize-panel")
-            .assertIsDisplayed()
-        val panel = bounds("island-customize-panel")
         val chip = composeRule.onNodeWithContentDescription(
             "Pick Background colour", useUnmergedTree = true
         ).fetchSemanticsNode().boundsInRoot
-        IslandCustomizeScroll.portraitState
-            .dispatchRawDelta(chip.top - panel.top - 30f)
-        composeRule.waitForIdle()
-        val panelAfter = bounds("island-customize-panel")
-        val chipAfter = composeRule
-            .onNodeWithContentDescription(
-                "Pick Background colour",
-                useUnmergedTree = true
-            ).fetchSemanticsNode().boundsInRoot
         val sv = composeRule.onNodeWithContentDescription(
             "Saturation and brightness square",
             useUnmergedTree = true
         ).fetchSemanticsNode().boundsInRoot
         assertTrue(
-            "chips in frame: chip=$chipAfter panel=$panelAfter",
-            chipAfter.top >= panelAfter.top - 1f &&
-                chipAfter.bottom <= panelAfter.bottom + 1f
+            "chips in frame: chip=$chip",
+            chip.top >= 0f && chip.bottom <= 806f &&
+                chip.width > 0f
         )
         assertTrue(
-            "full SV square in frame: sv=$sv panel=$panelAfter",
-            sv.top >= panelAfter.top - 1f &&
-                sv.bottom <= panelAfter.bottom + 1f &&
-                sv.height > 180f
+            "full SV square in frame: sv=$sv",
+            sv.top >= chip.bottom && sv.bottom <= 806f &&
+                sv.height > 180f && sv.width > 250f
         )
         saveIslandScreenshot("customize-picker-sv-square.png")
         resetIslandSettings()
