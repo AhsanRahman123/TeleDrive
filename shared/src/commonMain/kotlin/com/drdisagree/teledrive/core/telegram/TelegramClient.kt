@@ -173,6 +173,22 @@ interface TelegramClient {
         thumbnailPath: String? = null
     ): Flow<TelegramUploadEvent>
 
+    /**
+     * vc276 (Note 49): internal decoration uploads (folder
+     * state, index snapshot, key backup) at the LOWEST TDLib
+     * priority, never above user bytes. Platforms without a
+     * preliminary lane delegate to [uploadDocument].
+     */
+    fun uploadInternalDocument(
+        chatId: Long,
+        localPath: String,
+        fileName: String,
+        mimeType: String,
+        caption: String
+    ): Flow<TelegramUploadEvent> = uploadDocument(
+        chatId, localPath, fileName, mimeType, caption, null
+    )
+
     /** Telegram stores one copy server side, so this costs no upload bandwidth. */
     suspend fun copyDocument(
         chatId: Long,

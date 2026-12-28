@@ -17,7 +17,9 @@ import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.data.mapper.toDomain
 import com.drdisagree.teledrive.domain.model.TransferStage
 import com.drdisagree.teledrive.domain.model.TransferType
+import com.drdisagree.teledrive.domain.model.TransferTotals
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
+import com.drdisagree.teledrive.presentation.transfers.TransferProgressSession
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
@@ -35,7 +37,14 @@ class TransferQueueWorker(
     private val settingsRepository: SettingsRepository,
     private val appNotifications: AppNotifications,
     private val transferDao: TransferDao,
-    private val telegramSession: TelegramSession
+    private val telegramSession: TelegramSession,
+    // vc276 (Note 48): the ONE counts owner the Transfers
+    // screen and island render (Koin single). The worker used
+    // to derive done/total from the SQL completed-since-window,
+    // which dropped early completions when a big file was
+    // enqueued late ("3 of 4" vs Transfers "4 of 5").
+    private val progressSession: TransferProgressSession =
+        TransferProgressSession()
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
@@ -66,14 +75,13 @@ class TransferQueueWorker(
                         val totals = runCatching {
                             transferDao.observeUnfinishedTotals().first()
                         }.getOrNull()
-                        val batchDone = totals?.let {
-                            it.uploadingBatchCompletedCount +
-                                it.downloadingBatchCompletedCount
-                        } ?: total
-                        val batchTotal = totals?.let {
-                            batchDone + it.uploadingUnfinishedCount +
-                                it.downloadingUnfinishedCount
-                        } ?: total
+                        val sessionCounts = totals?.let {
+                            progressSession.update(it.toTotals())
+                        }
+                        val batchDone =
+                            sessionCounts?.overall?.done ?: total
+                        val batchTotal =
+                            sessionCounts?.overall?.total ?: total
                         appNotifications.notifyTransferFinished(
                             title = if (batchTotal <= 1) verb
                                 else "$verb · $batchDone of $batchTotal",
@@ -208,10 +216,14 @@ class TransferQueueWorker(
                     )
                     return@collect
                 }
-                val doneCount = totals.uploadingBatchCompletedCount +
-                    totals.downloadingBatchCompletedCount
-                val leftCount = totals.uploadingUnfinishedCount +
-                    totals.downloadingUnfinishedCount
+                // vc276: counts from the shared session (same
+                // owner as Transfers/island, pending imports
+                // included); percent denominator from DB totals
+                // (paused included) + pending bytes. The active
+                // row list (no paused) feeds per-file truth only.
+                val counts = progressSession.update(totals.toTotals())
+                val doneCount = counts.overall.done
+                val leftCount = counts.overall.left
                 val snapshot = TransferTruthEngine.shared.update(
                     rows = active.map { it.toDomain() },
                     doneCount = doneCount,
@@ -219,9 +231,23 @@ class TransferQueueWorker(
                     nowMillis = now,
                     batchCompletedBytes =
                         totals.uploadingBatchCompletedBytes +
-                            totals.downloadingBatchCompletedBytes
+                            totals.downloadingBatchCompletedBytes,
+                    aggregateDoneBytes =
+                        totals.uploadingTransferredBytes +
+                            totals.downloadingTransferredBytes +
+                            totals.uploadingBatchCompletedBytes +
+                            totals.downloadingBatchCompletedBytes,
+                    aggregateTotalBytes =
+                        totals.uploadingTotalBytes +
+                            totals.downloadingTotalBytes +
+                            totals.uploadingBatchCompletedBytes +
+                            totals.downloadingBatchCompletedBytes,
+                    pendingBytes = counts.pendingBytes,
+                    pendingCount = counts.pendingCount
                 )
-                val waitingReason = when (snapshot.waitingStage) {
+                val waitingReason = when {
+                    snapshot.anyStalled -> "no movement right now"
+                    else -> when (snapshot.waitingStage) {
                     TransferStage.CONNECTING ->
                         "Telegram is reconnecting"
                     TransferStage.FLOOD_WAIT ->
@@ -231,6 +257,7 @@ class TransferQueueWorker(
                     TransferStage.PREPARING ->
                         "preparing this file on the phone"
                     else -> null
+                    }
                 }
                 val content = transferNotificationContent(
                     uploading = active.any { it.type.isUpload },
@@ -246,6 +273,7 @@ class TransferQueueWorker(
                     totalCount = doneCount + leftCount,
                     finishing = snapshot.anyFinishing,
                     waitingReason = waitingReason,
+                    stalled = snapshot.anyStalled,
                     percentOverride = snapshot.aggregatePercent,
                     etaSeconds = snapshot.aggregateEtaSeconds
                 )
@@ -284,6 +312,32 @@ class TransferQueueWorker(
             ForegroundInfo(id, notification)
         }
     }
+
+    private fun com.drdisagree.teledrive.data.local.dao
+        .UnfinishedTransferTotals.toTotals(): TransferTotals =
+        TransferTotals(
+            uploadingTransferredBytes = uploadingTransferredBytes,
+            uploadingTotalBytes = uploadingTotalBytes,
+            downloadingTransferredBytes = downloadingTransferredBytes,
+            downloadingTotalBytes = downloadingTotalBytes,
+            uploadingUnfinishedCount = uploadingUnfinishedCount,
+            downloadingUnfinishedCount = downloadingUnfinishedCount,
+            uploadingCompletedCount = uploadingCompletedCount,
+            downloadingCompletedCount = downloadingCompletedCount,
+            uploadingBatchCompletedCount = uploadingBatchCompletedCount,
+            downloadingBatchCompletedCount =
+                downloadingBatchCompletedCount,
+            uploadingBatchCompletedBytes = uploadingBatchCompletedBytes,
+            downloadingBatchCompletedBytes =
+                downloadingBatchCompletedBytes,
+            runningUploadingCount = runningUploadingCount,
+            runningDownloadingCount = runningDownloadingCount,
+            preparingCount = preparingCount,
+            queuedCount = queuedCount,
+            pausedCount = pausedCount,
+            failedCount = failedCount,
+            completedCount = completedCount
+        )
 
     private val TransferType.isUpload: Boolean
         get() = this == TransferType.UPLOAD || this == TransferType.BACKUP

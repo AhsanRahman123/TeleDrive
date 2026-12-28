@@ -74,7 +74,7 @@ class IndexSnapshot(
             )
             GZIPOutputStream(staging.outputStream()).use { it.write(payload.toByteArray(Charsets.UTF_8)) }
             var uploaded: RemoteDocument? = null
-            telegramClient.uploadDocument(
+            telegramClient.uploadInternalDocument(
                 chatId = chatId,
                 localPath = staging.absolutePath,
                 fileName = IndexSnapshotFile.FILE_NAME,

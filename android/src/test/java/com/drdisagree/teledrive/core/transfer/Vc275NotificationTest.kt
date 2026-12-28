@@ -57,4 +57,28 @@ class Vc275NotificationTest {
         assertTrue(content.title.contains("waiting for Telegram"))
         assertFalse(content.title.contains("/s"))
     }
+
+    @Test
+    fun vc276Never100WhileBytesRemainAndStalledWords() {
+        // Note 48: 1.5 of 2.8 GB is 53%, never 100; counts
+        // 4 of 5; sustained speed labelled avg; stall named.
+        val content = transferNotificationContent(
+            uploading = true, downloading = false,
+            currentName = "big.mp4",
+            doneBytes = 1_500_000_000L,
+            totalBytes = 2_800_000_000L,
+            speedBytesPerSecond = 1_200_000L,
+            runningCount = 1, queuedCount = 0,
+            doneCount = 4, totalCount = 5,
+            percentOverride = 53,
+            etaSeconds = 1_080L,
+            stalled = true
+        )
+        assertTrue(content.title.contains("53%"))
+        assertTrue(content.title.contains("no movement"))
+        assertTrue(content.title.contains("/s avg"))
+        assertTrue(content.title.contains("left"))
+        assertTrue(content.text.contains("4 of 5"))
+        assertTrue(content.percent == 53)
+    }
 }

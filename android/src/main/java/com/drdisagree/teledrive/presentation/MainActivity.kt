@@ -36,6 +36,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -104,6 +106,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -120,6 +123,8 @@ import com.drdisagree.teledrive.presentation.components.LoadingStage
 import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
 import com.drdisagree.teledrive.presentation.components.LocalReducedMotion
 import com.drdisagree.teledrive.presentation.components.miniShowsLoading
+import com.drdisagree.teledrive.presentation.navigation.IslandClearanceState
+import com.drdisagree.teledrive.presentation.navigation.LocalIslandClearance
 import com.drdisagree.teledrive.presentation.navigation.MiniPlayerHeight
 import com.drdisagree.teledrive.presentation.navigation.MiniPlayerSeekRowHeight
 import com.drdisagree.teledrive.presentation.navigation.miniPlayerBottomPadding
@@ -648,17 +653,23 @@ internal fun IslandReservedShell(
     island: @Composable () -> Unit,
     content: @Composable () -> Unit
 ) {
-    @Suppress("UNUSED_EXPRESSION") dampingRatio
-    @Suppress("UNUSED_EXPRESSION") stiffness
     // vc272 (point 6) + guardian fix: NO permanent space and
     // NO header cover. Content is full height on every
     // screen; the island floats OVER the content area BELOW
-    // the standard 64dp TopAppBar header zone (Files /
-    // Gallery / Search / Transfers all use it), so header
-    // title + search/actions stay readable and tappable with
-    // the pill, the expanded card, customize and the hidden
-    // dot. Idle/hidden reserves nothing; list rows scroll
-    // under the floating island like Material Island.
+    // the header zone, so header title + search/actions stay
+    // readable and tappable with the pill, the expanded card,
+    // customize and the hidden dot. Idle/hidden reserves
+    // nothing; list rows scroll under the floating island
+    // like Material Island.
+    // vc276 (Note 47): the header zone is the REAL measured
+    // header (Home's large flexible bar reports its height as
+    // it collapses), not a hard-coded 64 dp that put the pill
+    // over the "Pranto Drive" title. Dot/pill/card share this
+    // one anchor and glide with the header.
+    val clearance = remember { IslandClearanceState() }
+    CompositionLocalProvider(
+        LocalIslandClearance provides clearance
+    ) {
     Box(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) { content() }
         // vc275: the shell always composes its island box;
@@ -678,14 +689,22 @@ internal fun IslandReservedShell(
             val cutoutEnd = cutout.calculateRightPadding(
                 androidx.compose.ui.unit.LayoutDirection.Ltr
             )
+            val islandTop by animateDpAsState(
+                targetValue = maxOf(statusTop, cutoutTop, 24.dp) +
+                    clearance.headerBottomDp.dp + 6.dp +
+                    verticalOffsetDp.dp,
+                animationSpec = spring(
+                    dampingRatio = dampingRatio,
+                    stiffness = stiffness
+                ),
+                label = "island-header-clearance"
+            )
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .padding(
-                        top = maxOf(statusTop, cutoutTop, 24.dp) +
-                            64.dp + 6.dp +
-                            verticalOffsetDp.dp,
+                        top = islandTop,
                         start = cutoutStart,
                         end = cutoutEnd
                     )
@@ -702,6 +721,7 @@ internal fun IslandReservedShell(
                 island()
             }
         }
+    }
     }
 }
 
@@ -1184,7 +1204,10 @@ internal fun islandTransferWords(
         append(
             when {
                 summary.anyFinishing -> "Finishing upload…"
-                up > 0 -> "Uploading ${islandSpeed(up)}"
+                summary.anyStalled && up > 0 ->
+                    "No movement · ${islandSpeed(up)} avg"
+                summary.anyStalled -> "No movement right now"
+                up > 0 -> "Uploading ${islandSpeed(up)} avg"
                 summary.preparingCount > 0 -> "Preparing upload…"
                 summary.stageLabel != null -> summary.stageLabel
                 else -> "Uploading…"
@@ -1199,7 +1222,7 @@ internal fun islandTransferWords(
                     summary.uploadingActive == 0 ->
                     "Finishing download…"
                 down > 0 ->
-                    "Downloading ${islandSpeed(down)}"
+                    "Downloading ${islandSpeed(down)} avg"
                 else -> "Downloading…"
             }
         )
@@ -1207,6 +1230,8 @@ internal fun islandTransferWords(
     if (isEmpty()) {
         append(
             summary.stageLabel ?: when {
+                summary.pendingCount > 0 ->
+                    "Preparing upload…"
                 summary.queuedCount > 0 ->
                     "Waiting in queue"
                 summary.pausedCount > 0 -> "Paused"
@@ -1217,10 +1242,16 @@ internal fun islandTransferWords(
         )
     }
     val overall = summary.counts.overall
+    // vc276: pill words stay short enough to read whole at
+    // phone width ("100 Uploadin…" truncation, Note 48):
+    // done/total carries the left count for batches.
     if (overall.total > 1) {
         append("  \u00b7  ${overall.done}/${overall.total} done")
+    } else if (summary.badgeCount > 0 &&
+        summary.runningCount == 0
+    ) {
+        append("  \u00b7  ${summary.badgeCount} left")
     }
-    append("  \u00b7  ${summary.badgeCount} left")
 }
 
 /** vc271 transfer-only island: no media parked, transfers live
@@ -1371,8 +1402,28 @@ internal fun TransferIsland(
         )
         return
     }
-    // vc275: percent from the truth engine's single latch.
+    // vc276: percent from the truth engine's raw true value.
     val progress = islandTransferProgress(summary)
+    // vc276 (Note 48): while expanded, list content (Transfers
+    // search/filters, Files header rows) is pushed below the
+    // card instead of covered by it. Measured card height +
+    // shell gap/air; pill/dot need only the standard 64.
+    val islandClearance = LocalIslandClearance.current
+    val islandDensity = LocalDensity.current
+    var islandHeightDp by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(expanded, islandHeightDp) {
+        islandClearance.expandedClearanceDp = if (expanded) {
+            islandHeightDp + 22f
+        } else {
+            IslandClearanceState.STANDARD_HEADER_DP
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            islandClearance.expandedClearanceDp =
+                IslandClearanceState.STANDARD_HEADER_DP
+        }
+    }
     val colors = islandColors(islandSettings)
     val fg = ComposeColor(colors.text)
     val accent = ComposeColor(colors.buttons)
@@ -1393,6 +1444,10 @@ internal fun TransferIsland(
         background = ComposeColor(colors.background),
         outline = ComposeColor(colors.outline),
         modifier = modifier
+            .onSizeChanged { size ->
+                islandHeightDp =
+                    with(islandDensity) { size.height.toDp().value }
+            }
             .padding(horizontal = islandSettings.cardMarginDp.dp)
             .then(
                 if (expanded) {

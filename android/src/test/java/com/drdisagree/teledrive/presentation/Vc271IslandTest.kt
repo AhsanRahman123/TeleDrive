@@ -143,9 +143,11 @@ class Vc271IslandTest {
             )
         )
         // vc275: binary units everywhere, same as row/notification.
-        assertTrue(words, words.contains("Uploading 2.4 MB/s"))
-        assertTrue(words, words.contains("Downloading 488.3 KB/s"))
-        assertTrue(words, words.contains("6 left"))
+        // vc276: sustained speed labelled avg; pill words short
+        // enough to read whole (Note 48 truncation), left count
+        // rides in done/total or the expanded card.
+        assertTrue(words, words.contains("Uploading 2.4 MB/s avg"))
+        assertTrue(words, words.contains("Downloading 488.3 KB/s avg"))
         assertFalse(words, words.contains("↑"))
         assertFalse(words, words.contains("↓"))
     }

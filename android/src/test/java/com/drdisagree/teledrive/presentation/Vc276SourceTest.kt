@@ -80,12 +80,12 @@ class Vc276SourceTest {
             "shared/src/commonMain/kotlin/com/drdisagree/" +
                 "teledrive/core/telegram/TelegramClient.kt"
         )
-        assertTrue(client.contains("internal"))
+        assertTrue(client.contains("uploadInternalDocument"))
         val folderState = source(
             "shared/src/jvmCommonMain/kotlin/com/drdisagree/" +
                 "teledrive/data/repository/FolderStateSynchronizer.kt"
         )
-        assertTrue(folderState.contains("internal = true"))
+        assertTrue(folderState.contains("uploadInternalDocument"))
     }
 
     // T1: progress delivery is conflated latest-bytes, the

@@ -26,6 +26,19 @@ class WorkTransferScheduler(
      */
     override fun kick(allowMetered: Boolean) {
         if (drainer.isPauseHeld()) return
+        enqueueWhenKnown(allowMetered)
+    }
+
+    /**
+     * vc276 (Note 49 T4): enqueue with a policy that never
+     * cancels a RUNNING drain. REPLACE on a running worker
+     * cancelled preliminary uploads mid-file and re-ran
+     * preparation — a visible wait, then a burst. A chained
+     * APPEND_OR_REPLACE run picks up anything the running
+     * drain misses; constraints still refresh on the chained
+     * request.
+     */
+    private fun enqueueWhenKnown(allowMetered: Boolean) {
         val workManager = WorkManager.getInstance(context)
         val pending = workManager.getWorkInfosForUniqueWork(TransferQueueWorker.UNIQUE_NAME)
         pending.addListener(
@@ -36,11 +49,7 @@ class WorkTransferScheduler(
                     .map { it.state }
                 enqueue(
                     allowMetered = allowMetered,
-                    policy = when {
-                        WorkInfo.State.BLOCKED in states -> ExistingWorkPolicy.KEEP
-                        WorkInfo.State.RUNNING in states -> ExistingWorkPolicy.APPEND_OR_REPLACE
-                        else -> ExistingWorkPolicy.REPLACE
-                    },
+                    policy = transferWorkPolicy(states),
                     expedited = true
                 )
             },
@@ -51,10 +60,10 @@ class WorkTransferScheduler(
     override fun rekick(allowMetered: Boolean) {
         if (drainer.isPauseHeld()) return
         // vc273: wakeWorker (Transfers opened, app restarted)
-        // must actually wake a dead queue. Non-expedited work
-        // may be deferred by Doze/battery optimisation, which
-        // read as "restart doesn't wake it" (finding 17).
-        enqueue(allowMetered, ExistingWorkPolicy.REPLACE, expedited = true)
+        // must actually wake a dead queue. vc276: but opening
+        // Transfers mid-upload must not REPLACE-cancel the
+        // running drain (Note 49 T4) — chain instead.
+        enqueueWhenKnown(allowMetered)
     }
 
     /**
@@ -85,7 +94,7 @@ class WorkTransferScheduler(
      */
     override fun resume(allowMetered: Boolean) {
         drainer.setPauseHold(false)
-        enqueue(allowMetered, ExistingWorkPolicy.REPLACE, expedited = true)
+        enqueueWhenKnown(allowMetered)
     }
 
     override fun isPauseHeld(): Boolean = drainer.isPauseHeld()
@@ -113,4 +122,19 @@ class WorkTransferScheduler(
             request
         )
     }
+}
+
+/**
+ * vc276: unique-work policy by current states. BLOCKED keeps
+ * the chain, RUNNING chains behind it (never cancels bytes in
+ * flight), anything else replaces stale requests so new
+ * constraints apply.
+ */
+internal fun transferWorkPolicy(
+    states: Collection<WorkInfo.State>
+): ExistingWorkPolicy = when {
+    WorkInfo.State.BLOCKED in states -> ExistingWorkPolicy.KEEP
+    WorkInfo.State.RUNNING in states ->
+        ExistingWorkPolicy.APPEND_OR_REPLACE
+    else -> ExistingWorkPolicy.REPLACE
 }

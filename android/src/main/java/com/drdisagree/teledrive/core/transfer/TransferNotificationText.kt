@@ -42,12 +42,22 @@ fun transferNotificationContent(
     finishing: Boolean = false,
     waitingReason: String? = null,
     percentOverride: Int? = null,
-    etaSeconds: Long? = null
+    etaSeconds: Long? = null,
+    stalled: Boolean = false
 ): TransferNotificationContent {
-    val percent = percentOverride ?: if (totalBytes > 0L) {
+    // vc276: never 100 while bytes remain, even on the
+    // fallback path; the engine override already obeys this.
+    val rawPercent = percentOverride ?: if (totalBytes > 0L) {
         (doneBytes.coerceIn(0L, totalBytes) * 100L / totalBytes).toInt()
     } else {
         0
+    }
+    val percent = if (rawPercent >= 100 &&
+        totalBytes > doneBytes
+    ) {
+        99
+    } else {
+        rawPercent
     }
     val verb = when {
         uploading && downloading -> "Transferring"
@@ -73,8 +83,14 @@ fun transferNotificationContent(
             "$verb $percent% · $waitingReason"
         else -> buildString {
             append("$verb $percent%")
+            if (stalled) append(" · no movement right now")
             if (speedBytesPerSecond > 0L) {
-                append(" · ${formatBytes(speedBytesPerSecond)}/s")
+                // Sustained rate including gaps (Note 49).
+                append(
+                    " · ${formatBytes(speedBytesPerSecond)}/s avg"
+                )
+            } else if (!stalled && waitingReason == null) {
+                append(" · waiting to move")
             }
             if (eta != null) append(" · ${formatEta(eta)} left")
         }

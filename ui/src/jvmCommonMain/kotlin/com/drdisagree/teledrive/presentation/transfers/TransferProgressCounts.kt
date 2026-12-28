@@ -34,7 +34,10 @@ data class TransferDirectionCounts(
 /** Both directions' batch counts, plus the summed overall. */
 data class TransferProgressCounts(
     val uploading: TransferDirectionCounts = TransferDirectionCounts(),
-    val downloading: TransferDirectionCounts = TransferDirectionCounts()
+    val downloading: TransferDirectionCounts = TransferDirectionCounts(),
+    /** vc276: picked upload files still preparing, and their bytes. */
+    val pendingCount: Int = 0,
+    val pendingBytes: Long = 0L
 ) {
     val overall: TransferDirectionCounts
         get() = TransferDirectionCounts(
@@ -81,8 +84,22 @@ class TransferProgressSession {
         var lastCompleted: Int = 0
         var left: Int = 0
 
-        fun update(unfinished: Int, completed: Int, batchCompleted: Int = 0) {
+        fun update(
+            unfinished: Int,
+            completed: Int,
+            batchCompleted: Int = 0,
+            holdActive: Boolean = false
+        ) {
             if (unfinished <= 0) {
+                if (holdActive && active) {
+                    // vc276 (Note 48): picked files are still
+                    // preparing; the batch is not over, so done
+                    // must not reset between the last small file
+                    // finishing and the big file enqueueing.
+                    left = 0
+                    lastCompleted = completed
+                    return
+                }
                 active = false
                 done = 0
                 left = 0
@@ -124,6 +141,14 @@ class TransferProgressSession {
     private var pendingImports: Int = 0
 
     /**
+     * vc276 (Note 48): bytes of the preparing files, known at
+     * pick time. The aggregate percent denominator includes
+     * them from the start, so it can never read 100% while a
+     * picked big file is still copying/preparing.
+     */
+    private var pendingImportBytes: Long = 0L
+
+    /**
      * vc273: preparing-count race floor. A file leaves
      * [pendingImports] the moment it is enqueued, but the DB
      * totals emission that raises `unfinished` for that same
@@ -161,7 +186,9 @@ class TransferProgressSession {
         }
         val next = TransferProgressCounts(
             uploading = uploadingCounts,
-            downloading = downloading.counts()
+            downloading = downloading.counts(),
+            pendingCount = pendingImports,
+            pendingBytes = pendingImportBytes
         )
         _counts.value = next
         return next
@@ -172,7 +199,8 @@ class TransferProgressSession {
     fun update(totals: TransferTotals): TransferProgressCounts {
         uploading.update(
             totals.uploadingUnfinishedCount, totals.uploadingCompletedCount,
-            totals.uploadingBatchCompletedCount
+            totals.uploadingBatchCompletedCount,
+            holdActive = pendingImports > 0
         )
         downloading.update(
             totals.downloadingUnfinishedCount, totals.downloadingCompletedCount,
@@ -192,7 +220,12 @@ class TransferProgressSession {
 
     /** Adjust preparing-to-upload files by [delta] (clamped at zero). */
     @Synchronized
-    fun addPendingImports(delta: Int): TransferProgressCounts {
+    fun addPendingImports(
+        delta: Int,
+        bytesDelta: Long = 0L
+    ): TransferProgressCounts {
+        pendingImportBytes =
+            (pendingImportBytes + bytesDelta).coerceAtLeast(0L)
         // Negative adjustments here are dropped/cancelled
         // preparing files (enqueued ones use
         // [pendingImportEnqueued]); they leave the batch, so
@@ -201,6 +234,7 @@ class TransferProgressSession {
             pendingFloorTotal = maxOf(0, pendingFloorTotal + delta)
         }
         pendingImports = maxOf(0, pendingImports + delta)
+        if (pendingImports == 0) pendingImportBytes = 0L
         if (pendingImports == 0 && uploading.counts().total == 0) {
             pendingFloorTotal = 0
         }
@@ -214,19 +248,29 @@ class TransferProgressSession {
      * [pendingFloorTotal]).
      */
     @Synchronized
-    fun pendingImportEnqueued(): TransferProgressCounts {
+    fun pendingImportEnqueued(
+        sizeBytes: Long = 0L
+    ): TransferProgressCounts {
         val current = _counts.value.uploading
         if (current.total > pendingFloorTotal) {
             pendingFloorTotal = current.total
         }
         pendingImports = maxOf(0, pendingImports - 1)
+        pendingImportBytes =
+            (pendingImportBytes - sizeBytes).coerceAtLeast(0L)
+        if (pendingImports == 0) pendingImportBytes = 0L
         return publish()
     }
 
     /** One preparing file failed/cancelled: it leaves the batch. */
     @Synchronized
-    fun pendingImportDropped(): TransferProgressCounts {
+    fun pendingImportDropped(
+        sizeBytes: Long = 0L
+    ): TransferProgressCounts {
         pendingImports = maxOf(0, pendingImports - 1)
+        pendingImportBytes =
+            (pendingImportBytes - sizeBytes).coerceAtLeast(0L)
+        if (pendingImports == 0) pendingImportBytes = 0L
         if (pendingFloorTotal > 0) pendingFloorTotal -= 1
         return publish()
     }

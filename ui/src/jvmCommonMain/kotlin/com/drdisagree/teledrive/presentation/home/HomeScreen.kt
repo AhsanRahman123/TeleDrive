@@ -4,6 +4,10 @@ import com.drdisagree.teledrive.presentation.components.DesktopHorizontalScrollb
 import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import com.drdisagree.teledrive.presentation.navigation.IslandClearanceState
+import com.drdisagree.teledrive.presentation.navigation.ReportIslandHeaderClearance
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -25,6 +29,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -67,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -248,11 +256,30 @@ fun HomeScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     CollectSnackbarMessages(viewModel.messages, snackbarHostState)
 
+    // vc276 (Note 47): report the large bar's measured height
+    // (below the status bar) so the island anchors below the
+    // title expanded, collapsing and collapsed alike.
+    val islandDensity = LocalDensity.current
+    val statusTopDp = WindowInsets.statusBars.asPaddingValues()
+        .calculateTopPadding().value
+    var headerHeightDp by remember {
+        mutableFloatStateOf(IslandClearanceState.STANDARD_HEADER_DP)
+    }
+    ReportIslandHeaderClearance(
+        (headerHeightDp - statusTopDp).coerceAtLeast(
+            IslandClearanceState.STANDARD_HEADER_DP
+        )
+    )
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         snackbarHost = { BottomBarSnackbarHost(snackbarHostState) },
         topBar = {
             LargeFlexibleTopAppBar(
+                modifier = Modifier.onSizeChanged { size ->
+                    headerHeightDp = with(islandDensity) {
+                        size.height.toDp().value
+                    }
+                },
                 title = { Text(stringResource(Res.string.app_name)) },
                 subtitle = {
                     val status = rememberConnectionStatus(

@@ -2,6 +2,7 @@ package com.drdisagree.teledrive.core.telegram
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Base64
 import android.os.Build
@@ -87,6 +88,17 @@ class TdLibTelegramClient(
         extraBufferCapacity = 4096,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
+
+    // vc276 (Note 49): Telegram premium speed-limit notices
+    // were only logged inside the download collector, so an
+    // upload-only session never knew. Surface both directions.
+    private val _speedLimitNotifications =
+        MutableSharedFlow<Boolean>(replay = 1, extraBufferCapacity = 8)
+    override val speedLimitNotifications: Flow<Boolean> =
+        _speedLimitNotifications
+
+    @Volatile
+    private var networkCallbackRegistered = false
     private val ownWrites = OwnWrites()
 
     /**
@@ -98,6 +110,7 @@ class TdLibTelegramClient(
         java.util.concurrent.ConcurrentHashMap<Any, Boolean>()
 
     override suspend fun start(credentials: TelegramCredentials) {
+        registerNetworkCallback()
         clientMutex.withLock {
             this.credentials = credentials
             val failed = _authState.value is TelegramAuthState.Failed
@@ -124,6 +137,14 @@ class TdLibTelegramClient(
     }
 
     private fun handleUpdate(generation: Int, update: TdApi.Object) {
+        if (update is TdApi.UpdateSpeedLimitNotification) {
+            SafeLog.w(
+                "TransferDiagnostics",
+                "TELEGRAM_SPEED_LIMIT direction=" +
+                    if (update.isUpload) "UPLOAD" else "DOWNLOAD"
+            )
+            _speedLimitNotifications.tryEmit(update.isUpload)
+        }
         if (update is TdApi.UpdateMessageSendSucceeded) {
             ownWrites.wroteCaption(update.message.id, update.message.content.captionText().orEmpty())
         }
@@ -254,6 +275,9 @@ class TdLibTelegramClient(
                 }
             } else {
                 parametersReady = true
+                // vc276: TDLib must be told the network type at
+                // start, not only on proxy change.
+                scope.launch { reconnect() }
             }
         }
     }
@@ -430,6 +454,42 @@ class TdLibTelegramClient(
         if (client == null || !parametersReady) return
         runCatching { send<TdApi.Ok>(TdApi.SetNetworkType(currentNetworkType())) }
             .onFailure { SafeLog.w(TAG, "Could not force a reconnect", it) }
+    }
+
+    /**
+     * vc276 (Note 49): declare the network type whenever it
+     * changes (WiFi/mobile switch), as TDLib requires, so its
+     * reconnect is not delayed by a stale type mid-upload.
+     */
+    private fun registerNetworkCallback() {
+        if (networkCallbackRegistered) return
+        networkCallbackRegistered = true
+        val manager =
+            context.getSystemService(ConnectivityManager::class.java)
+                ?: return
+        runCatching {
+            manager.registerNetworkCallback(
+                android.net.NetworkRequest.Builder().build(),
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        scope.launch { reconnect() }
+                    }
+
+                    override fun onLost(network: Network) {
+                        scope.launch { reconnect() }
+                    }
+
+                    override fun onCapabilitiesChanged(
+                        network: Network,
+                        capabilities: NetworkCapabilities
+                    ) {
+                        scope.launch { reconnect() }
+                    }
+                }
+            )
+        }.onFailure {
+            SafeLog.w(TAG, "Network callback registration failed", it)
+        }
     }
 
     private fun currentNetworkType(): TdApi.NetworkType {
@@ -1026,6 +1086,30 @@ class TdLibTelegramClient(
         mimeType: String,
         caption: String,
         thumbnailPath: String?
+    ): Flow<TelegramUploadEvent> = uploadDocumentImpl(
+        chatId, localPath, fileName, mimeType, caption,
+        thumbnailPath, internal = false
+    )
+
+    override fun uploadInternalDocument(
+        chatId: Long,
+        localPath: String,
+        fileName: String,
+        mimeType: String,
+        caption: String
+    ): Flow<TelegramUploadEvent> = uploadDocumentImpl(
+        chatId, localPath, fileName, mimeType, caption,
+        thumbnailPath = null, internal = true
+    )
+
+    private fun uploadDocumentImpl(
+        chatId: Long,
+        localPath: String,
+        fileName: String,
+        mimeType: String,
+        caption: String,
+        thumbnailPath: String?,
+        internal: Boolean
     ): Flow<TelegramUploadEvent> = callbackFlow<TelegramUploadEvent> {
         // vc275 (Note 5): preliminary lane re-landed order-safe.
         // Bytes move first via PreliminaryUploadFile (parallel per
@@ -1285,12 +1369,20 @@ class TdLibTelegramClient(
         subscribed.await()
         val sizeBytes = runCatching { File(localPath).length() }
             .getOrDefault(-1L)
-        val priority = com.drdisagree.teledrive.core.transfer
-            .UploadPriority.tdlibPriority(sizeBytes)
+        // vc276 (Note 49): one shared user priority; internal
+        // decoration uploads lowest, never above user bytes.
+        val priority = if (internal) {
+            com.drdisagree.teledrive.core.transfer
+                .UploadPriority.internalTdlibPriority()
+        } else {
+            com.drdisagree.teledrive.core.transfer
+                .UploadPriority.tdlibPriority(sizeBytes)
+        }
         SafeLog.d(
             TAG,
             "Upload issued: chatId=$chatId file=$fileName " +
                 "size=$sizeBytes mime=$mimeType priority=$priority " +
+                "internal=$internal " +
                 "connection=${_connectionState.value} " +
                 "ahead=${aheadCount()}"
         )
@@ -1451,7 +1543,12 @@ class TdLibTelegramClient(
                 sessionScope.cancel()
             }
         }
-    }.buffer(capacity = 64)
+    // vc276 (Note 49): progress is state, not events. A
+    // conflated buffer keeps only the latest bytes, so a slow
+    // executor collector can lag but never freeze-then-jump
+    // from dropped progress. Terminal effects are emitted
+    // last by the matcher, so conflation cannot eat them.
+    }.buffer(capacity = Channel.CONFLATED)
 
     override suspend fun copyDocument(
         chatId: Long,

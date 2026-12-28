@@ -81,7 +81,14 @@ class DesktopFileImporter(
     }
 
     override fun expand(reference: String): List<ImportSource> =
-        expandDirectory(reference) ?: listOf(ImportSource(reference, ""))
+        expandDirectory(reference) ?: listOf(
+            ImportSource(
+                reference, "",
+                sizeBytes = runCatching { File(reference) }
+                    .getOrNull()?.takeIf { it.isFile }?.length()
+                    ?: 0L
+            )
+        )
 
     // Managed local copies are permanent until the user invokes Free up space.
     override fun isStaged(path: String): Boolean =

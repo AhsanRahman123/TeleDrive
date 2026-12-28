@@ -40,7 +40,8 @@ fun expandDirectory(reference: String): List<ImportSource>? {
                 sources += ImportSource(
                     reference = child.absolutePath,
                     relativeFolder = relative,
-                    rootReference = reference
+                    rootReference = reference,
+                    sizeBytes = child.length()
                 )
             }
         }

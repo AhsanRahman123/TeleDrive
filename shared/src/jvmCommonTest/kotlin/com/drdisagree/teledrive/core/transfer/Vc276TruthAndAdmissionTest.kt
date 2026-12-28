@@ -134,4 +134,54 @@ class Vc276TruthAndAdmissionTest {
                 UploadPriority.claimPriority(1_800_000_000L)
         )
     }
+
+    // T2/T3 admission: at user max 6, two large uploads move
+    // bytes; a third large waits (no oversubscription), a
+    // small file overtakes and finishes beside them, and at
+    // user max 1 everything is serial as the user chose.
+    @Test
+    fun t2ByteGateAdmissionPolicy() {
+        val big = 1_800_000_000L
+        val small = 2_000_000L
+        assertTrue(UploadByteGate.canAdmit(0, big, 6))
+        assertTrue(UploadByteGate.canAdmit(1, big, 6))
+        assertTrue(!UploadByteGate.canAdmit(2, big, 6))
+        assertTrue(UploadByteGate.canAdmit(2, small, 6))
+        assertTrue(UploadByteGate.canAdmit(5, small, 6))
+        assertTrue(!UploadByteGate.canAdmit(6, small, 6))
+        assertTrue(!UploadByteGate.canAdmit(1, small, 1))
+        assertTrue(!UploadByteGate.canAdmit(1, big, 2))
+        assertTrue(UploadByteGate.canAdmit(1, small, 2))
+    }
+
+    // T2 timed simulation: big A + big B moving, small C
+    // arrives and is admitted at once (overtake), big D waits
+    // until a slot frees, then starts — no running file is
+    // ever preempted and the small file never waits for a
+    // big file to finish.
+    @Test
+    fun t2ByteGateSmallOvertakesBigWaitsForSlot() =
+        kotlinx.coroutines.runBlocking {
+            val gate = UploadByteGate()
+            val big = 1_800_000_000L
+            val a = gate.acquire(big, 6)
+            val b = gate.acquire(big, 6)
+            // Small overtakes immediately despite the cap.
+            val c = kotlinx.coroutines.withTimeout(1_000L) {
+                gate.acquire(2_000_000L, 6)
+            }
+            c.release()
+            // Third big waits for a free byte slot.
+            val dDeferred = kotlinx.coroutines.async {
+                gate.acquire(big, 6)
+            }
+            kotlinx.coroutines.delay(150L)
+            assertTrue(!dDeferred.isCompleted)
+            a.release()
+            val d = kotlinx.coroutines.withTimeout(1_000L) {
+                dDeferred.await()
+            }
+            d.release()
+            b.release()
+        }
 }

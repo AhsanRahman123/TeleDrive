@@ -50,7 +50,7 @@ class KeyBackupRepositoryImpl(
         val staging = File(storagePaths.cacheDir, KeyBackupCodec.BACKUP_FILE_NAME)
         staging.writeBytes(blob)
         try {
-            telegramClient.uploadDocument(
+            telegramClient.uploadInternalDocument(
                 chatId = chatId,
                 localPath = staging.absolutePath,
                 fileName = KeyBackupCodec.BACKUP_FILE_NAME,

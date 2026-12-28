@@ -268,6 +268,38 @@ class TransferProgressCountsTest {
     }
 
     @Test
+    fun `vc276 pending bytes and done survive staggered enqueue`() {
+        // Note 48 shape: 4 small + 1 big picked; smalls finish
+        // while the big file is still preparing.
+        val session = TransferProgressSession()
+        session.update(totals(uploadingUnfinished = 0, uploadingCompleted = 10))
+        var counts = session.addPendingImports(5, 2_800L)
+        assertEquals(5, counts.pendingCount)
+        assertEquals(2_800L, counts.pendingBytes)
+        // Smalls enqueue and complete; big still preparing.
+        repeat(4) { session.pendingImportEnqueued(250L) }
+        counts = session.update(
+            totals(uploadingUnfinished = 4, uploadingCompleted = 10)
+        )
+        assertEquals(1_800L, counts.pendingBytes)
+        counts = session.update(
+            totals(uploadingUnfinished = 0, uploadingCompleted = 14)
+        )
+        // Done must not reset while the big file prepares.
+        assertEquals(4, counts.uploading.done)
+        assertEquals(5, counts.uploading.total)
+        assertEquals(1, counts.uploading.left)
+        // Big enqueues: pending clears, counts stay 4 of 5.
+        session.pendingImportEnqueued(1_800L)
+        counts = session.update(
+            totals(uploadingUnfinished = 1, uploadingCompleted = 14)
+        )
+        assertEquals(0L, counts.pendingBytes)
+        assertEquals(4, counts.uploading.done)
+        assertEquals(5, counts.uploading.total)
+    }
+
+    @Test
     fun `vc259 moving upload never reads no recent progress`() {
         val now = 1_000_000L
         // Bytes advancing, progress write 6 s ago: still Running.

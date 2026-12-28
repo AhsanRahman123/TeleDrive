@@ -83,7 +83,7 @@ class FolderStateSynchronizer(
             // Bounded: an upload flow that never completes must fail the publish, not
             // hold the publish worker (and its notification) open forever.
             val uploaded = withTimeoutOrNull(UPLOAD_TIMEOUT_MS) {
-                telegramClient.uploadDocument(
+                telegramClient.uploadInternalDocument(
                     chatId = chatId,
                     localPath = staging.absolutePath,
                     fileName = RemoteFolderState.FILE_NAME,

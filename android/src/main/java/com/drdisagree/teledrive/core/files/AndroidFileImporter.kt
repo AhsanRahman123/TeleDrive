@@ -147,7 +147,18 @@ class AndroidFileImporter(
     }
 
     override fun expand(reference: String): List<ImportSource> =
-        expandDirectory(reference) ?: listOf(ImportSource(reference, ""))
+        expandDirectory(reference) ?: listOf(
+            ImportSource(
+                reference, "",
+                // vc276: size at pick time for the pending
+                // denominator (plain path, else provider size).
+                sizeBytes = runCatching { File(reference) }
+                    .getOrNull()?.takeIf { it.isFile }?.length()
+                    ?: runCatching {
+                        queryMetadata(reference.toUri())?.second
+                    }.getOrNull() ?: 0L
+            )
+        )
 
     // Only old temporary imports are staged. New local-copies remain available until the user
     // explicitly removes them with Free up space.

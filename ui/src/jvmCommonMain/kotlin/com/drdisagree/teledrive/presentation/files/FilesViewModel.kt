@@ -1585,8 +1585,13 @@ class FilesViewModel(
         // start, while it is still preparing — bubble, panel and toast
         // agree on the total instead of growing one file at a time.
         val pendingFiles = sources.count { !it.folderOnly }
-        progressSession.addPendingImports(pendingFiles)
+        // vc276: pending bytes join the percent denominator
+        // from pick time (Note 48 false 100%).
+        val pendingBytes = sources
+            .filter { !it.folderOnly }.sumOf { it.sizeBytes }
+        progressSession.addPendingImports(pendingFiles, pendingBytes)
         var pendingRemaining = pendingFiles
+        var pendingRemainingBytes = pendingBytes
         try {
         var imported = 0
         var emptyPlaceholders = 0
@@ -1707,10 +1712,15 @@ class FilesViewModel(
           } finally {
             if (!source.folderOnly && pendingRemaining > 0) {
                 pendingRemaining--
+                pendingRemainingBytes -= source.sizeBytes
                 if (pendingEnqueued) {
-                    progressSession.pendingImportEnqueued()
+                    progressSession.pendingImportEnqueued(
+                        source.sizeBytes
+                    )
                 } else {
-                    progressSession.pendingImportDropped()
+                    progressSession.pendingImportDropped(
+                        source.sizeBytes
+                    )
                 }
             }
           }
@@ -1757,8 +1767,11 @@ class FilesViewModel(
             // Cancel/exception paths: never leave phantom preparing
             // files in the batch counts.
             if (pendingRemaining > 0) {
-                progressSession.addPendingImports(-pendingRemaining)
+                progressSession.addPendingImports(
+                    -pendingRemaining, -pendingRemainingBytes
+                )
                 pendingRemaining = 0
+                pendingRemainingBytes = 0L
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.transfers
 
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -94,7 +95,9 @@ import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.domain.model.TransferType
 import com.drdisagree.teledrive.domain.model.TransferTypeFilter
 import com.drdisagree.teledrive.presentation.common.Formatters
+import com.drdisagree.teledrive.presentation.navigation.IslandClearanceState
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
+import com.drdisagree.teledrive.presentation.navigation.LocalIslandClearance
 import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearanceNow
 import com.drdisagree.teledrive.presentation.components.CollectionShortcuts
 import com.drdisagree.teledrive.presentation.components.ConfirmDialog
@@ -302,6 +305,14 @@ fun TransfersScreen(
 
     val listState = rememberLazyListState()
     val lifted by rememberToolbarLift(listState)
+    val islandClearance = LocalIslandClearance.current
+    val islandTopClearance by animateDpAsState(
+        targetValue = maxOf(
+            TRANSFERS_SCROLL_PILL_TOP_CLEARANCE,
+            islandClearance.expandedClearanceDp.dp
+        ),
+        label = "transfers-island-clearance"
+    )
 
     Scaffold(
         snackbarHost = { SwipeDismissSnackbarHost(snackbarHostState) },
@@ -600,7 +611,9 @@ fun TransfersScreen(
             contentPadding = PaddingValues(
                 start = padding.calculateStartPadding(layoutDirection) + space.lg,
                 end = padding.calculateEndPadding(layoutDirection) + space.lg,
-                top = TRANSFERS_SCROLL_PILL_TOP_CLEARANCE,
+                // vc276 (Note 48): expanded island card pushes
+                // search/filters clear instead of covering them.
+                top = islandTopClearance,
                 bottom = space.lg + padding.calculateBottomPadding() +
                     LocalBottomBarInset.current +
                     transferBubbleDockClearanceNow()
@@ -1341,14 +1354,29 @@ private fun transferRate(transfer: TransferTask): String {
             }
         )
     }
-    if (transfer.state != TransferState.RUNNING ||
-        truth.speedBytesPerSecond <= 0
-    ) {
+    if (transfer.state != TransferState.RUNNING) {
         return ""
     }
-    val speed = Formatters.speed(truth.speedBytesPerSecond)
-    val eta = truth.etaSeconds?.let { Formatters.eta(it) } ?: return speed
-    return "$speed · $eta"
+    // vc276 (Notes 48/49): a running row never blanks its
+    // speed/ETA. Sustained speed (gaps included) is labelled
+    // average; a stall says so in plain words beside it.
+    val stalled = truth.noMovementMs >= 5_000L &&
+        transfer.transferredBytes > 0L
+    if (truth.speedBytesPerSecond <= 0) {
+        return if (stalled) {
+            "No movement right now"
+        } else {
+            "Waiting to move"
+        }
+    }
+    val speed = Formatters.speed(truth.speedBytesPerSecond) +
+        " average"
+    val eta = truth.etaSeconds?.let { Formatters.eta(it) }
+    return buildString {
+        if (stalled) append("No movement right now · ")
+        append(speed)
+        if (eta != null) append(" · $eta")
+    }
 }
 
 @Composable

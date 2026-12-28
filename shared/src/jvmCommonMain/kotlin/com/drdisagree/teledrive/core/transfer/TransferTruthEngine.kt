@@ -11,12 +11,17 @@ import com.drdisagree.teledrive.domain.model.TransferType
  * speed/ETA/percent/label with four private meters (the proven
  * cause of island-vs-row disagreement and fake frozen speeds).
  *
- * Rules: speed from byte history sampled on update/tick (never on
- * event arrival alone), no movement for 2.5 s means no speed on
- * every surface at the same tick, Finishing is a latched phase
- * with speed 0 and no ETA, aggregate percent is a single
- * high-water latch, aggregate speed is the SUM of per-file speeds
- * so a completion can never spike it.
+ * Rules: speed is the SUSTAINED rate over a trailing window
+ * including stall gaps (vc276 Note 49: burst speed extrapolated
+ * over the whole file was the false 17 m ETA), so speed/ETA stay
+ * present and honest through a gap instead of blanking;
+ * Finishing is a latched phase with speed 0 and no ETA;
+ * aggregate percent is the raw true byte percent over the DB
+ * totals plus pending-import bytes (vc276 Note 48: the vc275
+ * high-water latch over a growing denominator was the false
+ * 100%), capped below 100 while bytes or picked files remain;
+ * aggregate speed is the SUM of per-file speeds so a completion
+ * can never spike it.
  */
 enum class TransferPhase {
     PREPARING,
@@ -40,7 +45,9 @@ data class TransferTruth(
     val speedBytesPerSecond: Long,
     val etaSeconds: Long?,
     val transferredBytes: Long,
-    val totalBytes: Long
+    val totalBytes: Long,
+    /** vc276: ms since this row's bytes last changed (0 while moving). */
+    val noMovementMs: Long = 0L
 )
 
 data class TransferTruthSnapshot(
@@ -58,7 +65,9 @@ data class TransferTruthSnapshot(
     val doneBytes: Long = 0L,
     val totalBytes: Long = 0L,
     val anyFinishing: Boolean = false,
-    val waitingStage: TransferStage? = null
+    val waitingStage: TransferStage? = null,
+    /** vc276: a running row moved bytes before but not recently. */
+    val anyStalled: Boolean = false
 ) {
     val totalCount: Int get() = doneCount + leftCount
 }
@@ -69,17 +78,11 @@ class TransferTruthEngine {
         val samples = mutableListOf<Pair<Long, Long>>() // (now, bytes)
         var lastBytes: Long = -1L
         var lastChangeAt: Long = 0L
-        var emaSpeed: Long = 0L
+        var hasMoved: Boolean = false
         var finishingLatched: Boolean = false
     }
 
     private val tracks = mutableMapOf<String, Track>()
-    private var percentLatch: Int = 0
-    // Guardian fix: ids of the batch the latch belongs to. A
-    // disjoint new batch (worker early-returned on empty, so
-    // no idle update reset the latch) starts from its own raw
-    // percent instead of inheriting a stale 100%.
-    private var latchBatchIds: Set<String> = emptySet()
 
     // Guardian: row (composition) and snapshot (worker) share
     // tracks; both entry points hold the same monitor.
@@ -93,7 +96,18 @@ class TransferTruthEngine {
         doneCount: Int,
         leftCount: Int,
         nowMillis: Long,
-        batchCompletedBytes: Long = 0L
+        batchCompletedBytes: Long = 0L,
+        // vc276 (Note 48): authoritative DB byte totals. When
+        // present (>= 0) they own the aggregate denominator;
+        // the caller row list (filtered/capped/paused-excluded)
+        // only feeds per-file truth and can never move percent.
+        aggregateDoneBytes: Long = -1L,
+        aggregateTotalBytes: Long = -1L,
+        // Picked files still preparing: their bytes/count are
+        // in the denominator from pick time, so percent can
+        // never claim 100 before the last picked file starts.
+        pendingBytes: Long = 0L,
+        pendingCount: Int = 0
     ): TransferTruthSnapshot {
         val unfinished = rows.filter {
             it.state == TransferState.RUNNING ||
@@ -107,30 +121,37 @@ class TransferTruthEngine {
         val liveIds = unfinished.map { it.id }.toSet()
         tracks.keys.retainAll(liveIds)
 
-        val doneBytes = unfinished.sumOf { it.transferredBytes } +
-            batchCompletedBytes
-        val totalBytes = unfinished.sumOf { it.sizeBytes } +
-            batchCompletedBytes
+        val doneBytes = if (aggregateDoneBytes >= 0L) {
+            aggregateDoneBytes
+        } else {
+            unfinished.sumOf { it.transferredBytes } +
+                batchCompletedBytes
+        }
+        val totalBytes = (if (aggregateTotalBytes >= 0L) {
+            aggregateTotalBytes
+        } else {
+            unfinished.sumOf { it.sizeBytes } + batchCompletedBytes
+        }) + pendingBytes.coerceAtLeast(0L)
+        val remainingBytes =
+            (totalBytes - doneBytes).coerceAtLeast(0L)
+        val anyBytesComplete = unfinished.any {
+            it.sizeBytes > 0L && it.transferredBytes >= it.sizeBytes
+        }
+        // Raw true percent, no latch. 100 only when every byte
+        // is done and no picked file is still preparing; a
+        // finishing file (bytes complete, left>0) may read 100
+        // beside its Finishing words, matching its row.
         val rawPercent = if (totalBytes > 0L) {
-            (doneBytes.coerceIn(0L, totalBytes) * 100L / totalBytes).toInt()
+            (doneBytes.coerceIn(0L, totalBytes) * 100L / totalBytes)
+                .toInt()
         } else {
             0
         }
-        val batchIds = unfinished.map { it.id }.toSet()
-        if (leftCount <= 0 && unfinished.isEmpty()) {
-            percentLatch = 0
-            latchBatchIds = emptySet()
-        } else if (
-            latchBatchIds.isNotEmpty() && batchIds.isNotEmpty() &&
-            batchIds.intersect(latchBatchIds).isEmpty()
-        ) {
-            percentLatch = rawPercent
-            latchBatchIds = batchIds
-        } else {
-            if (rawPercent > percentLatch) {
-                percentLatch = rawPercent
-            }
-            latchBatchIds = latchBatchIds + batchIds
+        val aggregatePercent = when {
+            rawPercent < 100 -> rawPercent
+            remainingBytes > 0L || pendingCount > 0 -> 99
+            leftCount > 0 && !anyBytesComplete -> 99
+            else -> 100
         }
         val aggregateSpeed = perTransfer.values
             .sumOf { it.speedBytesPerSecond }
@@ -144,7 +165,7 @@ class TransferTruthEngine {
             .firstOrNull()
         return TransferTruthSnapshot(
             perTransfer = perTransfer,
-            aggregatePercent = percentLatch,
+            aggregatePercent = aggregatePercent,
             aggregateSpeedBytesPerSecond = aggregateSpeed,
             aggregateEtaSeconds = etaSeconds(remaining, aggregateSpeed),
             doneCount = doneCount,
@@ -170,6 +191,12 @@ class TransferTruthEngine {
                     it == TransferStage.CONNECTING ||
                     it == TransferStage.FLOOD_WAIT ||
                     it == TransferStage.PREPARING
+            },
+            anyStalled = perTransfer.values.any {
+                it.phase == TransferPhase.NO_RECENT_PROGRESS ||
+                    (it.noMovementMs >= STALLED_MS &&
+                        it.transferredBytes > 0L &&
+                        it.phase == TransferPhase.RUNNING)
             }
         )
     }
@@ -178,7 +205,7 @@ class TransferTruthEngine {
         val track = tracks.getOrPut(row.id) { Track() }
         if (row.state != TransferState.RUNNING) {
             track.finishingLatched = false
-            track.emaSpeed = 0L
+            track.hasMoved = false
             track.samples.clear()
             track.lastBytes = row.transferredBytes
             track.lastChangeAt = nowMillis
@@ -190,6 +217,21 @@ class TransferTruthEngine {
                 track.lastChangeAt = nowMillis
                 track.samples += nowMillis to row.transferredBytes
             } else if (row.transferredBytes > track.lastBytes) {
+                if (!track.hasMoved) {
+                    track.hasMoved = true
+                    // Preparation/wait before the first byte is
+                    // not movement time: re-baseline one second
+                    // before the first observed byte so speed
+                    // reads full from the first seconds (Note 49
+                    // emergency upload), not diluted by waiting.
+                    val baseline = track.samples.firstOrNull()
+                    if (baseline != null && track.samples.size == 1) {
+                        track.samples[0] =
+                            (nowMillis - FIRST_BYTE_CREDIT_MS)
+                                .coerceAtLeast(baseline.first) to
+                                baseline.second
+                    }
+                }
                 track.lastBytes = row.transferredBytes
                 track.lastChangeAt = nowMillis
                 track.samples += nowMillis to row.transferredBytes
@@ -228,7 +270,6 @@ class TransferTruthEngine {
             phase == TransferPhase.CONNECTING ||
             phase == TransferPhase.FLOOD_WAIT
         ) {
-            track.emaSpeed = 0L
             0L
         } else {
             measuredSpeed(track, nowMillis)
@@ -249,7 +290,14 @@ class TransferTruthEngine {
                 speed
             ),
             transferredBytes = row.transferredBytes,
-            totalBytes = row.sizeBytes
+            totalBytes = row.sizeBytes,
+            noMovementMs = if (
+                row.state == TransferState.RUNNING && track.hasMoved
+            ) {
+                (nowMillis - track.lastChangeAt).coerceAtLeast(0L)
+            } else {
+                0L
+            }
         )
     }
 
@@ -286,25 +334,48 @@ class TransferTruthEngine {
         }
     }
 
+    /**
+     * Sustained rate over the trailing [WINDOW_MS] including
+     * stall gaps: bytes moved inside the window divided by the
+     * window span actually observed (shorter at the start, so
+     * the first seconds read full speed). During a gap the
+     * numerator freezes and the span keeps growing, so speed
+     * decays truthfully and ETA lengthens — never blank, never
+     * burst-extrapolated. Zero only before any movement.
+     */
     private fun measuredSpeed(track: Track, nowMillis: Long): Long {
-        if (nowMillis - track.lastChangeAt >= STALE_MS) {
-            track.emaSpeed = 0L
-            return 0L
-        }
         val samples = track.samples
-        if (samples.size < 2) return track.emaSpeed
-        val (firstAt, firstBytes) = samples.first()
-        val (lastAt, lastBytes) = samples.last()
-        val dt = lastAt - firstAt
-        if (dt < MIN_HISTORY_MS) return track.emaSpeed
-        val moved = lastBytes - firstBytes
-        val sample = if (moved > 0L) moved * 1_000L / dt else 0L
-        track.emaSpeed = if (track.emaSpeed == 0L) {
-            sample
+        if (samples.size < 2 || !track.hasMoved) return 0L
+        val windowStart = nowMillis - WINDOW_MS
+        val first = samples.first()
+        val anchorAt: Long
+        val anchorBytes: Long
+        if (first.first >= windowStart) {
+            anchorAt = first.first
+            anchorBytes = first.second
         } else {
-            (track.emaSpeed + sample) / 2L
+            // Interpolate bytes at the window start between the
+            // anchor sample and the next one.
+            var i = 0
+            while (i < samples.size - 1 &&
+                samples[i + 1].first < windowStart
+            ) {
+                i++
+            }
+            val (aAt, aBytes) = samples[i]
+            val (bAt, bBytes) = samples[i + 1]
+            anchorAt = windowStart
+            anchorBytes = if (bAt > aAt) {
+                aBytes + (bBytes - aBytes) *
+                    (windowStart - aAt) / (bAt - aAt)
+            } else {
+                bBytes
+            }
         }
-        return track.emaSpeed
+        val moved = track.lastBytes - anchorBytes
+        val span = nowMillis - anchorAt
+        if (moved <= 0L || span <= 0L) return 0L
+        return moved * 1_000L / span
     }
 
     private fun etaSeconds(remaining: Long, speed: Long): Long? {
@@ -321,25 +392,37 @@ class TransferTruthEngine {
         /** The one engine every surface renders (vc275). */
         val shared: TransferTruthEngine = TransferTruthEngine()
 
-        private const val WINDOW_MS = 4_000L
-        private const val MIN_HISTORY_MS = 1_000L
-        private const val STALE_MS = 2_500L
+        private const val WINDOW_MS = 30_000L
+        private const val FIRST_BYTE_CREDIT_MS = 1_000L
+        private const val STALLED_MS = 5_000L
         private const val FINISHING_QUIET_MS = 5_000L
         private const val NO_RECENT_MS = 15_000L
     }
 }
 
-/** vc275 Note 5: size-band priorities, small files first. */
+/**
+ * Upload priorities. Claim order favours small files (vc275
+ * Note 5), but TDLib preliminary priority is ONE shared user
+ * priority (vc276 Note 49): strict size bands put a big file
+ * (16) behind every smaller upload (24-32) inside TDLib, so it
+ * moved only in gaps — wait, burst, wait. Equal priority lets
+ * TDLib share/FIFO user bytes; admission (UploadByteGate)
+ * bounds how many move at once and lets small files overtake
+ * the queue without preempting a running big file. Internal
+ * decoration uploads (folder state, index snapshot, key
+ * backup) run at the lowest priority, never above user bytes.
+ */
 object UploadPriority {
 
-    /** TDLib preliminary-upload priority (1..32, higher earlier). */
-    fun tdlibPriority(sizeBytes: Long): Int = when {
-        sizeBytes <= 1L * 1024 * 1024 -> 32
-        sizeBytes <= 10L * 1024 * 1024 -> 30
-        sizeBytes <= 100L * 1024 * 1024 -> 24
-        sizeBytes <= 500L * 1024 * 1024 -> 18
-        else -> 16
-    }
+    /** Shared TDLib preliminary-upload priority for user files. */
+    const val USER_TDLIB_PRIORITY: Int = 24
+
+    /** Lowest TDLib priority for internal decoration uploads. */
+    const val INTERNAL_TDLIB_PRIORITY: Int = 1
+
+    fun tdlibPriority(sizeBytes: Long): Int = USER_TDLIB_PRIORITY
+
+    fun internalTdlibPriority(): Int = INTERNAL_TDLIB_PRIORITY
 
     /**
      * App claim priority for uploads. Kept in 1..5 so a user's

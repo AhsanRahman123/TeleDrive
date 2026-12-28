@@ -563,20 +563,25 @@ data class TransferBubbleSummary(
     /** vc273: per-direction batch-completed bytes for speed truth. */
     val uploadingBatchCompletedBytes: Long = 0,
     val downloadingBatchCompletedBytes: Long = 0,
-    /** vc275: truth-engine aggregate percent/ETA (one latch). */
+    /** vc276: truth-engine aggregate percent/ETA (raw true). */
     val truthPercent: Int? = null,
     val truthEtaSeconds: Long? = null,
-    val anyFinishing: Boolean = false
+    val anyFinishing: Boolean = false,
+    /** vc276: picked files still preparing (bytes in total). */
+    val pendingBytes: Long = 0,
+    val pendingCount: Int = 0,
+    /** vc276: running bytes have not moved recently. */
+    val anyStalled: Boolean = false
 ) {
     /** Bytes done in this batch, completed files included. */
     val doneBytes: Long
         get() = uploadingTransferredBytes + downloadingTransferredBytes +
             batchCompletedBytes
 
-    /** Bytes in this batch, completed files included. */
+    /** Bytes in this batch, completed + preparing included. */
     val totalBytes: Long
         get() = uploadingTotalBytes + downloadingTotalBytes +
-            batchCompletedBytes
+            batchCompletedBytes + pendingBytes
 
     /** Combined live speed, both directions. */
     val speedBytesPerSecond: Long
@@ -626,7 +631,8 @@ data class TransferBubbleSummary(
      */
     val byteProgress: Float
         get() {
-            // vc275: the truth engine's single percent latch.
+            // vc276: the truth engine's raw true percent over
+            // DB totals + pending bytes (no latch).
             truthPercent?.let { return (it / 100f).coerceIn(0f, 1f) }
             // Completed batch bytes ride BOTH sides: when a
             // file finishes it leaves the unfinished sums, and
@@ -635,7 +641,7 @@ data class TransferBubbleSummary(
             val transferred = uploadingTransferredBytes +
                 downloadingTransferredBytes + batchCompletedBytes
             val total = uploadingTotalBytes + downloadingTotalBytes +
-                batchCompletedBytes
+                batchCompletedBytes + pendingBytes
             return if (total > 0L) {
                 (transferred.toFloat() / total.toFloat())
                     .coerceIn(0f, 1f)
@@ -665,17 +671,31 @@ fun summarizeTransfers(
     fun List<TransferTask>.running(): List<TransferTask> =
         filter { it.state == TransferState.RUNNING }
 
-    // vc275 (Notes 4+11): speeds/percent/ETA from the ONE truth
-    // engine snapshot row and notification also render.
+    // vc276 (Notes 48/49): speeds/percent/ETA from the ONE
+    // truth engine snapshot row and notification also render.
+    // The aggregate denominator is the DB totals (unfiltered,
+    // uncapped, paused included) plus pending-import bytes;
+    // the visible row list never moves percent.
+    val dbTotals = state.unfinishedTotals
     val truthSnapshot = TransferTruthEngine.shared.update(
         rows = unfinished,
         doneCount = counts.overall.done,
         leftCount = counts.overall.left,
         nowMillis = nowMillis,
-        batchCompletedBytes = (state.unfinishedTotals
+        batchCompletedBytes = (dbTotals
             ?.uploadingBatchCompletedBytes ?: 0L) +
-            (state.unfinishedTotals
-                ?.downloadingBatchCompletedBytes ?: 0L)
+            (dbTotals?.downloadingBatchCompletedBytes ?: 0L),
+        aggregateDoneBytes = dbTotals?.let {
+            it.uploadingTransferredBytes +
+                it.downloadingTransferredBytes +
+                it.batchCompletedBytes
+        } ?: -1L,
+        aggregateTotalBytes = dbTotals?.let {
+            it.uploadingTotalBytes + it.downloadingTotalBytes +
+                it.batchCompletedBytes
+        } ?: -1L,
+        pendingBytes = counts.pendingBytes,
+        pendingCount = counts.pendingCount
     )
     fun List<TransferTask>.speed(): Long = sumOf {
         truthSnapshot.perTransfer[it.id]?.speedBytesPerSecond ?: 0L
@@ -730,6 +750,7 @@ fun summarizeTransfers(
     val anySpeed = uploading.speed() + downloading.speed() > 0
     val stageLabel = when {
         truthSnapshot.anyFinishing -> "Finishing…"
+        truthSnapshot.anyStalled -> "No movement right now"
         anySpeed -> null
         else -> state.active.firstOrNull {
             it.state == TransferState.RUNNING && it.stage != null
@@ -753,7 +774,9 @@ fun summarizeTransfers(
     }
 
     return TransferBubbleSummary(
-        hasUnfinishedWork = unfinished.isNotEmpty() || (totals != null && totals.totalBytes > 0),
+        hasUnfinishedWork = unfinished.isNotEmpty() ||
+            counts.pendingCount > 0 ||
+            (totals != null && totals.totalBytes > 0),
         counts = counts,
         // vc234: overall progress is the batch count fraction (done /
         // total across both directions), shown beside those counts. The
@@ -806,7 +829,10 @@ fun summarizeTransfers(
             totals?.downloadingBatchCompletedBytes ?: 0L,
         truthPercent = truthSnapshot.aggregatePercent,
         truthEtaSeconds = truthSnapshot.aggregateEtaSeconds,
-        anyFinishing = truthSnapshot.anyFinishing
+        anyFinishing = truthSnapshot.anyFinishing,
+        pendingBytes = counts.pendingBytes,
+        pendingCount = counts.pendingCount,
+        anyStalled = truthSnapshot.anyStalled
     )
 }
 

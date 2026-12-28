@@ -374,6 +374,55 @@ class TransferExecutor(
         fileDao.setBackupState(entity.id, BackupState.UPLOADING)
         checkControl(transfer.id)
 
+        // vc276 (Note 49): preparation above (hash, thumbnail,
+        // icon, manifest) held no byte slot. Only the byte
+        // phase passes the admission gate: at most
+        // UploadByteGate.MAX_BYTE_SLOTS large uploads move
+        // bytes at once, small files overtake up to the user's
+        // concurrency, running uploads are never preempted.
+        val bytePermit = UploadByteGate.shared.acquire(
+            sizeBytes = uploadSize,
+            userMax = prefs.transferConcurrency
+        ) { checkControl(transfer.id) }
+        return try {
+            executeUploadBytes(
+                transfer = transfer,
+                entity = entity,
+                localPath = localPath,
+                sourceFile = sourceFile,
+                chatId = chatId,
+                manifest = manifest,
+                encrypt = encrypt,
+                contentHash = contentHash,
+                supersededMessageId = supersededMessageId,
+                previewPath = previewPath,
+                rawIconPath = rawIconPath,
+                iconFileId = iconFileId,
+                caption = caption,
+                uploadSize = uploadSize
+            )
+        } finally {
+            bytePermit.release()
+        }
+    }
+
+    /** Byte phase of an upload, inside the admission gate. */
+    private suspend fun executeUploadBytes(
+        transfer: TransferEntity,
+        entity: FileEntity,
+        localPath: String,
+        sourceFile: File,
+        chatId: Long,
+        manifest: RemoteFileManifest,
+        encrypt: Boolean,
+        contentHash: String?,
+        supersededMessageId: Long?,
+        previewPath: String?,
+        rawIconPath: String?,
+        iconFileId: String?,
+        caption: String,
+        uploadSize: Long
+    ): TransferOutcome {
         if (splitsIntoParts(entity, sourceFile, encrypt)) {
             try {
                 val result = uploadInParts(
@@ -417,9 +466,12 @@ class TransferExecutor(
         val writeGate = ProgressWriteGate()
         val stallWatchdog = StallWatchdog()
         var tickerStarted = false
+        var lastControlCheckAt = 0L
+        var lastProgressEventAt = 0L
         var lastWaitReason: UploadWaitReason? = null
         var stageIsWaiting = false
         var stageIsFinishing = false
+        var stageClearedForMovement = false
 
         return try {
             var outcome: TransferOutcome =
@@ -484,6 +536,22 @@ class TransferExecutor(
                     }
                     is TelegramUploadEvent.Progress -> {
                         val now = System.currentTimeMillis()
+                        // vc276: timed byte-movement record. A
+                        // gap over 3 s between progress events
+                        // is logged with its length, so a stall
+                        // on device is measurable, not guessed.
+                        if (lastProgressEventAt > 0L &&
+                            now - lastProgressEventAt > 3_000L
+                        ) {
+                            SafeLog.d(
+                                "TransferDiagnostics",
+                                "UPLOAD_GAP transferId=${transfer.id} " +
+                                    "gapMs=${now - lastProgressEventAt} " +
+                                    "bytes=${event.transferredBytes} " +
+                                    "total=$uploadSize"
+                            )
+                        }
+                        lastProgressEventAt = now
                         if (!tickerStarted) {
                             ticker.start(event.transferredBytes, now)
                             tickerStarted = true
@@ -528,12 +596,26 @@ class TransferExecutor(
                                 transfer.id, TransferStage.FINISHING, now
                             )
                         } else if (event.transferredBytes > 0L &&
-                            stageIsWaiting
+                            !stageClearedForMovement
                         ) {
+                            // vc276: progress delivery is
+                            // conflated, so Started/Waiting may
+                            // be superseded by Progress; moving
+                            // bytes always clear the wait stage.
                             stageIsWaiting = false
+                            stageClearedForMovement = true
                             transferDao.setStage(transfer.id, null, now)
                         }
-                        checkControl(transfer.id)
+                        // vc276: control poll throttled to
+                        // 250 ms (failWhenIdle also polls), so a
+                        // progress burst cannot queue a Room
+                        // query per event behind the collector.
+                        if (now - lastControlCheckAt >=
+                            CONTROL_POLL_MS
+                        ) {
+                            lastControlCheckAt = now
+                            checkControl(transfer.id)
+                        }
                     }
 
                     is TelegramUploadEvent.Completed -> {
