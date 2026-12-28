@@ -20,6 +20,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -66,15 +67,17 @@ class IslandPresenceUiTest {
         speed: Long = if (live) 8_400_000L else 0L,
         percent: Int = 42,
         finishing: Boolean = false,
-        stageLabel: String? = null
+        stageLabel: String? = null,
+        transferredBytes: Long = 193_000_000L,
+        totalBytes: Long = 460_000_000L
     ) = TransferBubbleSummary(
         hasUnfinishedWork = live,
         counts = TransferProgressCounts(),
         overallProgress = percent / 100f,
         uploadingActive = running,
         uploadingSpeedBytesPerSecond = speed,
-        uploadingTransferredBytes = 193_000_000L,
-        uploadingTotalBytes = 460_000_000L,
+        uploadingTransferredBytes = transferredBytes,
+        uploadingTotalBytes = totalBytes,
         downloadingActive = 0,
         downloadingSpeedBytesPerSecond = 0,
         downloadingTransferredBytes = 0,
@@ -181,6 +184,14 @@ class IslandPresenceUiTest {
             .assertIsDisplayed()
         composeRule.onNodeWithText("Transfers  42%")
             .assertIsDisplayed()
+        // File name is one line: never letter-wrapped.
+        val nameBounds = composeRule.onNodeWithText(
+            "a-very-long-recording-file-name-2026-12-28.mp4",
+            substring = true
+        ).fetchSemanticsNode().boundsInRoot
+        assert(nameBounds.height < 90f) {
+            "file name wrapped: height=${nameBounds.height}"
+        }
         shot("05-auto-pop-expanded.png")
         // Collapse to pill, swipe up hides to the dot (never
         // nothing), a new batch pops again (the Note 44 latch).
@@ -208,7 +219,9 @@ class IslandPresenceUiTest {
                 speed = 0L,
                 percent = 100,
                 finishing = true,
-                stageLabel = "Finishing…"
+                stageLabel = "Finishing…",
+                transferredBytes = 460_000_000L,
+                totalBytes = 460_000_000L
             )
         )
         host(state)
@@ -216,6 +229,28 @@ class IslandPresenceUiTest {
             .assertIsDisplayed()
         composeRule.onNodeWithText("Transfers  100%")
             .assertIsDisplayed()
+        // Finishing words, no speed digits, full bytes.
+        composeRule.onNodeWithText(
+            "Finishing upload…", substring = true
+        ).assertIsDisplayed()
         shot("09-finishing-row.png")
+    }
+
+    @Test
+    fun autoPopCollapsesEvenWhenBadgeRisesInsideDelay() {
+        val state = mutableStateOf(summary(live = false))
+        host(state)
+        state.value = summary(live = true)
+        composeRule.onNodeWithTag("transfer-island-expanded")
+            .assertIsDisplayed()
+        Thread.sleep(2_000)
+        // Badge/left rise inside the 4 s pop window must not
+        // cancel the collapse (guardian defect 3).
+        state.value = summary(live = true, running = 2, queued = 1)
+        composeRule.waitUntil(timeoutMillis = 3_500) {
+            composeRule.onAllNodesWithTag("transfer-island")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        shot("15-auto-pop-collapsed-after-badge-rise.png")
     }
 }

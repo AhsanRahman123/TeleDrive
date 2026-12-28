@@ -167,4 +167,53 @@ class TransferTruthEngineTest {
         )
         assertEquals(0L, snap.perTransfer["a"]!!.speedBytesPerSecond)
     }
+
+    @Test
+    fun `new batch after finished batch does not inherit stale 100`() {
+        val engine = TransferTruthEngine()
+        val full = engine.update(
+            listOf(row(transferred = 1_000L, updatedAt = 0L)), 0, 1, 0L
+        )
+        assertEquals(100, full.aggregatePercent)
+        // Worker early-returned on empty active, so no idle
+        // update was ever observed; a disjoint new batch at
+        // 10% must read 10, not the stale latch.
+        val next = engine.update(
+            listOf(
+                row(
+                    id = "b", transferred = 100L, updatedAt = 1_000L
+                )
+            ),
+            0, 1, 1_000L
+        )
+        assertEquals(10, next.aggregatePercent)
+    }
+
+    @Test
+    fun `concurrent row and snapshot updates stay consistent`() {
+        val engine = TransferTruthEngine()
+        val errors = java.util.Collections.synchronizedList(
+            mutableListOf<Throwable>()
+        )
+        val threads = (0 until 8).map { t ->
+            Thread {
+                try {
+                    repeat(500) { i ->
+                        val r = row(
+                            id = "r${t % 3}",
+                            transferred = (i % 900).toLong(),
+                            updatedAt = i.toLong()
+                        )
+                        engine.updateRow(r, i.toLong())
+                        engine.update(listOf(r), 0, 1, i.toLong())
+                    }
+                } catch (e: Throwable) {
+                    errors += e
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        assertTrue(errors.isEmpty())
+    }
 }

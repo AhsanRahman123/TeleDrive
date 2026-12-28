@@ -87,6 +87,9 @@ class Vc275PruneQuarantineTest {
             assertNotNull("row must be trashed", row!!.trashedAt)
             assertEquals("folderA", row.preTrashFolderId)
             assertNull(row.folderId)
+            // Trash mutation must mark pendingPublish atomically
+            // or reconciliation restores the old folder state.
+            assertEquals(true, row.pendingPublish)
             assertEquals(1, notice.await())
         }
 
@@ -112,4 +115,20 @@ class Vc275PruneQuarantineTest {
         assertNull(row!!.trashedAt)
         assertEquals("folderA", row.folderId)
     }
+
+    @Test
+    fun `removal notice survives prune before UI collects`() =
+        runBlocking<Unit> {
+            seedFolderA()
+            telegram.documents = listOf(
+                document(41, harness.caption(manifest("other", "other.txt")))
+            )
+            val sync = harness.newSync()
+            // Prune happens BEFORE any collector exists.
+            sync.fullResync()
+            val late = withTimeoutOrNull(5_000) {
+                sync.removalNotices.first { it > 0 }
+            }
+            assertEquals(1, late)
+        }
 }

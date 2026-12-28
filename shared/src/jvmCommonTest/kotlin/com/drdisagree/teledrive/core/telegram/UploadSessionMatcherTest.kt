@@ -177,4 +177,72 @@ class UploadSessionMatcherTest {
                 .all { it.transferredBytes >= 80L }
         )
     }
+
+    @Test
+    fun `true cancel before any registration cancels late preliminary`() {
+        val m = matcher()
+        val cancel = m.onEvent(UploadMatcherEvent.CancelRequested)
+        assertTrue(cancel.any { it is UploadMatcherEffect.Canceled })
+        // PreliminaryUploadFile returns AFTER the cancel: the
+        // late registration must cancel it, never emit Ready.
+        val late = m.onEvent(
+            UploadMatcherEvent.PreliminaryRegistered(9, 100L)
+        )
+        assertTrue(
+            late.any {
+                it is UploadMatcherEffect.CancelPreliminary &&
+                    it.fileId == 9
+            }
+        )
+        assertTrue(late.none { it is UploadMatcherEffect.Ready })
+    }
+
+    @Test
+    fun `cancel during send deletes late registered message`() {
+        val m = matcher()
+        m.onEvent(UploadMatcherEvent.CancelRequested)
+        // SendMessage returns after cancel (sentMessageId was 0
+        // at cancel time): registration must delete it.
+        val late = m.onEvent(UploadMatcherEvent.MessageRegistered(7L))
+        assertTrue(
+            late.any {
+                it is UploadMatcherEffect.DeleteMessage &&
+                    it.messageId == 7L
+            }
+        )
+    }
+
+    @Test
+    fun `cancel then success before registration deletes landed`() {
+        val m = matcher()
+        m.onEvent(UploadMatcherEvent.CancelRequested)
+        m.onEvent(
+            UploadMatcherEvent.SendSucceeded(42L, 7L, 70L, "doc")
+        )
+        val late = m.onEvent(UploadMatcherEvent.MessageRegistered(7L))
+        assertTrue(
+            late.any {
+                it is UploadMatcherEffect.DeleteLanded &&
+                    it.messageId == 70L
+            }
+        )
+        assertTrue(late.none { it is UploadMatcherEffect.Completed })
+    }
+
+    @Test
+    fun `cancel then registration then success deletes landed`() {
+        val m = matcher()
+        m.onEvent(UploadMatcherEvent.CancelRequested)
+        m.onEvent(UploadMatcherEvent.MessageRegistered(7L))
+        val late = m.onEvent(
+            UploadMatcherEvent.SendSucceeded(42L, 7L, 70L, "doc")
+        )
+        assertTrue(
+            late.any {
+                it is UploadMatcherEffect.DeleteLanded &&
+                    it.messageId == 70L
+            }
+        )
+        assertTrue(late.none { it is UploadMatcherEffect.Completed })
+    }
 }
