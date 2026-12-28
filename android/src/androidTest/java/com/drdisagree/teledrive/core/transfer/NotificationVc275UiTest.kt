@@ -27,10 +27,11 @@ class NotificationVc275UiTest {
         val instrumentation =
             InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        instrumentation.uiAutomation.grantRuntimePermission(
-            context.packageName,
-            android.Manifest.permission.POST_NOTIFICATIONS
-        )
+        instrumentation.uiAutomation.executeShellCommand(
+            "pm grant ${context.packageName} " +
+                "android.permission.POST_NOTIFICATIONS"
+        ).close()
+        Thread.sleep(300)
         val notifications = AppNotifications(context)
         notifications.createChannels()
         val manager = context.getSystemService(
