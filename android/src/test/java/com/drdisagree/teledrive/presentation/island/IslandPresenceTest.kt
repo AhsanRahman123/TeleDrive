@@ -171,9 +171,9 @@ class IslandPresenceTest {
         val shown = islandDisplayName(
             "a-very-long-recording-file-name-2026-12-28.mp4"
         )
-        assertEquals(true, shown.length <= 40)
+        assertEquals("shown=$shown len=${shown.length}", true, shown.length <= 40)
         assertEquals(true, shown.endsWith(".mp4"))
-        assertEquals(true, shown.contains("\u2026"))
+        assertEquals(true, shown.contains("…"))
         assertEquals(
             "short.mp4", islandDisplayName("short.mp4")
         )

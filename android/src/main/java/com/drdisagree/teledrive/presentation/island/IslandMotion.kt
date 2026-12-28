@@ -273,5 +273,5 @@ fun islandDisplayName(name: String, maxChars: Int = 40): String {
     val head = budget * 2 / 3
     val tail = budget - head
     val stem = clean.removeSuffix(extension)
-    return stem.take(head) + "\u2026" + stem.takeLast(tail) + extension
+    return stem.take(head) + "…" + stem.takeLast(tail) + extension
 }
