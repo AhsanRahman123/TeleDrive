@@ -122,7 +122,13 @@ class UploadByteGate {
         private const val CONTROL_POLL_MS: Long = 250L
 
         fun byteCap(userMax: Int): Int =
-            userMax.coerceIn(1, MAX_BYTE_SLOTS)
+            // Reserve one of the user's slots for a small file
+            // to overtake beside a running big file. At user
+            // max 1 the single slot is necessarily the big file;
+            // at max 2 only one large file moves bytes, leaving
+            // the second slot for small files; from max 3 up,
+            // two large files may move together.
+            (userMax - 1).coerceIn(1, MAX_BYTE_SLOTS)
 
         fun canAdmit(
             active: Int,
