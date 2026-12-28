@@ -168,14 +168,14 @@ class IslandPresenceTest {
 
     @Test
     fun displayNameMiddleEllipsisKeepsExtensionWhole() {
-        val shown = islandDisplayName(
+        val shown = islandFileDisplayName(
             "a-very-long-recording-file-name-2026-12-28.mp4"
         )
         assertEquals("shown=$shown len=${shown.length}", true, shown.length <= 40)
         assertEquals(true, shown.endsWith(".mp4"))
         assertEquals(true, shown.contains("…"))
         assertEquals(
-            "short.mp4", islandDisplayName("short.mp4")
+            "short.mp4", islandFileDisplayName("short.mp4")
         )
     }
 }

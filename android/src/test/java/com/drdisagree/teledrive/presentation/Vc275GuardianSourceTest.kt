@@ -75,7 +75,7 @@ class Vc275GuardianSourceTest {
         )
         assertTrue(
             "file name rendered via middle-ellipsis helper",
-            main.contains("islandDisplayName(name)")
+            main.contains("islandFileDisplayName(name)")
         )
     }
 }

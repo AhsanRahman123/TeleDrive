@@ -150,7 +150,7 @@ import com.drdisagree.teledrive.presentation.island.IslandPresenceSurface
 import com.drdisagree.teledrive.presentation.island.islandAutoPopTriggered
 import com.drdisagree.teledrive.presentation.island.resolveIslandPresence
 import com.drdisagree.teledrive.presentation.transfers.IslandOverlayPresence
-import com.drdisagree.teledrive.presentation.island.islandDisplayName
+import com.drdisagree.teledrive.presentation.island.islandFileDisplayName
 import com.drdisagree.teledrive.presentation.island.IslandSettings
 import com.drdisagree.teledrive.presentation.island.IslandSettingsStore
 import com.drdisagree.teledrive.presentation.island.IslandActivity
@@ -1575,7 +1575,7 @@ internal fun TransferIsland(
                     // wrapping in full words, never truncated.
                     summary.currentName?.let { name ->
                         Text(
-                            text = islandDisplayName(name),
+                            text = islandFileDisplayName(name),
                             style = MaterialTheme.typography.bodyMedium,
                             color = fg,
                             maxLines = 1,
@@ -2891,7 +2891,7 @@ internal fun IslandPlayer(
                             summary.currentName?.let { name ->
                                 Spacer(Modifier.height(8.dp))
                                 Text(
-                                    text = islandDisplayName(name),
+                                    text = islandFileDisplayName(name),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = fg,
                                     maxLines = 1,
@@ -3651,7 +3651,7 @@ private fun IslandSettingToggle(
 internal fun islandTitleArtist(
     rawTitle: String
 ): Pair<String, String?> {
-    val clean = islandDisplayName(
+    val clean = islandFileDisplayName(
         rawTitle.substringBeforeLast('.', rawTitle)
     )
     val sep = clean.indexOf(" - ")

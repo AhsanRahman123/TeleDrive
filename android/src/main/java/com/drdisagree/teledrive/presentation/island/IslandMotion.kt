@@ -260,7 +260,7 @@ fun islandAutoPopTriggered(
  * whole; a long name never wraps letter by letter
  * ("...28.mp" / "4" on its own line).
  */
-fun islandDisplayName(name: String, maxChars: Int = 40): String {
+fun islandFileDisplayName(name: String, maxChars: Int = 40): String {
     val clean = name.trim()
     if (clean.length <= maxChars) return clean
     val dot = clean.lastIndexOf('.')
