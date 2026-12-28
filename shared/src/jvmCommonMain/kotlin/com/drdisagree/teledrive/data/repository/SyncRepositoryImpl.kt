@@ -448,7 +448,7 @@ class SyncRepositoryImpl(
                 messageId != null && entity.chatId == chatId && messageId !in seenMessageIds &&
                         mappedBeforeScan[entity.id] == messageId
             }
-            detached = detach(stale)
+            detached = detach(stale, provenGone = false)
         }
         SafeLog.d(TAG, "Sync done: +$inserted ~$updated -$detached, $locked locked")
         return AppResult.Success(
@@ -467,14 +467,29 @@ class SyncRepositoryImpl(
      * is never touched here, and pending uploads have no message id
      * yet, so they can never be in this set.
      */
-    private suspend fun detach(stale: List<FileEntity>): Int {
-        // vc275 (Note 6): never hard-delete silently. A row whose
-        // message a complete scan no longer sees leaves its folder
-        // (vc259 guarantee kept) by moving to Trash with its
-        // pre-trash folder recorded, so it is recoverable and
+    private suspend fun detach(
+        stale: List<FileEntity>,
+        provenGone: Boolean
+    ): Int {
+        if (provenGone) {
+            // A permanent deletion seen live is proven: the row
+            // leaves everywhere, Trash included (vc259).
+            if (stale.isEmpty()) return 0
+            database.inImmediateTransaction {
+                stale.map { it.id }.chunked(400).forEach { batch ->
+                    fileDao.deleteByIds(batch)
+                }
+            }
+            return stale.size
+        }
+        // vc275 (Note 6): a complete scan no longer seeing a
+        // message is NOT proof of deletion (the test-a.txt
+        // vanish). Never hard-delete silently: the row leaves
+        // its folder (vc259 guarantee kept) by moving to Trash
+        // with its pre-trash folder recorded, recoverable and
         // restorable, and a removal notice is announced. Rows
-        // already in Trash stay there untouched (no repeat notice
-        // on every sync). Every pruned row is logged so the next
+        // already in Trash stay untouched (no repeat notice on
+        // every sync). Every pruned row is logged so the next
         // vanish is provable from the log alone.
         val live = stale.filter { it.trashedAt == null }
         if (live.isEmpty()) return 0
@@ -597,7 +612,12 @@ class SyncRepositoryImpl(
 
             val gone = deleted - pendingDeletes
             if (gone.isNotEmpty()) {
-                detach(fileDao.filesWithRemote().filter { it.chatId == chatId && it.messageId in gone })
+                detach(
+                    fileDao.filesWithRemote().filter {
+                        it.chatId == chatId && it.messageId in gone
+                    },
+                    provenGone = true
+                )
             }
         } catch (e: TelegramException) {
             SafeLog.w(TAG, "Applying remote changes failed: ${e.code}")
