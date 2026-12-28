@@ -270,6 +270,8 @@ class IslandVc273UiTest {
             "Saturation and brightness square"
         ).assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Hue slider")
+            .performScrollTo()
+        composeRule.onNodeWithContentDescription("Hue slider")
             .assertIsDisplayed()
         composeRule.onNodeWithText("#FFFFFF").assertIsDisplayed()
         // Picking a shade applies CUSTOM live + recent saved.

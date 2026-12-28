@@ -2581,9 +2581,13 @@ class MiniFloatingStackTest {
                 node.bottom <= panel.bottom + 1f
         }
         fun fingerSwipePanelUp() {
+            // Swipe on the label/padding edge, not the centre:
+            // the picker square and sliders own centre drags
+            // (vc273 point 6 ownership), so a centre finger
+            // picks colours instead of scrolling the panel.
             composeRule.onNodeWithTag("island-customize-panel")
                 .performTouchInput {
-                    down(Offset(width * 0.5f, height * 0.85f))
+                    down(Offset(width * 0.06f, height * 0.85f))
                     moveBy(Offset(0f, -height * 0.2f))
                     moveBy(Offset(0f, -height * 0.2f))
                     moveBy(Offset(0f, -height * 0.2f))
