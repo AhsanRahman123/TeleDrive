@@ -70,7 +70,9 @@ class TransferTruthEngineTest {
     }
 
     @Test
-    fun `frozen bytes decay speed to zero within two and a half seconds`() {
+    fun `frozen bytes decay sustained speed including the gap`() {
+        // vc276 Note 49: speed/ETA are sustained (gap included),
+        // never blank and never burst-extrapolated.
         val engine = TransferTruthEngine()
         engine.update(listOf(row(transferred = 0L)), 0, 1, 0L)
         val moving = engine.update(
@@ -80,8 +82,11 @@ class TransferTruthEngineTest {
         val frozen = engine.update(
             listOf(row(transferred = 400L, updatedAt = 1_000L)), 0, 1, 3_600L
         )
-        assertEquals(0L, frozen.aggregateSpeedBytesPerSecond)
-        assertNull(frozen.aggregateEtaSeconds)
+        // 400 bytes over 3.6 s sustained, ETA from that rate.
+        assertTrue(
+            frozen.aggregateSpeedBytesPerSecond in 80L..160L
+        )
+        assertTrue(frozen.aggregateEtaSeconds != null)
         assertEquals(40, frozen.aggregatePercent)
     }
 
@@ -111,7 +116,10 @@ class TransferTruthEngineTest {
     }
 
     @Test
-    fun `aggregate percent never walks backwards when batch grows`() {
+    fun `aggregate percent is true when batch grows`() {
+        // vc276 Note 48: this test previously locked in the
+        // false-100 latch. A grown denominator must read the
+        // true percent (800/2000 = 40), never a held high-water.
         val engine = TransferTruthEngine()
         val first = engine.update(
             listOf(row(transferred = 800L, updatedAt = 0L)), 0, 1, 0L
@@ -124,7 +132,7 @@ class TransferTruthEngineTest {
             ),
             0, 2, 1_000L
         )
-        assertTrue(grown.aggregatePercent >= 80)
+        assertEquals(40, grown.aggregatePercent)
         assertEquals(2, grown.totalCount)
     }
 

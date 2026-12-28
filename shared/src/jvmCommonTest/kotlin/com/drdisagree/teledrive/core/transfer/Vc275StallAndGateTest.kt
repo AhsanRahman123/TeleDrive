@@ -44,12 +44,15 @@ class Vc275StallAndGateTest {
 
     @Test
     fun `upload priority bands favour small files`() {
+        // vc276 Note 49: TDLib priority is ONE shared user
+        // priority (strict bands starved the big file into
+        // wait-burst-wait); claim order still favours small.
         assertTrue(
-            UploadPriority.tdlibPriority(500_000L) >
+            UploadPriority.tdlibPriority(500_000L) ==
                 UploadPriority.tdlibPriority(50_000_000L)
         )
         assertTrue(
-            UploadPriority.tdlibPriority(50_000_000L) >
+            UploadPriority.tdlibPriority(50_000_000L) ==
                 UploadPriority.tdlibPriority(700_000_000L)
         )
         assertTrue(
