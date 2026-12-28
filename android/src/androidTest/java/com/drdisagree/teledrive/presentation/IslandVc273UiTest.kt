@@ -273,8 +273,12 @@ class IslandVc273UiTest {
             .performScrollTo()
         composeRule.onNodeWithContentDescription("Hue slider")
             .assertIsDisplayed()
+        composeRule.onNodeWithText("#FFFFFF").performScrollTo()
         composeRule.onNodeWithText("#FFFFFF").assertIsDisplayed()
         // Picking a shade applies CUSTOM live + recent saved.
+        composeRule.onNodeWithContentDescription(
+            "Background shade 8"
+        ).performScrollTo()
         composeRule.onNodeWithContentDescription(
             "Background shade 8"
         ).performTouchInput { click(center) }

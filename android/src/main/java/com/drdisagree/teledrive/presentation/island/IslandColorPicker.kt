@@ -542,6 +542,7 @@ private fun IslandSvSquare(
                         if (!change.pressed) continue
                         IslandSliderOwnership.sliderDown()
                         var last = change.position
+                        val start = change.position
                         fun emit(end: Boolean) {
                             val s = (last.x / size.width)
                                 .coerceIn(0f, 1f)
@@ -550,18 +551,48 @@ private fun IslandSvSquare(
                             if (end) currentOnPickEnd(s, v)
                             else currentOnPick(s, v)
                         }
-                        change.consume()
-                        emit(false)
+                        // vc273: direction lock. A vertical-
+                        // dominant drag starting here belongs
+                        // to the customize panel scroll, not
+                        // the picker — otherwise the tall
+                        // picker traps the panel and rows
+                        // below it are unreachable by finger.
+                        // Tap and diagonal/horizontal drags
+                        // pick; once picking, every move picks.
+                        var locked: Boolean? = null
                         var up = false
                         while (!up) {
                             val event = awaitPointerEvent()
                             val c = event.changes.firstOrNull()
                                 ?: break
                             last = c.position
-                            c.consume()
-                            if (c.pressed) emit(false) else up = true
+                            if (!c.pressed) {
+                                up = true
+                                if (locked != false) {
+                                    c.consume()
+                                    emit(true)
+                                }
+                                break
+                            }
+                            if (locked == null) {
+                                val dx = last.x - start.x
+                                val dy = last.y - start.y
+                                val slop = viewConfiguration
+                                    .touchSlop
+                                if (kotlin.math.abs(dx) > slop ||
+                                    kotlin.math.abs(dy) > slop
+                                ) {
+                                    locked = !(
+                                        kotlin.math.abs(dy) >
+                                            kotlin.math.abs(dx) * 1.5f
+                                        )
+                                }
+                            }
+                            if (locked == true) {
+                                c.consume()
+                                emit(false)
+                            }
                         }
-                        emit(true)
                     }
                 }
             }
@@ -617,24 +648,50 @@ private fun IslandHueSlider(
                         if (!change.pressed) continue
                         IslandSliderOwnership.sliderDown()
                         var last = change.position
+                        val start = change.position
                         fun emit(end: Boolean) {
                             val h = (last.x / size.width)
                                 .coerceIn(0f, 1f) * 360f
                             if (end) currentOnPickEnd(h)
                             else currentOnPick(h)
                         }
-                        change.consume()
-                        emit(false)
+                        // vc273: vertical drags scroll the
+                        // customize panel (see SV square);
+                        // tap/horizontal picks the hue.
+                        var locked: Boolean? = null
                         var up = false
                         while (!up) {
                             val event = awaitPointerEvent()
                             val c = event.changes.firstOrNull()
                                 ?: break
                             last = c.position
-                            c.consume()
-                            if (c.pressed) emit(false) else up = true
+                            if (!c.pressed) {
+                                up = true
+                                if (locked != false) {
+                                    c.consume()
+                                    emit(true)
+                                }
+                                break
+                            }
+                            if (locked == null) {
+                                val dx = last.x - start.x
+                                val dy = last.y - start.y
+                                val slop = viewConfiguration
+                                    .touchSlop
+                                if (kotlin.math.abs(dx) > slop ||
+                                    kotlin.math.abs(dy) > slop
+                                ) {
+                                    locked = !(
+                                        kotlin.math.abs(dy) >
+                                            kotlin.math.abs(dx) * 1.5f
+                                        )
+                                }
+                            }
+                            if (locked == true) {
+                                c.consume()
+                                emit(false)
+                            }
                         }
-                        emit(true)
                     }
                 }
             },
