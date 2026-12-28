@@ -3028,22 +3028,17 @@ class MiniFloatingStackTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("island-expanded")
             .assertIsDisplayed()
-        // Pressed card: collapse handle held (ripple
-        // clipped to its pill radius inside the rounded
-        // card; title-row ripple was invisible in capture).
-        composeRule.onNodeWithTag("island-collapse-handle")
+        // Pressed card: play/pause button held inside the
+        // card (ripple clipped to its circle; card shadow
+        // follows the card radius). Title-row and handle
+        // ripples were invisible in capture on white.
+        composeRule.onNodeWithTag("island-play-pause")
             .performTouchInput { down(center) }
         composeRule.waitForIdle()
         saveIslandScreenshot("pressed-card.png")
-        composeRule.onNodeWithTag("island-collapse-handle")
+        composeRule.onNodeWithTag("island-play-pause")
             .performTouchInput { up() }
         composeRule.waitForIdle()
-        // Release collapses; re-expand for the row frame.
-        composeRule.onNodeWithTag("island-pill")
-            .performTouchInput { click(center) }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("island-expanded")
-            .assertIsDisplayed()
         // Pressed row: transfers strip row held.
         composeRule.onNodeWithTag("island-transfers")
             .performTouchInput { down(center) }
