@@ -1443,6 +1443,7 @@ internal fun TransferIsland(
                                 if (dragY < -40f) {
                                     hiddenBySwipe = true
                                     expanded = false
+                                    showIdleCard = false
                                 }
                             }
                         )

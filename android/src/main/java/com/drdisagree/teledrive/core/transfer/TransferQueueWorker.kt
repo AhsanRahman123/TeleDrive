@@ -245,65 +245,21 @@ class TransferQueueWorker(
                     lastPosted = content
                     lastActionState = actionState
                     lastPostAt = now
-                    val builder = baseNotification()
-                        .setContentTitle(content.title)
-                        .setContentText(content.text)
-                        .setStyle(
-                            NotificationCompat.BigTextStyle()
-                                .bigText(content.bigText)
+                    val notification =
+                        appNotifications.transferProgressNotification(
+                            title = content.title,
+                            text = content.text,
+                            bigText = content.bigText,
+                            subText = content.subText,
+                            percent = content.percent,
+                            resumeAction = actionState == "resume"
                         )
-                        .setProgress(100, content.percent, false)
-                    if (content.subText.isNotEmpty()) {
-                        builder.setSubText(content.subText)
-                    }
-                    if (actionState == "resume") {
-                        builder.addAction(
-                            0, "Resume",
-                            appNotifications.transferActionIntent(
-                                AppNotifications
-                                    .ACTION_TRANSFER_RESUME_ALL,
-                                AppNotifications.REQUEST_TRANSFER_RESUME
-                            )
-                        )
-                    } else {
-                        builder.addAction(
-                            0, "Pause all",
-                            appNotifications.transferActionIntent(
-                                AppNotifications
-                                    .ACTION_TRANSFER_PAUSE_ALL,
-                                AppNotifications.REQUEST_TRANSFER_PAUSE
-                            )
-                        )
-                    }
-                    builder.addAction(
-                        0, "Cancel all",
-                        appNotifications.transferActionIntent(
-                            AppNotifications.ACTION_TRANSFER_CANCEL_ALL,
-                            AppNotifications.REQUEST_TRANSFER_CANCEL
-                        )
-                    )
                     runCatching {
-                        setForeground(foregroundInfo(builder.build()))
+                        setForeground(foregroundInfo(notification))
                     }
                 }
             }
     }
-
-    private fun baseNotification(): NotificationCompat.Builder =
-        NotificationCompat.Builder(
-            applicationContext, AppNotifications.CHANNEL_TRANSFERS_LIVE
-        )
-            .setSmallIcon(R.drawable.ic_notification)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setSilent(true)
-            .setContentIntent(
-                appNotifications.screenIntent(
-                    AppNotifications.DESTINATION_TRANSFERS,
-                    QUEUE_REQUEST_CODE
-                )
-            )
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
 
     private fun foregroundInfo(notification: Notification): ForegroundInfo {
         val id = AppNotifications.NOTIFICATION_ID_TRANSFER_QUEUE
@@ -323,6 +279,5 @@ class TransferQueueWorker(
         private const val QUEUE_REQUEST_CODE = 3
         private const val PROGRESS_ROW_LIMIT = 1000
         private const val PROGRESS_INTERVAL_MS = 1_000L
-        private const val SPEED_STALE_MS = 2_500L
     }
 }

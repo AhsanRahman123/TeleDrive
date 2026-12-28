@@ -329,6 +329,65 @@ class AppNotifications(
 
     /** vc275 (Note 12): Pause/Resume/Cancel actions for the live
      * transfer notification (LocalSend parity). */
+    /**
+     * vc275 (Notes 4+11+12): the one live transfer notification
+     * shape — title carries percent/speed/ETA, BigText carries
+     * file and counts, Pause/Resume + Cancel actions. Built
+     * here so the worker and the instrumented proof post the
+     * identical notification.
+     */
+    fun transferProgressNotification(
+        title: String,
+        text: String,
+        bigText: String,
+        subText: String,
+        percent: Int,
+        resumeAction: Boolean
+    ): android.app.Notification {
+        val builder = NotificationCompat.Builder(
+            context, CHANNEL_TRANSFERS_LIVE
+        )
+            .setSmallIcon(R.drawable.ic_notification)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setContentIntent(
+                screenIntent(DESTINATION_TRANSFERS, 3)
+            )
+            .setForegroundServiceBehavior(
+                NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE
+            )
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(bigText)
+            )
+            .setProgress(100, percent, false)
+        if (subText.isNotEmpty()) builder.setSubText(subText)
+        if (resumeAction) {
+            builder.addAction(
+                0, "Resume",
+                transferActionIntent(
+                    ACTION_TRANSFER_RESUME_ALL, REQUEST_TRANSFER_RESUME
+                )
+            )
+        } else {
+            builder.addAction(
+                0, "Pause all",
+                transferActionIntent(
+                    ACTION_TRANSFER_PAUSE_ALL, REQUEST_TRANSFER_PAUSE
+                )
+            )
+        }
+        builder.addAction(
+            0, "Cancel all",
+            transferActionIntent(
+                ACTION_TRANSFER_CANCEL_ALL, REQUEST_TRANSFER_CANCEL
+            )
+        )
+        return builder.build()
+    }
+
     fun transferActionIntent(action: String, requestCode: Int): PendingIntent {
         val intent = Intent(
             context,
