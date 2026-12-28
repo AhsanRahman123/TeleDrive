@@ -545,17 +545,23 @@ class Vc273TransfersTest {
             listOf(row(1_000_000, 1_000)), 0, 1, 1_000
         )
         assertTrue(moving.aggregateSpeedBytesPerSecond > 0L)
-        // Bytes stop: after the stale window, speed is 0.
+        // vc276 Note 49: bytes stop — sustained speed decays
+        // including the gap (1 MB over 3.6 s), never blank and
+        // never the burst rate.
         val frozen = engine.update(
             listOf(row(1_000_000, 1_000)), 0, 1, 3_600
         )
-        assertEquals(0L, frozen.aggregateSpeedBytesPerSecond)
+        assertTrue(
+            frozen.aggregateSpeedBytesPerSecond in
+                200_000L..400_000L
+        )
+        assertTrue(frozen.aggregateEtaSeconds != null)
     }
 
     @Test
     fun `percent never walks backwards when a second batch lands`() {
-        // vc275: MonotonicTransferPercent deleted; the truth
-        // engine's single latch carries the intent.
+        // vc276 Note 48: the vc275 latch was the false-100 bug;
+        // percent is raw true over the grown denominator.
         val engine = TransferTruthEngine()
         fun row(id: String, bytes: Long) = TransferTask(
             id = id, type = TransferType.UPLOAD, fileId = id,
@@ -573,7 +579,7 @@ class Vc273TransfersTest {
         val grown = engine.update(
             listOf(row("a", 800), row("b", 0)), 0, 2, 1_000
         )
-        assertTrue(grown.aggregatePercent >= 80)
+        assertEquals(40, grown.aggregatePercent)
         // Idle resets for the next batch.
         engine.update(emptyList(), 2, 0, 2_000)
         assertEquals(

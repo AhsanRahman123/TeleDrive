@@ -96,6 +96,10 @@ class TransferProgressSession {
                     // preparing; the batch is not over, so done
                     // must not reset between the last small file
                     // finishing and the big file enqueueing.
+                    // Completions that landed in the same jump
+                    // to zero unfinished still count.
+                    val delta = completed - lastCompleted
+                    if (delta > 0) done += delta
                     left = 0
                     lastCompleted = completed
                     return

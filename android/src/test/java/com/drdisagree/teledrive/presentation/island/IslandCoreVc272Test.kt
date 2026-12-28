@@ -60,12 +60,12 @@ class IslandCoreVc272Test {
             engine.update(listOf(row(1_000_000, 1_000)), 0, 1, 1_000)
                 .aggregateSpeedBytesPerSecond > 0L
         )
-        // Frozen bytes: speed must be 0, never claimed.
-        assertEquals(
-            0L,
-            engine.update(listOf(row(1_000_000, 1_000)), 0, 1, 3_600)
-                .aggregateSpeedBytesPerSecond
-        )
+        // vc276 Note 49: frozen bytes decay the sustained
+        // average including the gap, never claim burst speed.
+        val frozen = engine.update(
+            listOf(row(1_000_000, 1_000)), 0, 1, 3_600
+        ).aggregateSpeedBytesPerSecond
+        assertTrue(frozen in 200_000L..400_000L)
     }
     @Test fun displayNameDecodes() {
         assertEquals("\$bijoy", islandDisplayName("%24bijoy"))
