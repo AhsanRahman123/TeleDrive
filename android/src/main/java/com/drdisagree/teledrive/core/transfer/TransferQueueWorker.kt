@@ -148,10 +148,16 @@ class TransferQueueWorker(
     }
 
     override suspend fun getForegroundInfo(): ForegroundInfo = foregroundInfo(
-        baseNotification()
-            .setContentTitle(applicationContext.getString(R.string.notification_transfers_active))
-            .setProgress(0, 0, true)
-            .build()
+        appNotifications.transferProgressNotification(
+            title = applicationContext.getString(
+                R.string.notification_transfers_active
+            ),
+            text = "",
+            bigText = "",
+            subText = "",
+            percent = 0,
+            resumeAction = false
+        )
     )
 
     /**
