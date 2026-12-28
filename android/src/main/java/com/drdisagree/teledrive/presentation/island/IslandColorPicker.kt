@@ -384,7 +384,12 @@ fun IslandColorPickerPanel(
             maxLines = 1
         )
         Spacer(Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        // FlowRow: ten 26dp presets overflow one row on a
+        // 360dp card and clipped the last preset.
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             listOf(
                 0xFFFFFFFFL, 0xFFFFF8E1L, 0xFFE8F5E9L, 0xFFE3F2FDL,
                 0xFFFCE4ECL, 0xFF111111L, 0xFF3F51B5L, 0xFFE91E63L,
