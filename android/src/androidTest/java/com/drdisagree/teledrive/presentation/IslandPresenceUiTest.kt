@@ -186,7 +186,7 @@ class IslandPresenceUiTest {
             .assertIsDisplayed()
         // File name is one line: never letter-wrapped.
         val nameBounds = composeRule.onNodeWithText(
-            "a-very-long-recording-file-name-2026-12-28.mp4",
+            "a-very-long-recording",
             substring = true
         ).fetchSemanticsNode().boundsInRoot
         assert(nameBounds.height < 90f) {
@@ -310,7 +310,9 @@ class IslandPresenceUiTest {
         val frames = java.util.Collections.synchronizedList(
             mutableListOf<Long>()
         )
-        val choreographer = android.view.Choreographer.getInstance()
+        val instrumentation = androidx.test.platform.app
+            .InstrumentationRegistry.getInstrumentation()
+        lateinit var choreographer: android.view.Choreographer
         val callback = object :
             android.view.Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
@@ -318,10 +320,15 @@ class IslandPresenceUiTest {
                 choreographer.postFrameCallback(this)
             }
         }
-        choreographer.postFrameCallback(callback)
+        instrumentation.runOnMainSync {
+            choreographer = android.view.Choreographer.getInstance()
+            choreographer.postFrameCallback(callback)
+        }
         state.value = summary(live = true)
         Thread.sleep(900)
-        choreographer.removeFrameCallback(callback)
+        instrumentation.runOnMainSync {
+            choreographer.removeFrameCallback(callback)
+        }
         val intervalsMs = frames.zipWithNext { a, b ->
             (b - a) / 1_000_000.0
         }.sorted()

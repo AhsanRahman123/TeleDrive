@@ -123,12 +123,19 @@ class NotificationVc275UiTest {
         val dir = File("/sdcard/Pictures/vc275-evidence")
         dir.mkdirs()
         val width = device.displayWidth
-        device.swipe(width / 2, 0, width / 2, 600, 20)
+        // Notifications panel (collapsed form), not QS settings.
+        instrumentation.uiAutomation.executeShellCommand(
+            "cmd statusbar expand-notifications"
+        ).close()
         Thread.sleep(1_200)
         val collapsed = File(dir, "10-notification-collapsed.png")
         device.takeScreenshot(collapsed)
         val titleObject = device.findObject(
             androidx.test.uiautomator.By.textContains("Uploading 41%")
+        )
+        assertTrue(
+            "collapsed shade shows the transfer title",
+            titleObject != null
         )
         if (titleObject != null) {
             val bounds = titleObject.visibleBounds
