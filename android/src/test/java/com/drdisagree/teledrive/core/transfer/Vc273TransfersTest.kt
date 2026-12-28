@@ -655,7 +655,12 @@ class Vc273TransfersTest {
         runBlocking {
             val dao = FakeTransferDao()
             val fileDao = UploadFileDao()
-            val settings = Settings(UserPreferences(transferConcurrency = 1))
+            // Retry count 0: production retries a stall failure
+            // with backoff before the row reads FAILED; here the
+            // terminal state itself is what must settle.
+            val settings = Settings(
+                UserPreferences(transferConcurrency = 1, transferRetryCount = 0)
+            )
             addUpload(fileDao, dao, "stuck100", createdAt = 1)
 
             val settled = withTimeoutOrNull(10_000) {
