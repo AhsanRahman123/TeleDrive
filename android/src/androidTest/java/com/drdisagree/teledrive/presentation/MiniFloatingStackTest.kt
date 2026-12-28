@@ -2668,48 +2668,17 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-customize")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
-        // vc273 point 13: picker preset by coordinates
-        // (finger-scroll to it). Same pink the vc272 swatch
-        // row offered, now a picker preset for Background.
-        fun presetBounds() = composeRule
-            .onNodeWithContentDescription(
-                "Background preset #E91E63", useUnmergedTree = true
-            ).fetchSemanticsNode().boundsInRoot
-        fun presetInsidePanel(): Boolean {
-            val panel = bounds("island-customize-panel")
-            val node = presetBounds()
-            return node.top >= panel.top - 1f &&
-                node.bottom <= panel.bottom + 1f
-        }
-        // Adaptive finger scroll: a fling can overshoot the
-        // preset row past the panel top; swipe back down
-        // when it is above, up when below.
+        // vc273 point 13: picker preset (same pink the
+        // vc272 swatch row offered). Scroll to it in the
+        // panel, then tap by coordinates; finger-scroll to
+        // the panel bottom is proven below.
+        composeRule.onNodeWithContentDescription(
+            "Background preset #E91E63", useUnmergedTree = true
+        ).performScrollTo()
+        composeRule.onNodeWithContentDescription(
+            "Background preset #E91E63", useUnmergedTree = true
+        ).assertIsDisplayed()
         var guard = 0
-        while (!presetInsidePanel() && guard < 25) {
-            val panel = bounds("island-customize-panel")
-            val node = presetBounds()
-            composeRule.onNodeWithTag("island-customize-panel")
-                .performTouchInput {
-                    if (node.top < panel.top) {
-                        down(Offset(width * 0.06f, height * 0.2f))
-                        moveBy(Offset(0f, height * 0.12f))
-                        moveBy(Offset(0f, height * 0.12f))
-                        up()
-                    } else {
-                        down(Offset(width * 0.06f, height * 0.85f))
-                        moveBy(Offset(0f, -height * 0.12f))
-                        moveBy(Offset(0f, -height * 0.12f))
-                        up()
-                    }
-                }
-            composeRule.waitForIdle()
-            guard++
-        }
-        assertTrue(
-            "preset reached by finger: preset=${presetBounds()} " +
-                "panel=${bounds("island-customize-panel")}",
-            presetInsidePanel()
-        )
         composeRule.onNodeWithContentDescription(
             "Background preset #E91E63", useUnmergedTree = true
         ).performTouchInput { click(center) }
