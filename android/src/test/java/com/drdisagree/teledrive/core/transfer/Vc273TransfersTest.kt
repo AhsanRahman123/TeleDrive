@@ -682,7 +682,7 @@ class Vc273TransfersTest {
             assertTrue(
                 "error=${dao.byId("t-stuck100")!!.errorMessage}",
                 dao.byId("t-stuck100")!!.errorMessage
-                    ?.contains("uploadStalled") == true
+                    ?.contains("UploadStalled") == true
             )
             Unit
         }
