@@ -75,3 +75,25 @@ class ProgressWriteGate(
         const val MIN_DELTA_BYTES = 256L * 1024L
     }
 }
+
+/**
+ * vc274: decides whether a progress event proves the transfer
+ * is still alive for the stall watchdog. Only a CHANGED byte
+ * count counts once bytes have started moving: vc273 repeated
+ * 100% progress forever after completion was dropped, and every
+ * repeat reset the 180 s watchdog, so the row hung RUNNING.
+ * Repeated zero bytes before any movement still count — that is
+ * a file queued in TDLib's serial per-chat lane behind a big
+ * upload, not a dead transfer, and vc272 let it wait.
+ */
+class StallWatchdog {
+    private var lastBytes: Long? = null
+    private var sawBytes = false
+
+    fun madeProgress(bytes: Long): Boolean {
+        val changed = bytes != lastBytes
+        lastBytes = bytes
+        if (bytes > 0L) sawBytes = true
+        return changed || !sawBytes
+    }
+}

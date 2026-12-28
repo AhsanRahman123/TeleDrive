@@ -87,6 +87,13 @@ class TransferExecutor(
     private val backupDrives: com.drdisagree.teledrive.domain.repository.BackupDriveRepository? = null
 ) {
 
+    // vc274: stall watchdog timeout. Production stays 180 s;
+    // tests inject a short value to prove a stuck-at-100% row
+    // settles Failed instead of hanging RUNNING. A property, not
+    // a constructor parameter, so Koin singleOf never tries to
+    // resolve a Long.
+    var stallTimeoutMs: Long = STALL_TIMEOUT_MS
+
     /**
      * A dead connection stops emitting without an error, which would leave the row RUNNING forever.
      */
@@ -118,7 +125,7 @@ class TransferExecutor(
                 if (received == null) {
                     if (
                         monitorForStall &&
-                        System.currentTimeMillis() - lastProgressAt >= STALL_TIMEOUT_MS
+                        System.currentTimeMillis() - lastProgressAt >= stallTimeoutMs
                     ) {
                         throw TelegramException(STALL_CODE, message)
                     }
@@ -159,7 +166,7 @@ class TransferExecutor(
         }
         while (true) {
             val received =
-                withTimeoutOrNull(STALL_TIMEOUT_MS.milliseconds) { relay.receiveCatching() }
+                withTimeoutOrNull(stallTimeoutMs.milliseconds) { relay.receiveCatching() }
                     ?: throw TelegramException(STALL_CODE, message)
             received.exceptionOrNull()?.let { throw it }
             if (received.isClosed) break
@@ -396,6 +403,7 @@ class TransferExecutor(
 
         val ticker = ProgressTicker()
         val writeGate = ProgressWriteGate()
+        val stallWatchdog = StallWatchdog()
         var tickerStarted = false
 
         return try {
@@ -408,7 +416,14 @@ class TransferExecutor(
                 mimeType = if (encrypt) "application/octet-stream" else entity.mimeType,
                 caption = caption,
                 thumbnailPath = previewPath
-            ).failWhenIdle(transfer.id, messages.uploadStalled).collect { event ->
+            ).failWhenIdle(transfer.id, messages.uploadStalled) { event ->
+                // vc274: repeated same-byte progress is not life.
+                true to if (event is TelegramUploadEvent.Progress) {
+                    stallWatchdog.madeProgress(event.transferredBytes)
+                } else {
+                    true
+                }
+            }.collect { event ->
                 currentCoroutineContext().ensureActive()
                 when (event) {
                     is TelegramUploadEvent.Started -> {
@@ -548,6 +563,7 @@ class TransferExecutor(
     ): TransferOutcome {
         val ticker = ProgressTicker()
         val writeGate = ProgressWriteGate()
+        val stallWatchdog = StallWatchdog()
         var tickerStarted = false
         var outcome: TransferOutcome =
             TransferOutcome.Failed(messages.uploadEnded)
@@ -565,10 +581,12 @@ class TransferExecutor(
                 // sealing is local work, so stall monitoring suspends
                 // (and resets) while it runs, pause polling does not.
                 .failWhenIdle(transfer.id, messages.uploadStalled) { event ->
-                    if (event is PartUploadEvent.Sealing) {
-                        false to true
-                    } else {
-                        true to true
+                    when (event) {
+                        is PartUploadEvent.Sealing -> false to true
+                        // vc274: repeated same-byte progress is not life.
+                        is PartUploadEvent.Progress ->
+                            true to stallWatchdog.madeProgress(event.transferredBytes)
+                        else -> true to true
                     }
                 }
                 .collect { event ->

@@ -281,7 +281,8 @@ class Vc273TransfersTest {
         dao: FakeTransferDao,
         fileDao: UploadFileDao,
         telegram: TelegramClient,
-        settings: Settings
+        settings: Settings,
+        stallTimeoutMs: Long? = null
     ): TransferQueueDrainer {
         val codec = ManifestCodec(StreamCrypto(), unused())
         val thumbnails = NoThumbnails()
@@ -320,6 +321,8 @@ class Vc273TransfersTest {
             apkIconUploader = apkIcons,
             localCopyDeleter = unused()
         )
+        // vc274: injected short stall timeout for the stuck test.
+        if (stallTimeoutMs != null) executor.stallTimeoutMs = stallTimeoutMs
         return TransferQueueDrainer(
             transferDao = dao,
             fileDao = fileDao,
@@ -656,7 +659,10 @@ class Vc273TransfersTest {
             addUpload(fileDao, dao, "stuck100", createdAt = 1)
 
             val settled = withTimeoutOrNull(10_000) {
-                drainer(dao, fileDao, StuckAt100Telegram(), settings).drain(
+                drainer(
+                    dao, fileDao, StuckAt100Telegram(), settings,
+                    stallTimeoutMs = 1_500
+                ).drain(
                     isStopped = { false },
                     onTerminalFailure = {}
                 )
