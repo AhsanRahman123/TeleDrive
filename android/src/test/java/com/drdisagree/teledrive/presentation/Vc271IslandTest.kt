@@ -142,8 +142,9 @@ class Vc271IslandTest {
                 queued = 4
             )
         )
-        assertTrue(words, words.contains("Uploading 2.5 MB/s"))
-        assertTrue(words, words.contains("Downloading 500 KB/s"))
+        // vc275: binary units everywhere, same as row/notification.
+        assertTrue(words, words.contains("Uploading 2.4 MB/s"))
+        assertTrue(words, words.contains("Downloading 488.3 KB/s"))
         assertTrue(words, words.contains("6 left"))
         assertFalse(words, words.contains("↑"))
         assertFalse(words, words.contains("↓"))

@@ -96,9 +96,9 @@ class TransferBubbleLogicTest {
         val now = 100_000L
         val state = TransfersUiState(
             active = listOf(
-                task("up", TransferType.UPLOAD, TransferState.RUNNING, 200, 50, speed = 10, updatedAt = now),
-                task("down", TransferType.DOWNLOAD, TransferState.RUNNING, 300, 150, speed = 20, updatedAt = now),
-                task("stale", TransferType.DOWNLOAD, TransferState.RUNNING, 100, 10, speed = 99, updatedAt = now - 60_000),
+                task("up275a", TransferType.UPLOAD, TransferState.RUNNING, 200, 50, speed = 10, updatedAt = now),
+                task("down275a", TransferType.DOWNLOAD, TransferState.RUNNING, 300, 150, speed = 20, updatedAt = now),
+                task("stale275a", TransferType.DOWNLOAD, TransferState.RUNNING, 100, 10, speed = 99, updatedAt = now - 60_000),
                 task("queued", TransferType.UPLOAD, TransferState.QUEUED, 100, 0)
             ),
             paused = listOf(task("paused", TransferType.DOWNLOAD, TransferState.PAUSED, 100, 40)),
@@ -111,12 +111,25 @@ class TransferBubbleLogicTest {
             completedTotal = 2,
             loading = false
         )
+        // vc275: speed is truth-engine byte deltas, never the
+        // stored column. Baseline one second earlier, then the
+        // same rows advanced by their speed.
+        summarizeTransfers(
+            state.copy(
+                active = listOf(
+                    task("up275a", TransferType.UPLOAD, TransferState.RUNNING, 200, 40, updatedAt = now - 1_000),
+                    task("down275a", TransferType.DOWNLOAD, TransferState.RUNNING, 300, 130, updatedAt = now - 1_000),
+                    task("stale275a", TransferType.DOWNLOAD, TransferState.RUNNING, 100, 10, updatedAt = now - 60_000)
+                )
+            ),
+            now - 1_000
+        )
         val summary = summarizeTransfers(state, now)
         assertTrue(summary.hasUnfinishedWork)
         assertEquals(1, summary.uploadingActive)
         assertEquals(2, summary.downloadingActive)
         assertEquals(10L, summary.uploadingSpeedBytesPerSecond)
-        // The stale running task contributes 0 speed, exactly like the Transfers screen.
+        // The stale running task contributes 0 speed (bytes frozen).
         assertEquals(20L, summary.downloadingSpeedBytesPerSecond)
         assertEquals(1, summary.queuedCount)
         assertEquals(1, summary.pausedCount)
@@ -139,8 +152,8 @@ class TransferBubbleLogicTest {
         val now = 100_000L
         val state = TransfersUiState(
             active = listOf(
-                task("arch", TransferType.ARCHIVE_DOWNLOAD, TransferState.RUNNING, 400, 100, speed = 30, updatedAt = now),
-                task("up", TransferType.UPLOAD, TransferState.RUNNING, 200, 50, speed = 10, updatedAt = now)
+                task("arch275b", TransferType.ARCHIVE_DOWNLOAD, TransferState.RUNNING, 400, 100, speed = 30, updatedAt = now),
+                task("up275b", TransferType.UPLOAD, TransferState.RUNNING, 200, 50, speed = 10, updatedAt = now)
             ),
             completed = listOf(
                 task("archDone", TransferType.ARCHIVE_DOWNLOAD, TransferState.COMPLETED, 900, 900),
@@ -150,6 +163,15 @@ class TransferBubbleLogicTest {
             pausedTotal = 0,
             completedTotal = 2,
             loading = false
+        )
+        summarizeTransfers(
+            state.copy(
+                active = listOf(
+                    task("arch275b", TransferType.ARCHIVE_DOWNLOAD, TransferState.RUNNING, 400, 70, updatedAt = now - 1_000),
+                    task("up275b", TransferType.UPLOAD, TransferState.RUNNING, 200, 40, updatedAt = now - 1_000)
+                )
+            ),
+            now - 1_000
         )
         val summary = summarizeTransfers(state, now)
         assertEquals(1, summary.downloadingActive)
