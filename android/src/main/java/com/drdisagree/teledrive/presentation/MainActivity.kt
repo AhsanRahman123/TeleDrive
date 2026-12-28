@@ -1167,8 +1167,10 @@ internal fun islandTransferWords(
     if (summary.uploadingActive > 0 || up > 0) {
         append(
             when {
+                summary.anyFinishing -> "Finishing upload…"
                 up > 0 -> "Uploading ${islandSpeed(up)}"
                 summary.preparingCount > 0 -> "Preparing upload…"
+                summary.stageLabel != null -> summary.stageLabel
                 else -> "Uploading…"
             }
         )
@@ -1176,8 +1178,14 @@ internal fun islandTransferWords(
     if (summary.downloadingActive > 0 || down > 0) {
         if (isNotEmpty()) append("  \u00b7  ")
         append(
-            if (down > 0) "Downloading ${islandSpeed(down)}"
-            else "Downloading…"
+            when {
+                summary.anyFinishing &&
+                    summary.uploadingActive == 0 ->
+                    "Finishing download…"
+                down > 0 ->
+                    "Downloading ${islandSpeed(down)}"
+                else -> "Downloading…"
+            }
         )
     }
     if (isEmpty()) {
