@@ -128,27 +128,29 @@ class NotificationVc275UiTest {
             "cmd statusbar expand-notifications"
         ).close()
         Thread.sleep(1_200)
-        val collapsed = File(dir, "10-notification-collapsed.png")
-        device.takeScreenshot(collapsed)
+        // Shade opens with the notification expanded; tap its
+        // chevron to collapse it for the collapsed proof, then
+        // expand again. Guardian: 10/11 were identical.
+        val expanded = File(dir, "11-notification-expanded.png")
+        device.takeScreenshot(expanded)
         val titleObject = device.findObject(
             androidx.test.uiautomator.By.textContains("Uploading 41%")
         )
         assertTrue(
-            "collapsed shade shows the transfer title",
+            "shade shows the transfer title",
             titleObject != null
         )
-        if (titleObject != null) {
-            val bounds = titleObject.visibleBounds
-            device.swipe(
-                bounds.centerX(), bounds.centerY(),
-                bounds.centerX(), bounds.centerY() + 400, 20
-            )
-        } else {
-            device.swipe(width / 2, 500, width / 2, 900, 20)
-        }
+        val bounds = titleObject!!.visibleBounds
+        device.click(width - 110, bounds.top - 90)
         Thread.sleep(800)
-        val expanded = File(dir, "11-notification-expanded.png")
-        device.takeScreenshot(expanded)
+        val collapsed = File(dir, "10-notification-collapsed.png")
+        device.takeScreenshot(collapsed)
+        assertTrue(
+            "collapsed form hides the actions",
+            device.findObject(
+                androidx.test.uiautomator.By.textContains("PAUSE ALL")
+            ) == null
+        )
         assertTrue(
             "collapsed and expanded shade shots must differ",
             !collapsed.readBytes().contentEquals(expanded.readBytes())

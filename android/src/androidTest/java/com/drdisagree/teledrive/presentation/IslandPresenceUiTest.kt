@@ -340,7 +340,7 @@ class IslandPresenceUiTest {
             (intervalsMs.size * 95 / 100)
                 .coerceAtMost(intervalsMs.size - 1)
         ]
-        val dir = File("/sdcard/Pictures/vc275-evidence")
+        val dir = File("/sdcard/Download/vc275-evidence")
         dir.mkdirs()
         File(dir, "12-dot-morph-frames.txt").writeText(
             "dot-morph frame timing (emulator, Note 45)\n" +
