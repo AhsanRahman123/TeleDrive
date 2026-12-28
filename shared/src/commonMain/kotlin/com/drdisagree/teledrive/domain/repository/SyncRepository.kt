@@ -2,12 +2,20 @@ package com.drdisagree.teledrive.domain.repository
 
 import com.drdisagree.teledrive.core.common.AppResult
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 interface SyncRepository {
 
     val syncing: Flow<Boolean>
 
     val indexedSoFar: Flow<Int>
+
+    /**
+     * vc275 (Note 6): count of files a complete sync moved to
+     * Trash because their Telegram message is gone. The UI
+     * announces it; nothing vanishes silently anymore.
+     */
+    val removalNotices: Flow<Int> get() = emptyFlow()
 
     /**
      * Safe after a local wipe: rows whose message vanished become local-only, missing documents are

@@ -253,7 +253,8 @@ interface TransferDao {
     @Query(
         """UPDATE transfers SET transferredBytes = MAX(transferredBytes, :transferred),
            updatedAt = :updatedAt
-           WHERE id = :id AND state = 'RUNNING'"""
+           WHERE id = :id AND state = 'RUNNING'
+             AND transferredBytes < :transferred"""
     )
     suspend fun updateTransferredBytes(id: String, transferred: Long, updatedAt: Long)
 

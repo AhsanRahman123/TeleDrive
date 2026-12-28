@@ -30,13 +30,12 @@ import com.drdisagree.teledrive.data.repository.TransferRepositoryImpl
 import com.drdisagree.teledrive.domain.model.BackupState
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.TransferState
+import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.domain.model.TransferTotals
 import com.drdisagree.teledrive.domain.model.TransferType
 import com.drdisagree.teledrive.domain.model.UserPreferences
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.domain.usecase.ValidateUploadUseCase
-import com.drdisagree.teledrive.presentation.island.IslandTransferTruth
-import com.drdisagree.teledrive.presentation.island.MonotonicTransferPercent
 import com.drdisagree.teledrive.presentation.platform.isUploadPickerHidden
 import com.drdisagree.teledrive.presentation.transfers.TransferProgressSession
 import com.drdisagree.teledrive.testing.FakeTransferDao
@@ -526,32 +525,62 @@ class Vc273TransfersTest {
 
     @Test
     fun `speed truth is windowed and honest when bytes stop`() {
-        val truth = IslandTransferTruth()
-        assertEquals(0L, truth.update(0, 0))
-        // Recomposition-fast samples claim nothing yet.
-        assertEquals(0L, truth.update(10_000, 16))
-        assertEquals(0L, truth.update(20_000, 32))
-        // First full window: 500 KB in 500 ms = 1 MB/s.
-        assertEquals(1_000_000L, truth.update(500_000, 500))
-        // Steady flow keeps a steady readout.
-        val steady = truth.update(1_000_000, 1_000)
-        assertTrue("steady $steady", steady in 900_000..1_100_000)
+        // vc275: IslandTransferTruth deleted; the one truth
+        // engine carries the same intent for every surface.
+        val engine = TransferTruthEngine()
+        fun row(bytes: Long, at: Long) = TransferTask(
+            id = "a", type = TransferType.UPLOAD, fileId = "a",
+            displayName = "f", sizeBytes = 10_000_000L,
+            transferredBytes = bytes, state = TransferState.RUNNING,
+            priority = 0, errorMessage = null,
+            speedBytesPerSecond = 0L, createdAt = 0L,
+            updatedAt = at, completedAt = null
+        )
+        assertEquals(
+            0L,
+            engine.update(listOf(row(0, 0)), 0, 1, 0)
+                .aggregateSpeedBytesPerSecond
+        )
+        val moving = engine.update(
+            listOf(row(1_000_000, 1_000)), 0, 1, 1_000
+        )
+        assertTrue(moving.aggregateSpeedBytesPerSecond > 0L)
         // Bytes stop: after the stale window, speed is 0.
-        truth.update(1_000_000, 1_500)
-        assertEquals(0L, truth.update(1_000_000, 2_600))
+        val frozen = engine.update(
+            listOf(row(1_000_000, 1_000)), 0, 1, 3_600
+        )
+        assertEquals(0L, frozen.aggregateSpeedBytesPerSecond)
     }
 
     @Test
     fun `percent never walks backwards when a second batch lands`() {
-        val monotonic = MonotonicTransferPercent()
-        assertEquals(0.32f, monotonic.update(0.32f, true), 0.0001f)
-        // Second batch grows the total: raw drops, display holds.
-        assertEquals(0.32f, monotonic.update(0.18f, true), 0.0001f)
-        assertEquals(0.32f, monotonic.update(0.25f, true), 0.0001f)
-        assertEquals(0.40f, monotonic.update(0.40f, true), 0.0001f)
+        // vc275: MonotonicTransferPercent deleted; the truth
+        // engine's single latch carries the intent.
+        val engine = TransferTruthEngine()
+        fun row(id: String, bytes: Long) = TransferTask(
+            id = id, type = TransferType.UPLOAD, fileId = id,
+            displayName = "f", sizeBytes = 1_000L,
+            transferredBytes = bytes, state = TransferState.RUNNING,
+            priority = 0, errorMessage = null,
+            speedBytesPerSecond = 0L, createdAt = 0L,
+            updatedAt = 0L, completedAt = null
+        )
+        assertEquals(
+            80,
+            engine.update(listOf(row("a", 800)), 0, 1, 0)
+                .aggregatePercent
+        )
+        val grown = engine.update(
+            listOf(row("a", 800), row("b", 0)), 0, 2, 1_000
+        )
+        assertTrue(grown.aggregatePercent >= 80)
         // Idle resets for the next batch.
-        monotonic.update(0f, false)
-        assertEquals(0.05f, monotonic.update(0.05f, true), 0.0001f)
+        engine.update(emptyList(), 2, 0, 2_000)
+        assertEquals(
+            5,
+            engine.update(listOf(row("c", 50)), 0, 1, 3_000)
+                .aggregatePercent
+        )
     }
 
     @Test
@@ -632,8 +661,9 @@ class Vc273TransfersTest {
         assertTrue(content.title.contains("Uploading 41%"))
         assertTrue(content.text.contains("screen-20261227.mp4"))
         assertTrue(content.text.contains("193.0 MB of 460.0 MB"))
-        assertTrue(content.text.contains("/s"))
-        assertTrue(content.text.contains("left"))
+        // vc275: speed + ETA live in the title (collapsed form).
+        assertTrue(content.title.contains("/s"))
+        assertTrue(content.title.contains("left"))
         assertTrue(content.text.contains("2 running"))
     }
 

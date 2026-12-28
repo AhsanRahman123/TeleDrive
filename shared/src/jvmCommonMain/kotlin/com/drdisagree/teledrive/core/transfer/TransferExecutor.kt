@@ -19,6 +19,7 @@ import com.drdisagree.teledrive.core.telegram.TelegramDownloadEvent
 import com.drdisagree.teledrive.core.telegram.TelegramException
 import com.drdisagree.teledrive.core.telegram.TelegramLimits
 import com.drdisagree.teledrive.core.telegram.TelegramUploadEvent
+import com.drdisagree.teledrive.core.telegram.UploadWaitReason
 import com.drdisagree.teledrive.data.local.dao.BackupDao
 import com.drdisagree.teledrive.data.local.dao.FileDao
 import com.drdisagree.teledrive.data.local.dao.FilePartDao
@@ -416,6 +417,9 @@ class TransferExecutor(
         val writeGate = ProgressWriteGate()
         val stallWatchdog = StallWatchdog()
         var tickerStarted = false
+        var lastWaitReason: UploadWaitReason? = null
+        var stageIsWaiting = false
+        var stageIsFinishing = false
 
         return try {
             var outcome: TransferOutcome =
@@ -429,20 +433,53 @@ class TransferExecutor(
                 thumbnailPath = previewPath
             ).failWhenIdle(transfer.id, messages.uploadStalled) { event ->
                 // vc274: repeated same-byte progress is not life.
-                true to if (event is TelegramUploadEvent.Progress) {
-                    stallWatchdog.madeProgress(event.transferredBytes)
-                } else {
-                    true
+                // vc275: a CHANGED waiting reason is life (the wait
+                // is progressing through named states); the same
+                // reason repeated is not, so a zero-byte wait is
+                // bounded by the watchdog.
+                true to when (event) {
+                    is TelegramUploadEvent.Progress ->
+                        stallWatchdog.madeProgress(event.transferredBytes)
+                    is TelegramUploadEvent.Waiting -> {
+                        val changed = event.reason != lastWaitReason
+                        lastWaitReason = event.reason
+                        changed
+                    }
+                    else -> true
                 }
             }.collect { event ->
                 currentCoroutineContext().ensureActive()
                 when (event) {
                     is TelegramUploadEvent.Started -> {
-                        // vc260: preparation is over and the send is
-                        // issued; until the first byte lands the row
-                        // honestly reads "Waiting for Telegram…".
+                        // vc275: Started no longer clears the stage
+                        // to a generic label; until the first byte
+                        // lands the row reads the named wait.
+                        if (!tickerStarted) {
+                            stageIsWaiting = true
+                            transferDao.setStage(
+                                transfer.id,
+                                TransferStage.WAITING_TELEGRAM,
+                                System.currentTimeMillis()
+                            )
+                        }
+                    }
+                    is TelegramUploadEvent.Waiting -> {
+                        val stage = when (event.reason) {
+                            is UploadWaitReason.QueuedInTelegram ->
+                                TransferStage.WAITING_TELEGRAM
+                            is UploadWaitReason.Connecting ->
+                                TransferStage.CONNECTING
+                            is UploadWaitReason.FloodWait ->
+                                TransferStage.FLOOD_WAIT
+                            is UploadWaitReason.SendingMessage ->
+                                TransferStage.FINISHING
+                            is UploadWaitReason.Finishing ->
+                                TransferStage.FINISHING
+                        }
+                        stageIsWaiting = stage != TransferStage.FINISHING
+                        stageIsFinishing = stage == TransferStage.FINISHING
                         transferDao.setStage(
-                            transfer.id, null, System.currentTimeMillis()
+                            transfer.id, stage, System.currentTimeMillis()
                         )
                     }
                     is TelegramUploadEvent.Progress -> {
@@ -450,7 +487,6 @@ class TransferExecutor(
                         if (!tickerStarted) {
                             ticker.start(event.transferredBytes, now)
                             tickerStarted = true
-                            transferDao.setStage(transfer.id, null, now)
                             transferDao.updateProgress(
                                 transfer.id, event.transferredBytes, 0L, now
                             )
@@ -478,6 +514,24 @@ class TransferExecutor(
                                         "total=$uploadSize bytesPerSecond=$speed"
                                 )
                             }
+                        }
+                        // vc275: stage clears on the first byte;
+                        // at full bytes it latches FINISHING so a
+                        // restart mid-finishing reads the same.
+                        if (uploadSize > 0L &&
+                            event.transferredBytes >= uploadSize &&
+                            !stageIsFinishing
+                        ) {
+                            stageIsFinishing = true
+                            stageIsWaiting = false
+                            transferDao.setStage(
+                                transfer.id, TransferStage.FINISHING, now
+                            )
+                        } else if (event.transferredBytes > 0L &&
+                            stageIsWaiting
+                        ) {
+                            stageIsWaiting = false
+                            transferDao.setStage(transfer.id, null, now)
                         }
                         checkControl(transfer.id)
                     }

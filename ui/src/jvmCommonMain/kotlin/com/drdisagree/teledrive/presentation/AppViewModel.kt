@@ -52,6 +52,9 @@ class AppViewModel(
     private val _driveMissing = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val driveMissing = _driveMissing.asSharedFlow()
 
+    /** vc275 (Note 6): sync prune-to-Trash announcements. */
+    val removalNotices = syncRepository.removalNotices
+
     private val _pendingUpdate = MutableStateFlow<AppRelease?>(null)
     val pendingUpdate: StateFlow<AppRelease?> = _pendingUpdate.asStateFlow()
 

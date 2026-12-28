@@ -144,7 +144,12 @@ import com.drdisagree.teledrive.presentation.preview.parkedSurface
 import com.drdisagree.teledrive.presentation.transfers.MiniPlayerPresence
 import com.drdisagree.teledrive.presentation.island.IslandAppearance
 import com.drdisagree.teledrive.presentation.island.islandColors
-import com.drdisagree.teledrive.presentation.island.IslandTransferTruth
+import com.drdisagree.teledrive.presentation.island.IslandPresence
+import com.drdisagree.teledrive.presentation.island.IslandPresenceInput
+import com.drdisagree.teledrive.presentation.island.IslandPresenceSurface
+import com.drdisagree.teledrive.presentation.island.islandAutoPopTriggered
+import com.drdisagree.teledrive.presentation.island.resolveIslandPresence
+import com.drdisagree.teledrive.presentation.transfers.IslandOverlayPresence
 import com.drdisagree.teledrive.presentation.island.islandDisplayName
 import com.drdisagree.teledrive.presentation.island.IslandSettings
 import com.drdisagree.teledrive.presentation.island.IslandSettingsStore
@@ -431,8 +436,14 @@ class MainActivity : FragmentActivity() {
                         androidx.compose.ui.platform.LocalConfiguration
                             .current.orientation ==
                             Configuration.ORIENTATION_LANDSCAPE
-                    val islandHiddenBySetting =
-                        islandLandscape && islandSettings.hideInLandscape
+                    // vc275 (Notes 40+44): hideInLandscape and the
+                    // activity toggles govern auto surfaces, never
+                    // dot existence. The dot is always there in
+                    // the main UI (post-onboarding), landscape
+                    // included; latest explicit order wins over
+                    // the older toggle.
+                    val islandHiddenBySetting = false
+                    @Suppress("UNUSED_EXPRESSION") islandLandscape
                     val miniVisible = parkedSurfaceNow == ParkedSurface.MINI_BAR &&
                         islandSettings.mediaActivityEnabled &&
                         !backgroundPlaybackController.miniBarHidden &&
@@ -469,15 +480,46 @@ class MainActivity : FragmentActivity() {
                     // reserves NOTHING and publishes no
                     // presence (the old code left the shared
                     // 54dp padding behind).
-                    val islandPresent = !islandHiddenBySetting &&
-                        (miniVisible || miniShowPillVisible ||
-                            transferIslandVisible)
+                    // vc275: MiniPlayerPresence keeps its exact
+                    // meaning (pill/card showing, NOT dot) for
+                    // bottom lift; IslandOverlayPresence means
+                    // the host is composed (always post-
+                    // onboarding) and suppresses the old bubble.
+                    val islandPresent = miniVisible ||
+                        transferIslandVisible
                     LaunchedEffect(islandPresent) {
                         MiniPlayerPresence.setVisible(islandPresent)
                     }
-                    DisposableEffect(Unit) {
-                        onDispose { MiniPlayerPresence.setVisible(false) }
+                    val islandHostPresent = appPrefs.onboardingComplete
+                    LaunchedEffect(islandHostPresent) {
+                        IslandOverlayPresence
+                            .setVisible(islandHostPresent)
                     }
+                    DisposableEffect(Unit) {
+                        onDispose {
+                            MiniPlayerPresence.setVisible(false)
+                            IslandOverlayPresence.setVisible(false)
+                        }
+                    }
+                    val islandPresence = resolveIslandPresence(
+                        IslandPresenceInput(
+                            mediaPillVisible = miniVisible,
+                            mediaHiddenToDot = miniShowPillVisible,
+                            transferLive = transferIslandVisible,
+                            transferDoneFlash = false,
+                            userHidToDot = false,
+                            lastHiddenSurface = when {
+                                miniShowPillVisible ->
+                                    IslandPresenceSurface.MEDIA
+                                transferIslandVisible ->
+                                    IslandPresenceSurface.TRANSFERS
+                                else -> null
+                            },
+                            fullPlayerOpen =
+                                backgroundPlaybackController
+                                    .fullPlayerFileId != null
+                        )
+                    )
                     // vc271 slice 3 + guardian fix: RESERVED
                     // SPACE, one owner (this shell). The shared
                     // TeleDriveApp 54dp padding is gone.
@@ -489,17 +531,21 @@ class MainActivity : FragmentActivity() {
                         dampingRatio = islandSettings.dampingRatio,
                         stiffness = islandSettings.stiffness,
                         island = {
-                                if (miniShowPillVisible) {
-                                    MiniPlayerShowPill(
-                                        controller =
-                                            backgroundPlaybackController,
-                                        navVisible = false
-                                    )
-                                }
-                                if (!miniVisible &&
-                                    !miniShowPillVisible &&
-                                    backgroundPlaybackController
-                                        .fullPlayerFileId == null
+                                // vc275: total branch selection.
+                                // Exactly one of media pill/card,
+                                // transfer pill/card, red dot —
+                                // the transfer host is ALWAYS
+                                // composed when media is not, so
+                                // its summary collection can never
+                                // be gated by its own visibility
+                                // (the Note 44 circular gate).
+                                if (!appPrefs.onboardingComplete) {
+                                    // Named exception: no dot on
+                                    // onboarding/login.
+                                } else if (
+                                    islandPresence.presence !=
+                                        IslandPresence.MEDIA ||
+                                    parkedPlayback == null
                                 ) {
                                     TransferIslandWithSummary(
                                         isOnTransfers =
@@ -511,12 +557,15 @@ class MainActivity : FragmentActivity() {
                                         },
                                         onVisibleChange = { visible ->
                                             transferIslandVisible = visible
+                                        },
+                                        mediaHiddenToDot =
+                                            miniShowPillVisible,
+                                        onShowMedia = {
+                                            backgroundPlaybackController
+                                                .showMiniBar()
                                         }
                                     )
-                                }
-                                if (miniVisible &&
-                                    parkedPlayback != null
-                                ) {
+                                } else {
                                     IslandPlayerWithTransfers(
                                         isOnTransfers =
                                             islandOnTransfers,
@@ -596,7 +645,12 @@ internal fun IslandReservedShell(
     // under the floating island like Material Island.
     Box(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) { content() }
-        if (!hidden && islandPresent) {
+        // vc275: the shell always composes its island box;
+        // content decides dot vs pill vs card. islandPresent /
+        // hidden are presence outputs now, not composition gates.
+        @Suppress("UNUSED_EXPRESSION") islandPresent
+        @Suppress("UNUSED_EXPRESSION") hidden
+        if (true) {
             val statusTop = WindowInsets.statusBars
                 .asPaddingValues().calculateTopPadding()
             val cutout = WindowInsets.displayCutout
@@ -706,8 +760,34 @@ internal fun IslandSurface(
             ),
             label = "island-pill-pressed"
         )
+    // vc275 (Note 45): dot-anchored morph. The surface grows
+    // out of the red dot itself: same top-centre anchor, spring
+    // scale from dot size, progress already live on first frame
+    // (summary is collected by the always-composed host).
+    // Reduced motion = instant. Shrink back is the dot's own
+    // scale-in at the same anchor.
+    val entranceScale = remember {
+        Animatable(if (reducedMotion) 1f else 0.35f)
+    }
+    LaunchedEffect(Unit) {
+        if (!reducedMotion) {
+            entranceScale.animateTo(
+                1f,
+                spring(
+                    dampingRatio = settings.dampingRatio,
+                    stiffness = settings.stiffness
+                )
+            )
+        }
+    }
     Box(
         modifier = modifier
+            .graphicsLayer {
+                scaleX = entranceScale.value
+                scaleY = entranceScale.value
+                transformOrigin =
+                    androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
+            }
             .shadow(
                 elevation = 6.dp,
                 shape = shape,
@@ -1134,7 +1214,9 @@ internal fun TransferIsland(
     onOpenTransfers: () -> Unit,
     modifier: Modifier = Modifier,
     onVisibleChange: (Boolean) -> Unit = {},
-    isOnTransfers: Boolean = false
+    isOnTransfers: Boolean = false,
+    mediaHiddenToDot: Boolean = false,
+    onShowMedia: () -> Unit = {}
 ) {
     val islandSettings by IslandSettingsStore.settings
         .collectAsStateWithLifecycle()
@@ -1142,6 +1224,9 @@ internal fun TransferIsland(
     var lastCompleted by remember { mutableIntStateOf(-1) }
     var expanded by remember { mutableStateOf(false) }
     var hiddenBySwipe by remember { mutableStateOf(false) }
+    // vc275: idle dot tap expands the idle card; never a dead tap.
+    var showIdleCard by remember { mutableStateOf(false) }
+    var idleCustomizeOpen by remember { mutableStateOf(false) }
     // Auto-pop collapses after 4s only if untouched; a
     // finger on the card holds it open.
     var popInteracted by remember { mutableStateOf(false) }
@@ -1165,15 +1250,36 @@ internal fun TransferIsland(
     // at first compose auto-pops expanded once, exactly like
     // a new batch rising while the island is composed.
     var lastBadge by remember { mutableIntStateOf(0) }
-    LaunchedEffect(summary.badgeCount) {
-        if (summary.badgeCount > lastBadge) {
+    var lastLive by remember { mutableStateOf(false) }
+    var lastLeft by remember { mutableIntStateOf(0) }
+    LaunchedEffect(
+        summary.badgeCount,
+        summary.hasUnfinishedWork,
+        summary.counts.overall.left
+    ) {
+        // vc275 Note 40: one rising-edge trigger (live, badge or
+        // left rising), respecting his transfers-activity toggle.
+        // Cold start with work live pops once (last* start at 0).
+        if (islandAutoPopTriggered(
+                previousLive = lastLive,
+                live = summary.hasUnfinishedWork,
+                previousBadge = lastBadge,
+                badge = summary.badgeCount,
+                previousLeft = lastLeft,
+                left = summary.counts.overall.left,
+                enabled = islandSettings.transfersActivityEnabled
+            )
+        ) {
             hiddenBySwipe = false
+            showIdleCard = false
             expanded = true
             popInteracted = false
             kotlinx.coroutines.delay(4_000L)
             if (!popInteracted) expanded = false
         }
         lastBadge = summary.badgeCount
+        lastLive = summary.hasUnfinishedWork
+        lastLeft = summary.counts.overall.left
     }
     LaunchedEffect(summary.hasUnfinishedWork) {
         if (!summary.hasUnfinishedWork) expanded = false
@@ -1184,16 +1290,38 @@ internal fun TransferIsland(
     DisposableEffect(Unit) {
         onDispose { onVisibleChange(false) }
     }
-    if (!visible) return
-    // vc273: percent never walks backwards when a second
-    // batch grows the total mid-run.
-    val monotonic = remember {
-        com.drdisagree.teledrive.presentation.island
-            .MonotonicTransferPercent()
+    if (!visible && !showIdleCard) {
+        // vc275 (Notes 44+45): the red dot floor. Tiny, static,
+        // ignorable, always there; tap reveals the last hidden
+        // surface or the idle card. Morph grows from this same
+        // top-centre anchor (IslandSurface entrance scale).
+        IslandDot(
+            modifier = modifier,
+            contentDescription = when {
+                summary.hasUnfinishedWork ->
+                    "Show island, ${summary.badgeCount} transfers left"
+                mediaHiddenToDot -> "Show island, music paused"
+                else -> "Show island"
+            },
+            onTap = {
+                when {
+                    hiddenBySwipe && summary.hasUnfinishedWork -> {
+                        hiddenBySwipe = false
+                        expanded = true
+                        popInteracted = true
+                    }
+                    mediaHiddenToDot -> onShowMedia()
+                    else -> {
+                        showIdleCard = true
+                        expanded = true
+                    }
+                }
+            }
+        )
+        return
     }
-    val progress = monotonic.update(
-        islandTransferProgress(summary), summary.hasUnfinishedWork
-    )
+    // vc275: percent from the truth engine's single latch.
+    val progress = islandTransferProgress(summary)
     val colors = islandColors(islandSettings)
     val fg = ComposeColor(colors.text)
     val accent = ComposeColor(colors.buttons)
@@ -1321,10 +1449,11 @@ internal fun TransferIsland(
                         .testTag("transfer-island-header")
                 ) {
                     Text(
-                        text = if (summary.hasUnfinishedWork) {
-                            "Transfers  ${(progress * 100).toInt()}%"
-                        } else {
-                            "Transfers done"
+                        text = when {
+                            summary.hasUnfinishedWork ->
+                                "Transfers  ${(progress * 100).toInt()}%"
+                            showIdleCard -> "Island"
+                            else -> "Transfers done"
                         },
                         style = MaterialTheme.typography.titleMedium,
                         color = fg,
@@ -1336,6 +1465,8 @@ internal fun TransferIsland(
                         onClick = {
                             popInteracted = true
                             expanded = false
+                            showIdleCard = false
+                            idleCustomizeOpen = false
                         },
                         modifier = Modifier.size(40.dp)
                             .testTag("transfer-island-collapse")
@@ -1345,6 +1476,38 @@ internal fun TransferIsland(
                             contentDescription = "Collapse transfers island",
                             tint = fg
                         )
+                    }
+                }
+                if (showIdleCard && !summary.hasUnfinishedWork) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "No transfers running",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = fg,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = if (idleCustomizeOpen) {
+                            "Hide customize"
+                        } else {
+                            "Customize island"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = fg,
+                        modifier = Modifier
+                            .clip(
+                                androidx.compose.foundation.shape
+                                    .RoundedCornerShape(50.dp)
+                            )
+                            .clickable {
+                                idleCustomizeOpen = !idleCustomizeOpen
+                            }
+                            .padding(horizontal = 18.dp, vertical = 10.dp)
+                            .testTag("island-idle-customize")
+                    )
+                    if (idleCustomizeOpen) {
+                        IslandCustomizePanel()
                     }
                 }
                 if (summary.hasUnfinishedWork) {
@@ -1436,20 +1599,20 @@ internal fun islandBytes(bytes: Long): String =
 internal fun islandEta(totalSeconds: Long): String =
     com.drdisagree.teledrive.core.transfer.formatEta(totalSeconds)
 
-internal fun islandSpeed(bytesPerSecond: Long): String = when {
-    bytesPerSecond >= 1_000_000 ->
-        "%.1f MB/s".format(bytesPerSecond / 1_000_000.0)
-    bytesPerSecond >= 1_000 ->
-        "%.0f KB/s".format(bytesPerSecond / 1_000.0)
-    else -> "$bytesPerSecond B/s"
-}
+internal fun islandSpeed(bytesPerSecond: Long): String =
+    // vc275: binary units everywhere, same formatter as row and
+    // notification (the decimal island speed is deleted).
+    com.drdisagree.teledrive.core.transfer
+        .formatBytes(bytesPerSecond) + "/s"
 
 @Composable
 internal fun TransferIslandWithSummary(
     onOpenTransfers: () -> Unit,
     modifier: Modifier = Modifier,
     onVisibleChange: (Boolean) -> Unit = {},
-    isOnTransfers: Boolean = false
+    isOnTransfers: Boolean = false,
+    mediaHiddenToDot: Boolean = false,
+    onShowMedia: () -> Unit = {}
 ) {
     val viewModel: com.drdisagree.teledrive.presentation.transfers
         .TransfersViewModel = org.koin.compose.viewmodel.koinViewModel()
@@ -1464,26 +1627,17 @@ internal fun TransferIslandWithSummary(
             kotlinx.coroutines.delay(1_000L)
         }
     }
-    val rawSummary = com.drdisagree.teledrive.presentation.transfers
+    // vc275: summarizeTransfers renders the truth snapshot.
+    val summary = com.drdisagree.teledrive.presentation.transfers
         .summarizeTransfers(state, nowMillis, counts)
-    val truthUp = remember { IslandTransferTruth() }
-    val truthDown = remember { IslandTransferTruth() }
-    val summary = rawSummary.copy(
-        uploadingSpeedBytesPerSecond = truthUp.update(
-            rawSummary.uploadingTransferredBytes +
-                rawSummary.uploadingBatchCompletedBytes, nowMillis
-        ),
-        downloadingSpeedBytesPerSecond = truthDown.update(
-            rawSummary.downloadingTransferredBytes +
-                rawSummary.downloadingBatchCompletedBytes, nowMillis
-        )
-    )
     TransferIsland(
         summary = summary,
         onOpenTransfers = onOpenTransfers,
         modifier = modifier,
         onVisibleChange = onVisibleChange,
-        isOnTransfers = isOnTransfers
+        isOnTransfers = isOnTransfers,
+        mediaHiddenToDot = mediaHiddenToDot,
+        onShowMedia = onShowMedia
     )
 }
 
@@ -1511,25 +1665,14 @@ internal fun IslandPlayerWithTransfers(
             kotlinx.coroutines.delay(1_000L)
         }
     }
-    val rawSummary = com.drdisagree.teledrive.presentation.transfers
+    val summary = com.drdisagree.teledrive.presentation.transfers
         .summarizeTransfers(state, nowMillis, counts)
-    val truthUp = remember { IslandTransferTruth() }
-    val truthDown = remember { IslandTransferTruth() }
     IslandPlayer(
         controller = controller,
         playerStyle = playerStyle,
         onOpen = onOpen,
         modifier = modifier,
-        transferSummary = rawSummary.copy(
-            uploadingSpeedBytesPerSecond = truthUp.update(
-                rawSummary.uploadingTransferredBytes +
-                    rawSummary.uploadingBatchCompletedBytes, nowMillis
-            ),
-            downloadingSpeedBytesPerSecond = truthDown.update(
-                rawSummary.downloadingTransferredBytes +
-                    rawSummary.downloadingBatchCompletedBytes, nowMillis
-            )
-        ),
+        transferSummary = summary,
         onOpenTransfers = onOpenTransfers,
         isOnTransfers = isOnTransfers
     )
@@ -3658,6 +3801,72 @@ private fun IslandEqBars() {
  * pill at the island's top spot. Playback
  * never stopped; tapping brings the bar back exactly as it was.
  */
+/**
+ * vc275 (Notes 44+45): the always-present red dot. 10dp visual
+ * + small chevron-down (standing dot+arrow rule) inside a 48dp
+ * tap target, circular clip, no shadow, pressed tint clipped to
+ * the circle (never a rectangular box). Static at idle: no
+ * pulse, no badge, nothing demanding attention.
+ */
+@Composable
+internal fun IslandDot(
+    modifier: Modifier = Modifier,
+    contentDescription: String = "Show island",
+    onTap: () -> Unit
+) {
+    val colors = islandColors(
+        IslandSettingsStore.settings.collectAsStateWithLifecycle().value
+    )
+    val reducedMotion = LocalReducedMotion.current
+    val entranceScale = remember {
+        Animatable(if (reducedMotion) 1f else 0.35f)
+    }
+    LaunchedEffect(Unit) {
+        if (!reducedMotion) {
+            entranceScale.animateTo(
+                1f,
+                spring(dampingRatio = 0.8f, stiffness = 380f)
+            )
+        }
+    }
+    Box(
+        modifier = modifier
+            .size(IslandHiddenDot.TAP_DP.dp)
+            .graphicsLayer {
+                scaleX = entranceScale.value
+                scaleY = entranceScale.value
+                transformOrigin =
+                    androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
+            }
+            .clip(androidx.compose.foundation.shape.CircleShape)
+            .clickable { onTap() }
+            .semantics { this.contentDescription = contentDescription }
+            .testTag("island-hidden-dot"),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(IslandHiddenDot.VISUAL_DP.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(ComposeColor(colors.dot))
+                    .border(
+                        1.dp,
+                        ComposeColor(colors.outline),
+                        androidx.compose.foundation.shape.CircleShape
+                    )
+                    .testTag("island-hidden-dot-visual")
+            )
+            Icon(
+                imageVector = Icons.Filled.KeyboardArrowDown,
+                contentDescription = null,
+                tint = ComposeColor(colors.dot),
+                modifier = Modifier.size(12.dp)
+            )
+        }
+    }
+}
+
 @Composable
 internal fun MiniPlayerShowPill(
     controller: com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController,

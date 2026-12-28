@@ -36,7 +36,9 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -72,6 +74,11 @@ class SyncRepositoryImpl(
 
     private val _indexedSoFar = MutableStateFlow(0)
     override val indexedSoFar: Flow<Int> = _indexedSoFar
+
+    private val _removalNotices =
+        MutableSharedFlow<Int>(extraBufferCapacity = 4)
+    override val removalNotices: Flow<Int> =
+        _removalNotices.asSharedFlow()
     private val syncMutex = Mutex()
     private val captionRepairsQueued = mutableSetOf<String>()
 
@@ -452,8 +459,8 @@ class SyncRepositoryImpl(
     /**
      * vc259: a row whose message is proven gone from the channel
      * (permanent delete seen live, or a complete full scan that no
-     * longer sees it) leaves every list — folder, counts, filters,
-     * Trash. The old partition kept rows with a local copy as
+     * longer sees it) leaves its folder, counts and filters
+     * (vc275: into Trash, recoverable — see detach). The old partition kept rows with a local copy as
      * detached local rows, so a trashed-then-deleted README with a
      * working copy stayed in its folder forever (5 items shown,
      * channel had 4). Only the database row goes; the file on disk
@@ -461,11 +468,32 @@ class SyncRepositoryImpl(
      * yet, so they can never be in this set.
      */
     private suspend fun detach(stale: List<FileEntity>): Int {
-        if (stale.isEmpty()) return 0
+        // vc275 (Note 6): never hard-delete silently. A row whose
+        // message a complete scan no longer sees leaves its folder
+        // (vc259 guarantee kept) by moving to Trash with its
+        // pre-trash folder recorded, so it is recoverable and
+        // restorable, and a removal notice is announced. Rows
+        // already in Trash stay there untouched (no repeat notice
+        // on every sync). Every pruned row is logged so the next
+        // vanish is provable from the log alone.
+        val live = stale.filter { it.trashedAt == null }
+        if (live.isEmpty()) return 0
+        val now = System.currentTimeMillis()
         database.inImmediateTransaction {
-            fileDao.deleteByIds(stale.map { it.id })
+            live.map { it.id }.chunked(400).forEach { batch ->
+                fileDao.moveToTrash(batch, now)
+            }
         }
-        return stale.size
+        live.forEach { entity ->
+            SafeLog.w(
+                TAG,
+                "Sync prune to Trash: id=${entity.id} " +
+                    "name=${entity.name} messageId=${entity.messageId} " +
+                    "chatId=${entity.chatId} folderId=${entity.folderId}"
+            )
+        }
+        _removalNotices.tryEmit(live.size)
+        return live.size
     }
 
     /**

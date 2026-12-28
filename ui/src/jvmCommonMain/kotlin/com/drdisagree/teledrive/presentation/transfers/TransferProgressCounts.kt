@@ -269,7 +269,16 @@ enum class RunningProgressLabel {
      * vc260: send issued (preparation done) but Telegram has not moved
      * a byte yet — TDLib's own queue, not local work and not a stall.
      */
-    WAITING_FOR_TELEGRAM
+    WAITING_FOR_TELEGRAM,
+
+    /** vc275: Telegram reconnecting; starts by itself. */
+    CONNECTING,
+
+    /** vc275: Telegram asked us to wait (flood wait). */
+    FLOOD_WAIT,
+
+    /** vc275: all bytes sent; finishing, stable, no speed. */
+    FINISHING
 }
 
 /**
@@ -294,8 +303,22 @@ fun runningProgressLabel(
     noRecentAfterMs: Long = 15_000L,
     stage: TransferStage? = null
 ): RunningProgressLabel = when {
+    // vc275: stage-first, so the label cannot disagree with the
+    // executor's truth. Finishing latches: full bytes or the
+    // persisted FINISHING stage never flips back to Running.
+    state == TransferState.RUNNING &&
+        (stage == TransferStage.FINISHING ||
+            (sizeBytes > 0 && transferredBytes >= sizeBytes)) ->
+        RunningProgressLabel.FINISHING
     state == TransferState.RUNNING && stage == TransferStage.PREPARING ->
         RunningProgressLabel.PREPARING
+    state == TransferState.RUNNING &&
+        stage == TransferStage.WAITING_TELEGRAM ->
+        RunningProgressLabel.WAITING_FOR_TELEGRAM
+    state == TransferState.RUNNING && stage == TransferStage.CONNECTING ->
+        RunningProgressLabel.CONNECTING
+    state == TransferState.RUNNING && stage == TransferStage.FLOOD_WAIT ->
+        RunningProgressLabel.FLOOD_WAIT
     isFinishingUpload(type, state, transferredBytes, sizeBytes, updatedAt, nowMillis) ->
         RunningProgressLabel.FINISHING_UPLOAD
     state == TransferState.RUNNING && stage == null &&

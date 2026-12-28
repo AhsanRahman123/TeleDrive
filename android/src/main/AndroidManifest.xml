@@ -119,6 +119,10 @@
             android:name=".core.media.ArchiveThumbnailActionReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".core.transfer.TransferActionReceiver"
+            android:exported="false" />
+
         <!-- vc258: media playback foreground service — keeps audio
              playing (and its notification controls alive) when the
              app is backgrounded; without it the cached process was

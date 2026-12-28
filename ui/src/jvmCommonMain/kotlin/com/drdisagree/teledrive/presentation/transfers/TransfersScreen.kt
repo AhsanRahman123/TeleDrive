@@ -86,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.drdisagree.teledrive.core.telegram.TelegramClient
+import com.drdisagree.teledrive.core.transfer.TransferTruthEngine
 import com.drdisagree.teledrive.domain.model.TransferSection
 import com.drdisagree.teledrive.domain.model.TransferStage
 import com.drdisagree.teledrive.domain.model.TransferState
@@ -420,19 +421,13 @@ fun TransfersScreen(
             )
             return@Scaffold
         }
-        val visibleActive = state.active.map { transfer ->
-            // TDLib may leave a job in RUNNING while it is waiting for a native download
-            // resource. Never keep displaying the last non-zero rate once progress stops.
-            if (
-                transfer.state == TransferState.RUNNING &&
-                transfer.speedBytesPerSecond > 0L &&
-                speedClock - transfer.updatedAt > SPEED_STALE_AFTER_MS
-            ) {
-                transfer.copy(speedBytesPerSecond = 0L)
-            } else {
-                transfer
-            }
-        }
+        // vc275: speed truth (incl. decay when bytes stop) comes
+        // from TransferTruthEngine in each row; the 1 s clock
+        // read here keeps rows recomposing so decay is visible
+        // even when the DB goes quiet.
+        val truthNowMillis = speedClock
+        @Suppress("UNUSED_EXPRESSION") truthNowMillis
+        val visibleActive = state.active
         // vc189 Note 17 §5.3: header counts come from row states alone —
         // the old 5 s staleness split flipped RUNNING rows running↔waiting
         // every second (the 0/4/5/6 flicker) and hard-coded "downloading"
@@ -1316,10 +1311,24 @@ private fun failedSectionTitle(failed: List<TransferTask>): String {
     }
 }
 
-private const val SPEED_STALE_AFTER_MS = 5_000L
-
 @Composable
 private fun transferRate(transfer: TransferTask): String {
+    // vc275: one truth. Finishing/waiting phases carry no speed;
+    // a frozen row decays to no speed on the engine's clock.
+    val truth = TransferTruthEngine.shared
+        .updateRow(transfer, System.currentTimeMillis())
+    when (truth.phase) {
+        com.drdisagree.teledrive.core.transfer.TransferPhase.FINISHING ->
+            return "Finishing…"
+        com.drdisagree.teledrive.core.transfer.TransferPhase
+            .WAITING_TELEGRAM ->
+            return "Waiting for Telegram"
+        com.drdisagree.teledrive.core.transfer.TransferPhase.CONNECTING ->
+            return "Reconnecting…"
+        com.drdisagree.teledrive.core.transfer.TransferPhase.FLOOD_WAIT ->
+            return "Waiting — Telegram asked us to wait"
+        else -> Unit
+    }
     val stage = transfer.stage
     if (stage != null) {
         return stringResource(
@@ -1328,12 +1337,17 @@ private fun transferRate(transfer: TransferTask): String {
                 TransferStage.SEALING -> Res.string.transfer_stage_sealing
                 TransferStage.JOINING -> Res.string.transfer_stage_joining
                 TransferStage.VERIFYING -> Res.string.transfer_stage_verifying
+                else -> Res.string.transfer_stage_preparing
             }
         )
     }
-    if (transfer.state != TransferState.RUNNING || transfer.speedBytesPerSecond <= 0) return ""
-    val speed = Formatters.speed(transfer.speedBytesPerSecond)
-    val eta = transfer.etaSeconds?.let { Formatters.eta(it) } ?: return speed
+    if (transfer.state != TransferState.RUNNING ||
+        truth.speedBytesPerSecond <= 0
+    ) {
+        return ""
+    }
+    val speed = Formatters.speed(truth.speedBytesPerSecond)
+    val eta = truth.etaSeconds?.let { Formatters.eta(it) } ?: return speed
     return "$speed · $eta"
 }
 
@@ -1441,6 +1455,42 @@ private fun TransferRow(
                                         stage = transfer.stage
                                     ) == RunningProgressLabel.PREPARING ->
                                         "Preparing this file on the phone…"
+                                    runningProgressLabel(
+                                        type = transfer.type,
+                                        state = transfer.state,
+                                        transferredBytes = transfer.transferredBytes,
+                                        sizeBytes = transfer.sizeBytes,
+                                        updatedAt = transfer.updatedAt,
+                                        nowMillis = System.currentTimeMillis(),
+                                        stage = transfer.stage
+                                    ) == RunningProgressLabel.FINISHING ->
+                                        if (transfer.type == TransferType.DOWNLOAD ||
+                                            transfer.type == TransferType.RESTORE
+                                        ) {
+                                            "Finishing download…"
+                                        } else {
+                                            "Finishing upload…"
+                                        }
+                                    runningProgressLabel(
+                                        type = transfer.type,
+                                        state = transfer.state,
+                                        transferredBytes = transfer.transferredBytes,
+                                        sizeBytes = transfer.sizeBytes,
+                                        updatedAt = transfer.updatedAt,
+                                        nowMillis = System.currentTimeMillis(),
+                                        stage = transfer.stage
+                                    ) == RunningProgressLabel.CONNECTING ->
+                                        "Telegram is reconnecting — this file will start by itself"
+                                    runningProgressLabel(
+                                        type = transfer.type,
+                                        state = transfer.state,
+                                        transferredBytes = transfer.transferredBytes,
+                                        sizeBytes = transfer.sizeBytes,
+                                        updatedAt = transfer.updatedAt,
+                                        nowMillis = System.currentTimeMillis(),
+                                        stage = transfer.stage
+                                    ) == RunningProgressLabel.FLOOD_WAIT ->
+                                        "Telegram asked us to wait — then this file sends"
                                     runningProgressLabel(
                                         type = transfer.type,
                                         state = transfer.state,

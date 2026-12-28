@@ -46,7 +46,7 @@ class AppNotifications(
     fun notifyTransferFinished(title: String, message: String) {
         if (!hasPermission()) return
         createChannels()
-        val notification = NotificationCompat.Builder(context, CHANNEL_TRANSFERS)
+        val notification = NotificationCompat.Builder(context, CHANNEL_TRANSFERS_DONE)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(sanitizeNotificationText(message))
@@ -327,17 +327,51 @@ class AppNotifications(
         }
     }
 
+    /** vc275 (Note 12): Pause/Resume/Cancel actions for the live
+     * transfer notification (LocalSend parity). */
+    fun transferActionIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(
+            context,
+            com.drdisagree.teledrive.core.transfer
+                .TransferActionReceiver::class.java
+        ).setAction(action)
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     fun createChannels() {
         val manager = NotificationManagerCompat.from(context)
+        // vc275 (Note 12): importance cannot be raised on the old
+        // LOW channel (it filed the live notification under
+        // SILENT/minimised: "Uploading 2% · 2%"), so live and done
+        // move to DEFAULT channels with the same visible name;
+        // the builder stays silent + only-alert-once so updates
+        // never ping. The old channel is deleted after migration.
         manager.createNotificationChannel(
             NotificationChannel(
-                CHANNEL_TRANSFERS,
+                CHANNEL_TRANSFERS_LIVE,
                 context.getString(R.string.notification_channel_transfers),
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = context.getString(R.string.notification_channel_transfers_desc)
+                setSound(null, null)
+                enableVibration(false)
+            }
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_TRANSFERS_DONE,
+                context.getString(R.string.notification_channel_transfers),
+                NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = context.getString(R.string.notification_channel_transfers_desc)
             }
         )
+        manager.deleteNotificationChannel(CHANNEL_TRANSFERS)
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_BACKUP,
@@ -382,6 +416,17 @@ class AppNotifications(
         private const val REQUEST_UPDATE = 4
         private const val REQUEST_SKIP = 5
         const val CHANNEL_TRANSFERS = "transfers"
+        const val CHANNEL_TRANSFERS_LIVE = "transfers_live"
+        const val CHANNEL_TRANSFERS_DONE = "transfers_done"
+        const val ACTION_TRANSFER_PAUSE_ALL =
+            "com.drdisagree.teledrive.TRANSFERS_PAUSE_ALL"
+        const val ACTION_TRANSFER_RESUME_ALL =
+            "com.drdisagree.teledrive.TRANSFERS_RESUME_ALL"
+        const val ACTION_TRANSFER_CANCEL_ALL =
+            "com.drdisagree.teledrive.TRANSFERS_CANCEL_ALL"
+        const val REQUEST_TRANSFER_PAUSE = 21
+        const val REQUEST_TRANSFER_RESUME = 22
+        const val REQUEST_TRANSFER_CANCEL = 23
         const val CHANNEL_BACKUP = "backup"
         const val CHANNEL_FAILURES = "failures"
         const val CHANNEL_UPDATES = "updates"

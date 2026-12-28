@@ -88,6 +88,14 @@ class TdLibTelegramClient(
     )
     private val ownWrites = OwnWrites()
 
+    /**
+     * vc275: live preliminary-upload sessions, value = bytes are
+     * moving. Lets a waiting row say how many other files are
+     * sending first instead of a generic wait.
+     */
+    private val uploadSessions =
+        java.util.concurrent.ConcurrentHashMap<Any, Boolean>()
+
     override suspend fun start(credentials: TelegramCredentials) {
         clientMutex.withLock {
             this.credentials = credentials
@@ -1018,147 +1026,390 @@ class TdLibTelegramClient(
         caption: String,
         thumbnailPath: String?
     ): Flow<TelegramUploadEvent> = callbackFlow<TelegramUploadEvent> {
-        // vc274 hotfix: direct send restored (vc272 shape). The
-        // vc273 two-phase PreliminaryUploadFile -> SendMessage
-        // (InputFileId) flow could drop UpdateMessageSendSucceeded
-        // when it arrived before pendingMessageId completed, so a
-        // 463 MB upload sat RUNNING at 100% forever. Here the
-        // collector awaits pendingMessageId before matching, so
-        // no ordering can drop completion. Trade-off: byte
-        // movement is serial per chat again until preliminary
-        // upload is re-landed with order-safe matching.
+        // vc275 (Note 5): preliminary lane re-landed order-safe.
+        // Bytes move first via PreliminaryUploadFile (parallel per
+        // file, size-band priority so a small file is never
+        // starved behind a big one), then the message is sent
+        // with InputFileId once bytes are up. Both vc273 hang
+        // defects are designed out by UploadSessionMatcher:
+        // terminal/progress updates are buffered and replayed
+        // after registration (no dropped completion), and
+        // readiness is judged by uploadedSize >= size, never by
+        // waiting for isUploadingCompleted (TDLib sets that only
+        // after the file is sent). One inbox coroutine owns the
+        // matcher; no plain vars are shared across coroutines.
+        // The vc274 changed-bytes stall watchdog in the executor
+        // is untouched and bounds every wait, zero-byte included.
         val thumbnail = thumbnailPath?.let {
             TdApi.InputThumbnail(TdApi.InputFileLocal(it), THUMBNAIL_EDGE, THUMBNAIL_EDGE)
         }
-        val content = TdApi.InputMessageDocument(
-            TdApi.InputFileLocal(localPath),
-            thumbnail,
-            true,
-            TdApi.FormattedText(caption, emptyArray())
+        val matcher = UploadSessionMatcher<RemoteDocument?>(chatId)
+        val inbox = Channel<UploadMatcherEvent<RemoteDocument?>>(
+            Channel.UNLIMITED
         )
-        var finished = false
-        var sentMessageId: Long
-        var progressLogged = false
         val subscribed = CompletableDeferred<Unit>()
-        val pendingMessageId = CompletableDeferred<Long>()
-        val pendingFile = CompletableDeferred<Int?>()
+        val ready = CompletableDeferred<Unit>()
+        val fallback = CompletableDeferred<Unit>()
 
-        val job = launch {
-            updates.onSubscription { subscribed.complete(Unit) }.collect { update ->
-                val pendingId = pendingMessageId.await()
-                val pendingFileId = pendingFile.await()
-                when (update) {
-                    is TdApi.UpdateFile -> {
-                        if (pendingFileId != null && update.file.id == pendingFileId) {
-                            val total = update.file.size.takeIf { it > 0 }
-                                ?: update.file.expectedSize
-                            if (!progressLogged) {
+        @Volatile var finished = false
+        @Volatile var sentMessageId = 0L
+        @Volatile var preliminaryFileId: Int? = null
+        @Volatile var lastUploadedBytes = 0L
+        var progressLogged = false
+        val sessionKey = Any()
+        uploadSessions[sessionKey] = false
+
+        fun aheadCount(): Int =
+            uploadSessions.entries.count { it.key !== sessionKey && it.value }
+
+        val consumer = launch {
+            for (event in inbox) {
+                for (effect in matcher.onEvent(event)) {
+                    when (effect) {
+                        is UploadMatcherEffect.Progress -> {
+                            lastUploadedBytes = effect.transferredBytes
+                            if (effect.transferredBytes > 0L) {
+                                uploadSessions[sessionKey] = true
+                            }
+                            if (!progressLogged &&
+                                effect.transferredBytes > 0L
+                            ) {
                                 progressLogged = true
                                 SafeLog.d(
                                     TAG,
-                                    "Upload progress started: file=$fileName " +
-                                        "messageId=$pendingId " +
-                                        "uploaded=${update.file.remote?.uploadedSize ?: 0} " +
-                                        "total=$total"
+                                    "Upload progress started: " +
+                                        "file=$fileName " +
+                                        "uploaded=${effect.transferredBytes} " +
+                                        "total=${effect.totalBytes}"
                                 )
                             }
                             trySend(
                                 TelegramUploadEvent.Progress(
-                                    update.file.remote?.uploadedSize ?: 0,
-                                    total
+                                    effect.transferredBytes,
+                                    effect.totalBytes
                                 )
                             )
                         }
-                    }
-
-                    is TdApi.UpdateMessageSendSucceeded -> {
-                        if (update.oldMessageId == pendingId) {
-                            sentMessageId = update.message.id
-                            val document = update.message.toRemoteDocument()
+                        is UploadMatcherEffect.Ready -> ready.complete(Unit)
+                        is UploadMatcherEffect.Completed -> {
+                            finished = true
+                            val document = effect.payload
                             if (document != null) {
-                                finished = true
                                 SafeLog.d(
                                     TAG,
                                     "Upload completed: file=$fileName " +
-                                        "messageId=${update.message.id} " +
-                                        "(temporary id $pendingId)"
+                                        "messageId=${document.messageId}"
                                 )
-                                trySend(TelegramUploadEvent.Completed(document))
+                                trySend(
+                                    TelegramUploadEvent.Completed(document)
+                                )
                                 close()
                             } else {
-                                finished = true
                                 SafeLog.w(
                                     TAG,
-                                    "Upload failed: file=$fileName sent message " +
-                                        "${update.message.id} is not a document"
+                                    "Upload failed: file=$fileName sent " +
+                                        "message is not a document"
                                 )
                                 close(
-                                    TelegramException(500, "Sent message is not a document")
+                                    TelegramException(
+                                        500, "Sent message is not a document"
+                                    )
                                 )
                             }
-                        } else {
-                            SafeLog.d(
-                                TAG,
-                                "Upload observed send-succeeded for another message: " +
-                                    "file=$fileName oldMessageId=${update.oldMessageId} " +
-                                    "newMessageId=${update.message.id} (waiting on $pendingId)"
-                            )
                         }
-                    }
-
-                    is TdApi.UpdateMessageSendFailed -> {
-                        if (update.oldMessageId == pendingId) {
+                        is UploadMatcherEffect.Failed -> {
                             finished = true
                             SafeLog.w(
                                 TAG,
-                                "Upload send failed: file=$fileName messageId=$pendingId " +
-                                    "error=${update.error.code}: ${update.error.message}"
+                                "Upload send failed: file=$fileName " +
+                                    "error=${effect.code}: ${effect.message}"
                             )
                             close(
-                                TelegramException.from(update.error.code, update.error.message)
+                                TelegramException.from(
+                                    effect.code, effect.message
+                                )
                             )
-                        } else {
-                            SafeLog.d(
-                                TAG,
-                                "Upload observed send-failure for another message: " +
-                                    "file=$fileName oldMessageId=${update.oldMessageId} " +
-                                    "error=${update.error.code} (waiting on $pendingId)"
-                            )
+                        }
+                        is UploadMatcherEffect.FallbackDirect ->
+                            fallback.complete(Unit)
+                        is UploadMatcherEffect.CancelPreliminary ->
+                            client?.send(
+                                TdApi.CancelPreliminaryUploadFile(
+                                    effect.fileId
+                                )
+                            ) { }
+                        is UploadMatcherEffect.DeleteMessage ->
+                            client?.send(
+                                TdApi.DeleteMessages(
+                                    chatId,
+                                    longArrayOf(effect.messageId),
+                                    true
+                                )
+                            ) { }
+                        is UploadMatcherEffect.DeleteLanded ->
+                            client?.send(
+                                TdApi.DeleteMessages(
+                                    chatId,
+                                    longArrayOf(effect.messageId),
+                                    true
+                                )
+                            ) { }
+                        is UploadMatcherEffect.Canceled -> {
+                            finished = true
+                            close()
                         }
                     }
                 }
             }
         }
 
+        val collector = launch {
+            updates.onSubscription { subscribed.complete(Unit) }
+                .collect { update ->
+                    when (update) {
+                        is TdApi.UpdateFile -> {
+                            val total = update.file.size
+                                .takeIf { it > 0 }
+                                ?: update.file.expectedSize
+                            inbox.trySend(
+                                UploadMatcherEvent.FileProgress(
+                                    fileId = update.file.id,
+                                    uploadedBytes =
+                                        update.file.remote
+                                            ?.uploadedSize ?: 0L,
+                                    totalBytes = total,
+                                    isUploadingCompleted =
+                                        update.file.remote
+                                            ?.isUploadingCompleted == true
+                                )
+                            )
+                        }
+                        is TdApi.UpdateMessageSendSucceeded ->
+                            inbox.trySend(
+                                UploadMatcherEvent.SendSucceeded(
+                                    chatId = update.message.chatId,
+                                    oldMessageId = update.oldMessageId,
+                                    newMessageId = update.message.id,
+                                    payload =
+                                        update.message.toRemoteDocument()
+                                )
+                            )
+                        is TdApi.UpdateMessageSendFailed ->
+                            inbox.trySend(
+                                UploadMatcherEvent.SendFailed(
+                                    chatId = update.message.chatId,
+                                    oldMessageId = update.oldMessageId,
+                                    code = update.error.code,
+                                    message = update.error.message
+                                )
+                            )
+                    }
+                }
+        }
+
+        // vc275: while bytes are not moving, name the wait from
+        // what the app actually knows (connection state, how many
+        // other uploads are moving first). A changed reason is
+        // life for the watchdog; the same reason is not.
+        val waitReporter = launch {
+            var lastReason: UploadWaitReason? = null
+            while (!ready.isCompleted && lastUploadedBytes == 0L) {
+                val reason: UploadWaitReason =
+                    if (_connectionState.value !=
+                        TelegramConnectionState.READY
+                    ) {
+                        UploadWaitReason.Connecting
+                    } else {
+                        UploadWaitReason.QueuedInTelegram(aheadCount())
+                    }
+                if (reason != lastReason) {
+                    lastReason = reason
+                    trySend(TelegramUploadEvent.Waiting(reason))
+                }
+                delay(5_000L.milliseconds)
+            }
+        }
+
+        // vc275: if progress goes quiet near full size, recheck
+        // the file once in a while so a sparse final UpdateFile
+        // cannot strand readiness (Defect B family).
+        val rechecker = launch {
+            while (!ready.isCompleted) {
+                delay(30_000L.milliseconds)
+                val fileId = preliminaryFileId ?: continue
+                if (ready.isCompleted) break
+                val current = runCatching {
+                    send(TdApi.GetFile(fileId))
+                }.getOrNull() ?: continue
+                inbox.trySend(
+                    UploadMatcherEvent.FileProgress(
+                        fileId = current.id,
+                        uploadedBytes =
+                            current.remote?.uploadedSize ?: 0L,
+                        totalBytes = current.size.takeIf { it > 0 }
+                            ?: current.expectedSize,
+                        isUploadingCompleted =
+                            current.remote?.isUploadingCompleted == true
+                    )
+                )
+            }
+        }
+
         subscribed.await()
+        val sizeBytes = runCatching { File(localPath).length() }
+            .getOrDefault(-1L)
+        val priority = com.drdisagree.teledrive.core.transfer
+            .UploadPriority.tdlibPriority(sizeBytes)
         SafeLog.d(
             TAG,
-            "Upload send issued: chatId=$chatId file=$fileName " +
-                "size=${runCatching { File(localPath).length() }.getOrNull() ?: -1} " +
-                "mime=$mimeType"
+            "Upload issued: chatId=$chatId file=$fileName " +
+                "size=$sizeBytes mime=$mimeType priority=$priority " +
+                "connection=${_connectionState.value} " +
+                "ahead=${aheadCount()}"
         )
+
+        val preliminary = if (sizeBytes == 0L) {
+            null
+        } else {
+            try {
+                send(
+                    TdApi.PreliminaryUploadFile(
+                        TdApi.InputFileLocal(localPath),
+                        TdApi.FileTypeDocument(),
+                        priority
+                    )
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: TelegramException) {
+                // Refused before any byte/message exists: direct
+                // send through the same matcher cannot duplicate.
+                SafeLog.w(
+                    TAG,
+                    "Preliminary upload refused for $fileName " +
+                        "(${error.code}: ${error.message}); " +
+                        "direct send fallback"
+                )
+                inbox.trySend(UploadMatcherEvent.PreliminaryRefused)
+                fallback.await()
+                null
+            }
+        }
+
+        val content = if (preliminary != null) {
+            preliminaryFileId = preliminary.id
+            inbox.trySend(
+                UploadMatcherEvent.PreliminaryRegistered(
+                    preliminary.id, sizeBytes
+                )
+            )
+            trySend(TelegramUploadEvent.Started(0L))
+            // Cached-file case: bytes may already be up with no
+            // further UpdateFile coming.
+            val current = runCatching {
+                send(TdApi.GetFile(preliminary.id))
+            }.getOrNull()
+            if (current != null) {
+                inbox.trySend(
+                    UploadMatcherEvent.FileProgress(
+                        fileId = current.id,
+                        uploadedBytes =
+                            current.remote?.uploadedSize ?: 0L,
+                        totalBytes = current.size.takeIf { it > 0 }
+                            ?: current.expectedSize,
+                        isUploadingCompleted =
+                            current.remote?.isUploadingCompleted == true
+                    )
+                )
+            }
+            ready.await()
+            SafeLog.d(
+                TAG,
+                "Upload bytes ready: file=$fileName " +
+                    "tdlibFileId=${preliminary.id} size=$sizeBytes"
+            )
+            val floodSeconds = pacer.floodWaitSeconds
+            if (floodSeconds > 0) {
+                trySend(
+                    TelegramUploadEvent.Waiting(
+                        UploadWaitReason.FloodWait(floodSeconds.toLong())
+                    )
+                )
+            } else {
+                trySend(
+                    TelegramUploadEvent.Waiting(
+                        UploadWaitReason.Finishing
+                    )
+                )
+            }
+            TdApi.InputMessageDocument(
+                TdApi.InputFileId(preliminary.id),
+                thumbnail,
+                true,
+                TdApi.FormattedText(caption, emptyArray())
+            )
+        } else {
+            TdApi.InputMessageDocument(
+                TdApi.InputFileLocal(localPath),
+                thumbnail,
+                true,
+                TdApi.FormattedText(caption, emptyArray())
+            )
+        }
+
         val pending: TdApi.Message =
             paced { send(TdApi.SendMessage(chatId, null, null, null, null, content)) }
         sentMessageId = pending.id
-        val pendingFileId =
-            (pending.content as? TdApi.MessageDocument)?.document?.document?.id
-        pendingFile.complete(pendingFileId)
-        pendingMessageId.complete(pending.id)
+        if (preliminary == null) {
+            // Direct send (zero-byte or refused fallback): progress
+            // arrives under the pending message's file id.
+            val pendingFileId =
+                (pending.content as? TdApi.MessageDocument)
+                    ?.document?.document?.id
+            if (pendingFileId != null) {
+                preliminaryFileId = pendingFileId
+                inbox.trySend(
+                    UploadMatcherEvent.PreliminaryRegistered(
+                        pendingFileId, sizeBytes
+                    )
+                )
+            }
+            trySend(TelegramUploadEvent.Started(pending.id))
+        }
+        // Registration is just another inbox event: a terminal
+        // update that already arrived is replayed by the matcher.
+        inbox.trySend(
+            UploadMatcherEvent.MessageRegistered(pending.id)
+        )
         SafeLog.d(
             TAG,
-            "Upload send accepted: file=$fileName messageId=${pending.id} " +
+            "Upload send accepted: file=$fileName " +
+                "messageId=${pending.id} " +
                 "sendingState=${pending.sendingState?.javaClass?.simpleName ?: "sent"} " +
-                "content=${pending.content?.javaClass?.simpleName} " +
-                "tdlibFileId=$pendingFileId"
+                "tdlibFileId=$preliminaryFileId"
         )
-        trySend(TelegramUploadEvent.Started(pending.id))
 
         awaitClose {
-            job.cancel()
+            uploadSessions.remove(sessionKey)
+            waitReporter.cancel()
+            rechecker.cancel()
+            collector.cancel()
+            consumer.cancel()
+            inbox.close()
             if (!finished) {
-                client?.send(
-                    TdApi.DeleteMessages(chatId, longArrayOf(sentMessageId), true)
-                ) { }
+                if (sentMessageId != 0L) {
+                    client?.send(
+                        TdApi.DeleteMessages(
+                            chatId, longArrayOf(sentMessageId), true
+                        )
+                    ) { }
+                } else {
+                    preliminaryFileId?.let { fileId ->
+                        client?.send(
+                            TdApi.CancelPreliminaryUploadFile(fileId)
+                        ) { }
+                    }
+                }
             }
         }
     }.buffer(capacity = 64)

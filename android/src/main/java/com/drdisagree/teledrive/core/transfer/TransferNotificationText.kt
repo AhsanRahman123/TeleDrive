@@ -14,9 +14,20 @@ data class TransferNotificationContent(
     val title: String,
     val text: String,
     val bigText: String,
-    val percent: Int
+    val percent: Int,
+    /** vc275: "3 of 12" or empty — never a duplicated percent. */
+    val subText: String = ""
 )
 
+/**
+ * vc275 (Note 12): collapsed form carries the essentials in the
+ * TITLE (LocalSend shape): "Uploading 42% · 8.4 MB/s · 32s left",
+ * "Finishing upload… · 100%", "Uploading 0% · waiting for
+ * Telegram" (no fake speed). Text carries filename, done/total
+ * size, done/total counts, running/waiting. Percent appears once.
+ * Speed/ETA/percent come from TransferTruthEngine via the worker,
+ * the same snapshot row and island render.
+ */
 fun transferNotificationContent(
     uploading: Boolean,
     downloading: Boolean,
@@ -27,9 +38,13 @@ fun transferNotificationContent(
     runningCount: Int,
     queuedCount: Int,
     doneCount: Int,
-    totalCount: Int
+    totalCount: Int,
+    finishing: Boolean = false,
+    waitingReason: String? = null,
+    percentOverride: Int? = null,
+    etaSeconds: Long? = null
 ): TransferNotificationContent {
-    val percent = if (totalBytes > 0L) {
+    val percent = percentOverride ?: if (totalBytes > 0L) {
         (doneBytes.coerceIn(0L, totalBytes) * 100L / totalBytes).toInt()
     } else {
         0
@@ -39,23 +54,34 @@ fun transferNotificationContent(
         uploading -> "Uploading"
         else -> "Downloading"
     }
-    val title = if (totalCount > 1) {
-        "$verb $percent% · $doneCount of $totalCount done"
-    } else {
-        "$verb $percent%"
-    }
     val remaining = (totalBytes - doneBytes).coerceAtLeast(0L)
-    val eta = if (speedBytesPerSecond > 0L && remaining > 0L) {
-        formatEta((remaining + speedBytesPerSecond - 1L) / speedBytesPerSecond)
+    val eta = etaSeconds ?: if (speedBytesPerSecond > 0L && remaining > 0L) {
+        (remaining + speedBytesPerSecond - 1L) / speedBytesPerSecond
     } else {
         null
     }
+    val title = when {
+        finishing -> {
+            val what = when {
+                uploading && downloading -> "Finishing transfers…"
+                uploading -> "Finishing upload…"
+                else -> "Finishing download…"
+            }
+            "$what · $percent%"
+        }
+        waitingReason != null && speedBytesPerSecond <= 0L ->
+            "$verb $percent% · $waitingReason"
+        else -> buildString {
+            append("$verb $percent%")
+            if (speedBytesPerSecond > 0L) {
+                append(" · ${formatBytes(speedBytesPerSecond)}/s")
+            }
+            if (eta != null) append(" · ${formatEta(eta)} left")
+        }
+    }
     val detail = buildString {
         append("${formatBytes(doneBytes)} of ${formatBytes(totalBytes)}")
-        if (speedBytesPerSecond > 0L) {
-            append(" · ${formatBytes(speedBytesPerSecond)}/s")
-        }
-        if (eta != null) append(" · $eta left")
+        if (totalCount > 1) append(" · $doneCount of $totalCount done")
         if (runningCount > 0) append(" · $runningCount running")
         if (queuedCount > 0) append(" · $queuedCount waiting")
     }
@@ -68,7 +94,8 @@ fun transferNotificationContent(
         title = title,
         text = text,
         bigText = text,
-        percent = percent
+        percent = percent,
+        subText = if (totalCount > 1) "$doneCount of $totalCount" else ""
     )
 }
 

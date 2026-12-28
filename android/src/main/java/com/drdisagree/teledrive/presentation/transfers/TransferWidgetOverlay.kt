@@ -108,6 +108,18 @@ fun TransferWidgetOverlay(
     store: AndroidTransferBubbleStore,
     onOpenTransfers: () -> Unit = {}
 ) {
+    // vc275 (Notes 40+44): one island. While the island host is
+    // composed in the main UI (always, dot included) the old
+    // bubble/strip never returns as a second surface.
+    val islandHostPresent by com.drdisagree.teledrive.presentation
+        .transfers.IslandOverlayPresence.visible.collectAsState()
+    if (islandHostPresent) {
+        DisposableEffect(Unit) {
+            TransferBubblePresence.setPresent(false)
+            onDispose { }
+        }
+        return
+    }
     val enabled by store.enabled.collectAsState()
     val loaded by store.loaded.collectAsState()
     // Lists reserve dock clearance from the widget's presence,

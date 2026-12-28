@@ -180,3 +180,76 @@ object IslandSliderOwnership {
     fun bodySwipeAllowed(gestureStartMillis: Long): Boolean =
         ownership.bodySwipeAllowed(gestureStartMillis)
 }
+
+/**
+ * vc275 (Notes 40+44+45): island presence is a TOTAL function.
+ * Exactly one of {media pill/card, transfer pill/card, red dot}
+ * is always rendered in the main UI; the dot is the floor state
+ * (tiny, ignorable, tap reveals), never nothing. Pure logic; the
+ * host in MainActivity renders the result and owns auto-pop.
+ */
+enum class IslandPresence { DOT, MEDIA, TRANSFERS, DONE_FLASH }
+
+enum class IslandPresenceSurface { MEDIA, TRANSFERS, IDLE }
+
+data class IslandPresenceInput(
+    val mediaPillVisible: Boolean,
+    val mediaHiddenToDot: Boolean,
+    val transferLive: Boolean,
+    val transferDoneFlash: Boolean,
+    val userHidToDot: Boolean,
+    val lastHiddenSurface: IslandPresenceSurface?,
+    val fullPlayerOpen: Boolean
+)
+
+data class IslandPresenceResolution(
+    val presence: IslandPresence,
+    /** What a dot tap reveals; never a dead tap. */
+    val dotTapTarget: IslandPresenceSurface
+)
+
+fun resolveIslandPresence(
+    input: IslandPresenceInput
+): IslandPresenceResolution {
+    val presence = when {
+        // Full player suppresses the media pill only; it never
+        // suppresses the dot or a transfer auto-pop.
+        input.mediaPillVisible && !input.fullPlayerOpen ->
+            IslandPresence.MEDIA
+        input.transferLive && !input.userHidToDot ->
+            IslandPresence.TRANSFERS
+        input.transferDoneFlash && !input.userHidToDot ->
+            IslandPresence.DONE_FLASH
+        else -> IslandPresence.DOT
+    }
+    val dotTapTarget = when {
+        input.mediaHiddenToDot &&
+            input.lastHiddenSurface == IslandPresenceSurface.MEDIA ->
+            IslandPresenceSurface.MEDIA
+        input.transferLive &&
+            input.lastHiddenSurface == IslandPresenceSurface.TRANSFERS ->
+            IslandPresenceSurface.TRANSFERS
+        input.mediaHiddenToDot && !input.transferLive ->
+            IslandPresenceSurface.MEDIA
+        input.transferLive -> IslandPresenceSurface.TRANSFERS
+        else -> IslandPresenceSurface.IDLE
+    }
+    return IslandPresenceResolution(presence, dotTapTarget)
+}
+
+/**
+ * vc275 Note 40: one rising-edge auto-pop trigger. Badge alone
+ * misses paused-only batches; live alone misses a second batch
+ * added while one is live; progress-only emissions never pop.
+ */
+fun islandAutoPopTriggered(
+    previousLive: Boolean,
+    live: Boolean,
+    previousBadge: Int,
+    badge: Int,
+    previousLeft: Int,
+    left: Int,
+    enabled: Boolean
+): Boolean = enabled && live && (
+    !previousLive || badge > previousBadge || left > previousLeft
+    )

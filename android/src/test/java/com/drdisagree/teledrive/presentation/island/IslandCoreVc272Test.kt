@@ -35,12 +35,37 @@ class IslandCoreVc272Test {
         assertTrue(s.cardMarginDp >= 10f)
     }
     @Test fun speedFromByteDeltasOnly() {
-        val truth = IslandTransferTruth()
-        assertEquals(0L, truth.update(0L, 0L))
-        assertEquals(1_000_000L, truth.update(1_000_000L, 1_000L))
-        // Frozen bytes: after 1.5s speed must be 0, never claimed.
-        assertEquals(0L, truth.update(1_000_000L, 3_000L))
-        assertTrue(truth.update(2_000_000L, 4_000L) > 0L)
+        // vc275: speed truth lives in TransferTruthEngine.
+        val engine =
+            com.drdisagree.teledrive.core.transfer.TransferTruthEngine()
+        fun row(bytes: Long, at: Long) =
+            com.drdisagree.teledrive.domain.model.TransferTask(
+                id = "a",
+                type = com.drdisagree.teledrive.domain.model
+                    .TransferType.UPLOAD,
+                fileId = "a", displayName = "f",
+                sizeBytes = 10_000_000L, transferredBytes = bytes,
+                state = com.drdisagree.teledrive.domain.model
+                    .TransferState.RUNNING,
+                priority = 0, errorMessage = null,
+                speedBytesPerSecond = 0L, createdAt = 0L,
+                updatedAt = at, completedAt = null
+            )
+        assertEquals(
+            0L,
+            engine.update(listOf(row(0, 0)), 0, 1, 0)
+                .aggregateSpeedBytesPerSecond
+        )
+        assertTrue(
+            engine.update(listOf(row(1_000_000, 1_000)), 0, 1, 1_000)
+                .aggregateSpeedBytesPerSecond > 0L
+        )
+        // Frozen bytes: speed must be 0, never claimed.
+        assertEquals(
+            0L,
+            engine.update(listOf(row(1_000_000, 1_000)), 0, 1, 3_600)
+                .aggregateSpeedBytesPerSecond
+        )
     }
     @Test fun displayNameDecodes() {
         assertEquals("\$bijoy", islandDisplayName("%24bijoy"))

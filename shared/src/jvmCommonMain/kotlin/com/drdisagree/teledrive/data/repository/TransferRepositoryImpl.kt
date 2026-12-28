@@ -12,6 +12,7 @@ import com.drdisagree.teledrive.core.telegram.TelegramLimits
 import com.drdisagree.teledrive.core.transfer.BackupSessionTracker
 import com.drdisagree.teledrive.core.transfer.FileParts
 import com.drdisagree.teledrive.core.transfer.TransferScheduler
+import com.drdisagree.teledrive.core.transfer.UploadPriority
 import com.drdisagree.teledrive.core.transfer.UploadBatchGeneration
 import com.drdisagree.teledrive.data.local.dao.FileDao
 import com.drdisagree.teledrive.data.local.dao.TransferDao
@@ -425,7 +426,13 @@ class TransferRepositoryImpl(
                     remoteFileId = null,
                     sizeBytes = entity.sizeBytes,
                     state = TransferState.QUEUED,
-                    priority = 0,
+                    // vc275: small uploads claim ahead of queued
+                    // big ones; backups stay priority 0.
+                    priority = if (type == TransferType.UPLOAD) {
+                        UploadPriority.claimPriority(entity.sizeBytes)
+                    } else {
+                        0
+                    },
                     backupSessionId = sessionId,
                     createdAt = now,
                     updatedAt = now
@@ -521,7 +528,11 @@ class TransferRepositoryImpl(
                     // vc240 parked: pin destination drive at enqueue.
                     entity.chatId ?: prefs.storageChatId,
                     type,
-                    priority,
+                    if (type == TransferType.UPLOAD && priority == 0) {
+                        UploadPriority.claimPriority(entity.sizeBytes)
+                    } else {
+                        priority
+                    },
                     sessionId
                 )
             ) {

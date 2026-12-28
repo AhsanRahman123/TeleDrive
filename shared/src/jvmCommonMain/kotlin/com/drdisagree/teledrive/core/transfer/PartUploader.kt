@@ -113,6 +113,7 @@ class PartUploader(
                 ).collect { event ->
                     when (event) {
                         is TelegramUploadEvent.Started -> Unit
+                        is TelegramUploadEvent.Waiting -> Unit
                         is TelegramUploadEvent.Progress -> {
                             val within = event.transferredBytes
                                 .coerceAtMost(plainSize)

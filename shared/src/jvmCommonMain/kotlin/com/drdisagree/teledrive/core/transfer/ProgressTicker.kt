@@ -59,6 +59,11 @@ class ProgressWriteGate(
     private var lastWriteBytes = Long.MIN_VALUE
 
     fun shouldWrite(bytes: Long, totalBytes: Long, now: Long): Boolean {
+        // vc275 (Note 4): a same-byte event must never write, so
+        // updatedAt means "bytes last moved" again. Repeated
+        // same-byte writes refreshed updatedAt and flipped the
+        // row Finishing<->Running at 100%.
+        if (bytes == lastWriteBytes) return false
         val due = lastWriteAt == Long.MIN_VALUE ||
             now - lastWriteAt >= minIntervalMs ||
             bytes - lastWriteBytes >= minDeltaBytes ||
@@ -82,18 +87,17 @@ class ProgressWriteGate(
  * count counts once bytes have started moving: vc273 repeated
  * 100% progress forever after completion was dropped, and every
  * repeat reset the 180 s watchdog, so the row hung RUNNING.
- * Repeated zero bytes before any movement still count — that is
- * a file queued in TDLib's serial per-chat lane behind a big
- * upload, not a dead transfer, and vc272 let it wait.
+ * vc275 (Notes 5+10): repeated ZERO bytes are not life either;
+ * a named Waiting stage counts as life in the executor, and a
+ * zero-byte wait is bounded by the same watchdog so it settles
+ * FAILED with a working retry instead of needing force-close.
  */
 class StallWatchdog {
     private var lastBytes: Long? = null
-    private var sawBytes = false
 
     fun madeProgress(bytes: Long): Boolean {
         val changed = bytes != lastBytes
         lastBytes = bytes
-        if (bytes > 0L) sawBytes = true
-        return changed || !sawBytes
+        return changed
     }
 }

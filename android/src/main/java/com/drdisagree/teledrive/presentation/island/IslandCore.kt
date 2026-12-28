@@ -15,7 +15,7 @@ enum class IslandActivityKind(val priority: Int) {
     SLEEP_TIMER(40)
 }
 
-enum class IslandMode { HIDDEN, COMPACT, WIDE, EXPANDED }
+enum class IslandMode { DOT, COMPACT, WIDE, EXPANDED }
 
 data class IslandActivity(
     val kind: IslandActivityKind,
@@ -24,7 +24,7 @@ data class IslandActivity(
 
 data class IslandResolution(
     val mode: IslandMode,
-    /** Activity shown in the pill / card. Null when HIDDEN. */
+    /** Activity shown in the pill / card. Null when DOT (the always-present floor). */
     val primary: IslandActivityKind?,
     /** Second activity in the satellite bubble, if any. */
     val bubble: IslandActivityKind?,
@@ -61,7 +61,7 @@ fun resolveIsland(
         it.kind != IslandActivityKind.SLEEP_TIMER
     }
     if (pillCandidates.isEmpty()) {
-        return IslandResolution(IslandMode.HIDDEN, null, null, emptyList())
+        return IslandResolution(IslandMode.DOT, null, null, emptyList())
     }
     val alert = pillCandidates.firstOrNull {
         it.kind == IslandActivityKind.FINISH_ALERT
@@ -387,96 +387,25 @@ data class IslandColors(
 )
 fun islandColors(s: IslandSettings): IslandColors = when (s.appearance) {
     IslandAppearance.WHITE -> IslandColors(
-        0xFFFFFFFFL, 0xFFE8EAF6L, 0xFF3F51B5L, 0xFF111111L, 0xFFBDBDBDL)
+        0xFFFFFFFFL, 0xFFE8EAF6L, 0xFF3F51B5L, 0xFF111111L, 0xFFBDBDBDL, 0xFFE53935L)
     IslandAppearance.LIGHT -> IslandColors(
-        0xFFF3EFFF, 0xFFE1D7FFL, 0xFF6A4CFFL, 0xFF1B1533L, 0xFFC9BFFF)
+        0xFFF3EFFF, 0xFFE1D7FFL, 0xFF6A4CFFL, 0xFF1B1533L, 0xFFC9BFFF, 0xFFE53935L)
     IslandAppearance.MATERIAL -> IslandColors(
-        0xFF3B3648L, 0xFF4A4458L, 0xFFD0BCFFL, 0xFFFFFFFFL, 0xFF625B71L)
+        0xFF3B3648L, 0xFF4A4458L, 0xFFD0BCFFL, 0xFFFFFFFFL, 0xFF625B71L, 0xFFE53935L)
     IslandAppearance.AMOLED -> IslandColors(
-        0xFF000000L, 0xFF1A1A1AL, 0xFFFFFFFFL, 0xFFFFFFFFL, 0xFF444444L)
+        0xFF000000L, 0xFF1A1A1AL, 0xFFFFFFFFL, 0xFFFFFFFFL, 0xFF444444L, 0xFFE53935L)
     IslandAppearance.CUSTOM -> IslandColors(
         s.backgroundArgb, s.tintArgb, s.accentArgb, s.textArgb,
         s.outlineArgb, s.dotArgb, s.progressArgb, s.buttonsArgb)
 }
 
 /**
- * vc272 transfer truth: speed derived from byte deltas only.
- * No byte movement for >1.5s = speed 0 (never a claimed speed
- * beside a frozen percent). Pure; unit-tested.
- *
- * vc273: samples are taken over a real window, not per
- * recomposition. The old version divided each recomposition's
- * byte delta by the few milliseconds since the previous one,
- * so the island speed spiked, collapsed to 0 between TDLib
- * events, and read "waiting" while bytes were moving. Now a
- * sample only lands once [WINDOW_MS] has elapsed, and the
- * published speed is an exponential average of window samples,
- * so it moves like LocalSend's: steady while bytes flow, and
- * honestly 0 after [STALE_MS] with no movement.
+ * vc275: IslandTransferTruth and MonotonicTransferPercent are
+ * deleted. Speed/ETA/percent truth lives in exactly one place -
+ * TransferTruthEngine (shared) - and every surface renders its
+ * snapshot, so island, row, bubble and notification cannot
+ * disagree (Notes 4+11).
  */
-class IslandTransferTruth {
-    private var windowBytes = -1L
-    private var windowAt = 0L
-    private var lastMoveAt = 0L
-    private var lastSeenBytes = -1L
-    private var speed = 0L
-
-    fun update(transferredBytes: Long, nowMillis: Long): Long {
-        if (windowBytes < 0L || transferredBytes < windowBytes) {
-            // First sight, or the batch shrank (cancel/clear):
-            // re-baseline, claim no speed from the jump.
-            windowBytes = transferredBytes; windowAt = nowMillis
-            lastSeenBytes = transferredBytes; lastMoveAt = nowMillis
-            speed = 0L; return 0L
-        }
-        if (transferredBytes > lastSeenBytes) {
-            lastSeenBytes = transferredBytes
-            lastMoveAt = nowMillis
-        }
-        val dt = nowMillis - windowAt
-        if (dt >= WINDOW_MS) {
-            val moved = transferredBytes - windowBytes
-            val sample = if (moved > 0L) moved * 1000L / dt else 0L
-            speed = if (speed == 0L) {
-                sample
-            } else {
-                // EMA: new window counts half, so one coarse
-                // TDLib step cannot double or halve the readout.
-                (speed + sample) / 2L
-            }
-            windowBytes = transferredBytes; windowAt = nowMillis
-        }
-        if (nowMillis - lastMoveAt > STALE_MS) speed = 0L
-        return speed
-    }
-
-    private companion object {
-        const val WINDOW_MS = 500L
-        const val STALE_MS = 1_500L
-    }
-}
-
-/**
- * vc273: the displayed batch percent never walks backwards.
- * Adding a second batch grows the byte total, so the raw ratio
- * drops (32% -> 18% in the vc272 recording) even though no
- * work was undone. While work is continuous the display holds
- * its high-water mark and catches up as bytes land; it resets
- * only when the queue goes idle. Pure; unit-tested.
- */
-class MonotonicTransferPercent {
-    private var highWater = 0f
-
-    fun update(rawProgress: Float, hasWork: Boolean): Float {
-        if (!hasWork) {
-            highWater = 0f
-            return rawProgress.coerceIn(0f, 1f)
-        }
-        val clamped = rawProgress.coerceIn(0f, 1f)
-        if (clamped > highWater) highWater = clamped
-        return highWater
-    }
-}
 
 /** Display decode: %24bijoy -> $bijoy, underscores -> spaces. */
 fun islandDisplayName(raw: String): String {

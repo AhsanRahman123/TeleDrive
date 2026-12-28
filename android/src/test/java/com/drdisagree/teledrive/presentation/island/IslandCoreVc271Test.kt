@@ -69,11 +69,11 @@ class IslandCoreVc271Test {
     @Test
     fun idleHiddenAndSleepNeverAlone() {
         assertEquals(
-            IslandMode.HIDDEN,
+            IslandMode.DOT,
             resolveIsland(emptyList()).mode
         )
         assertEquals(
-            IslandMode.HIDDEN,
+            IslandMode.DOT,
             resolveIsland(
                 listOf(IslandActivity(IslandActivityKind.SLEEP_TIMER))
             ).mode

@@ -98,3 +98,22 @@ object MiniPlayerPresence {
 
 /** Mini-player height (104dp since vc257's volume row) + its 8dp gap. */
 const val MINI_PLAYER_LIFT_DP = 112f
+
+/**
+ * vc275 (Notes 40+44): "the island host is composed in the main
+ * UI" — always true post-onboarding, dot included. The old
+ * bubble/strip returns early on this (one island, no satellite),
+ * while [MiniPlayerPresence] keeps its exact meaning (pill/card
+ * actually showing, not dot) for bottom lift/inset, so the dot
+ * reserves no permanent space. Desktop never sets it.
+ */
+object IslandOverlayPresence {
+
+    private val _visible = MutableStateFlow(false)
+
+    val visible: StateFlow<Boolean> get() = _visible.asStateFlow()
+
+    fun setVisible(visible: Boolean) {
+        _visible.value = visible
+    }
+}

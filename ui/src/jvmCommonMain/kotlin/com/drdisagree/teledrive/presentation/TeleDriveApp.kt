@@ -216,6 +216,33 @@ fun TeleDriveApp(
             if (sessionBroken) {
                 SessionBrokenDialog(onSignInAgain = viewModel::resetSession)
             }
+            // vc275 (Note 6): a sync prune announces itself; the
+            // files are in Trash and restorable, never silently gone.
+            var removalNoticeCount by remember { mutableIntStateOf(0) }
+            LaunchedEffect(Unit) {
+                viewModel.removalNotices.collect { count ->
+                    removalNoticeCount += count
+                }
+            }
+            if (removalNoticeCount > 0 && !state.loading && !state.locked) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { removalNoticeCount = 0 },
+                    title = { Text("Files moved to Trash") },
+                    text = {
+                        Text(
+                            "$removalNoticeCount file(s) were removed " +
+                                "because they are no longer in Telegram. " +
+                                "They are in Trash — review and restore " +
+                                "them from there if this was wrong."
+                        )
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(
+                            onClick = { removalNoticeCount = 0 }
+                        ) { Text("OK") }
+                    }
+                )
+            }
             pendingUpdate?.takeIf { !state.loading && !state.locked }?.let { release ->
                 UpdateDialog(
                     currentVersion = LocalAppVersion.current,

@@ -19,5 +19,17 @@ enum class TransferStage {
     PREPARING,
     SEALING,
     JOINING,
-    VERIFYING
+    VERIFYING,
+
+    /** vc275: bytes issued to Telegram, waiting for its queue. */
+    WAITING_TELEGRAM,
+
+    /** vc275: Telegram is reconnecting; the file starts by itself. */
+    CONNECTING,
+
+    /** vc275: Telegram asked us to wait (flood wait). */
+    FLOOD_WAIT,
+
+    /** vc275: all bytes sent, the message is being finished. */
+    FINISHING
 }

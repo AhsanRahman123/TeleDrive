@@ -1,6 +1,7 @@
 package com.drdisagree.teledrive.presentation.transfers
 
 import androidx.compose.ui.graphics.Color
+import com.drdisagree.teledrive.core.transfer.TransferTruthEngine
 import com.drdisagree.teledrive.domain.model.TransferStage
 import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.domain.model.TransferTask
@@ -561,7 +562,11 @@ data class TransferBubbleSummary(
     val preparingCount: Int = 0,
     /** vc273: per-direction batch-completed bytes for speed truth. */
     val uploadingBatchCompletedBytes: Long = 0,
-    val downloadingBatchCompletedBytes: Long = 0
+    val downloadingBatchCompletedBytes: Long = 0,
+    /** vc275: truth-engine aggregate percent/ETA (one latch). */
+    val truthPercent: Int? = null,
+    val truthEtaSeconds: Long? = null,
+    val anyFinishing: Boolean = false
 ) {
     /** Bytes done in this batch, completed files included. */
     val doneBytes: Long
@@ -580,6 +585,7 @@ data class TransferBubbleSummary(
     /** Seconds left at the current speed; null when no speed is known. */
     val etaSeconds: Long?
         get() {
+            truthEtaSeconds?.let { return it }
             val speed = speedBytesPerSecond
             val remaining = (totalBytes - doneBytes).coerceAtLeast(0L)
             return if (speed > 0L && remaining > 0L) {
@@ -620,6 +626,8 @@ data class TransferBubbleSummary(
      */
     val byteProgress: Float
         get() {
+            // vc275: the truth engine's single percent latch.
+            truthPercent?.let { return (it / 100f).coerceIn(0f, 1f) }
             // Completed batch bytes ride BOTH sides: when a
             // file finishes it leaves the unfinished sums, and
             // without this the percent fell backwards
@@ -657,7 +665,21 @@ fun summarizeTransfers(
     fun List<TransferTask>.running(): List<TransferTask> =
         filter { it.state == TransferState.RUNNING }
 
-    fun List<TransferTask>.speed(): Long = sumOf { effectiveSpeedBytesPerSecond(it, nowMillis) }
+    // vc275 (Notes 4+11): speeds/percent/ETA from the ONE truth
+    // engine snapshot row and notification also render.
+    val truthSnapshot = TransferTruthEngine.shared.update(
+        rows = unfinished,
+        doneCount = counts.overall.done,
+        leftCount = counts.overall.left,
+        nowMillis = nowMillis,
+        batchCompletedBytes = (state.unfinishedTotals
+            ?.uploadingBatchCompletedBytes ?: 0L) +
+            (state.unfinishedTotals
+                ?.downloadingBatchCompletedBytes ?: 0L)
+    )
+    fun List<TransferTask>.speed(): Long = sumOf {
+        truthSnapshot.perTransfer[it.id]?.speedBytesPerSecond ?: 0L
+    }
 
     // vc189 Note 17 §5.4.2 (L10): byte totals come from the DB aggregate
     // when it has arrived — the section lists above are capped at 200 rows
@@ -706,17 +728,26 @@ fun summarizeTransfers(
     // a preparing/sealing row beside a moving one must not
     // relabel the whole widget as waiting.
     val anySpeed = uploading.speed() + downloading.speed() > 0
-    val stageLabel = if (anySpeed) {
-        null
-    } else {
-        state.active.firstOrNull {
+    val stageLabel = when {
+        truthSnapshot.anyFinishing -> "Finishing…"
+        anySpeed -> null
+        else -> state.active.firstOrNull {
             it.state == TransferState.RUNNING && it.stage != null
         }?.stage?.let { stage ->
             when (stage) {
-                TransferStage.PREPARING -> "Preparing…"
+                TransferStage.PREPARING ->
+                    "Preparing this file on the phone…"
                 TransferStage.SEALING -> "Sealing…"
                 TransferStage.JOINING -> "Joining…"
                 TransferStage.VERIFYING -> "Verifying…"
+                TransferStage.WAITING_TELEGRAM ->
+                    "Waiting for Telegram to start sending this file"
+                TransferStage.CONNECTING ->
+                    "Telegram is reconnecting — this file will " +
+                        "start by itself"
+                TransferStage.FLOOD_WAIT ->
+                    "Telegram asked us to wait — then this file sends"
+                TransferStage.FINISHING -> "Finishing…"
             }
         }
     }
@@ -762,34 +793,22 @@ fun summarizeTransfers(
         },
         stageLabel = stageLabel,
         batchCompletedBytes = totals?.batchCompletedBytes ?: 0L,
-        currentName = state.active.firstOrNull {
-            it.state == TransferState.RUNNING
-        }?.displayName,
+        currentName = truthSnapshot.currentName
+            ?: state.active.firstOrNull {
+                it.state == TransferState.RUNNING
+            }?.displayName,
         preparingCount = totals?.preparingCount ?: state.active.count {
             it.state == TransferState.RUNNING && it.stage != null
         },
         uploadingBatchCompletedBytes =
             totals?.uploadingBatchCompletedBytes ?: 0L,
         downloadingBatchCompletedBytes =
-            totals?.downloadingBatchCompletedBytes ?: 0L
+            totals?.downloadingBatchCompletedBytes ?: 0L,
+        truthPercent = truthSnapshot.aggregatePercent,
+        truthEtaSeconds = truthSnapshot.aggregateEtaSeconds,
+        anyFinishing = truthSnapshot.anyFinishing
     )
 }
-
-/** Mirrors TransfersScreen's SPEED_STALE_AFTER_MS (same rule, same value). */
-internal const val SPEED_STALE_AFTER_MS = 5_000L
-
-/**
- * The speed the UI may show for [task] at [nowMillis]: the engine's rate for a RUNNING
- * task, zeroed when the task's last progress update is older than [SPEED_STALE_AFTER_MS]
- * and for every non-running state.
- */
-internal fun effectiveSpeedBytesPerSecond(task: TransferTask, nowMillis: Long): Long =
-    when {
-        task.state != TransferState.RUNNING -> 0L
-        task.speedBytesPerSecond > 0L &&
-            nowMillis - task.updatedAt > SPEED_STALE_AFTER_MS -> 0L
-        else -> task.speedBytesPerSecond
-    }
 
 /** The widget's colour presets resolved to actual accents (ported from Windows). */
 data class WidgetAccent(val accent: Color, val onAccent: Color)

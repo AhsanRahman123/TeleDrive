@@ -150,27 +150,19 @@ interface TelegramClient {
     /**
      * Cancelling the collection aborts the upload and deletes the pending message.
      *
-     * vc260 evaluated TdApi.PreliminaryUploadFile (present in both the
-     * Android td 1.8.56 and desktop tdlight-api bindings, with
-     * CancelPreliminaryUploadFile and InputFileId) and deliberately did
-     * not adopt it in this slice: issued inside this flow it gains
-     * nothing (preparation is already done), and issued at slot claim
-     * to overlap preparation it needs a split client API whose
-     * pause/cancel/delete-pending-message ordering, unused-file
-     * expiry, and resume-after-cancel semantics are unverified on
-     * device — on the locked upload path. It also cannot cover the
-     * encrypted path (the staging file does not exist until sealing,
-     * and preliminary-uploading the plaintext would defeat encryption)
-     * or split parts (scratch files are built sequentially). The
-     * proven stalls were preparation blocking the send and discarded
-     * sub-second progress; both are fixed without it. A RUNNING upload
-     * with no stage and zero bytes therefore reads "Waiting for
-     * Telegram…" — TDLib's queue, named honestly.
-     *
-     * vc274: vc273 did adopt PreliminaryUploadFile on Android and
-     * it hung a 463 MB upload at 100% (send-succeeded dropped by
-     * an ordering race); reverted to this direct send. Re-land
-     * only with order-safe completion matching, proven on device.
+     * vc275 (Note 5): Android moves bytes first via
+     * PreliminaryUploadFile with size-band priority (small files
+     * first, up to the user's max moving together), then sends
+     * with InputFileId once bytes are up. Matching is order-safe
+     * (UploadSessionMatcher buffers terminal/progress updates
+     * until registration) and readiness is judged by bytes, never
+     * by isUploadingCompleted alone — the two vc273 hang defects.
+     * Waiting events name the full plain reason; the executor's
+     * changed-bytes stall watchdog bounds every wait. Desktop
+     * stays direct-send for now (named follow-up, not claimed).
+     * Preliminary upload is issued inside this flow on the
+     * already-staged path, so encrypted files upload their sealed
+     * staging file, never plaintext.
      */
     fun uploadDocument(
         chatId: Long,
