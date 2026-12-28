@@ -137,7 +137,18 @@ class TransferExecutor(
                 val value = received.getOrThrow()
                 val (shouldMonitor, madeProgress) = progressState(value)
                 monitorForStall = shouldMonitor
-                if (madeProgress) lastProgressAt = System.currentTimeMillis()
+                if (madeProgress) {
+                    lastProgressAt = System.currentTimeMillis()
+                } else if (
+                    monitorForStall &&
+                    System.currentTimeMillis() - lastProgressAt >= stallTimeoutMs
+                ) {
+                    // vc274: events can keep arriving without any
+                    // byte movement (repeated 100% progress), so
+                    // the stall check must run here too, not only
+                    // when the relay goes quiet.
+                    throw TelegramException(STALL_CODE, message)
+                }
                 send(value)
             }
         } finally {
