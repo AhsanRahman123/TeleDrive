@@ -1051,10 +1051,10 @@ class TdLibTelegramClient(
         val ready = CompletableDeferred<Unit>()
         val fallback = CompletableDeferred<Unit>()
 
-        @Volatile var finished = false
-        @Volatile var sentMessageId = 0L
-        @Volatile var preliminaryFileId: Int? = null
-        @Volatile var lastUploadedBytes = 0L
+        var finished = false
+        var sentMessageId = 0L
+        var preliminaryFileId: Int? = null
+        var lastUploadedBytes = 0L
         var progressLogged = false
         val sessionKey = Any()
         uploadSessions[sessionKey] = false
