@@ -1806,6 +1806,84 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
             )
         }
     }
+    // vc278 Note 52: lyrics appearance — size, line weight and font
+    // in one section with the sources below. Same prefs the players
+    // read (lyricsTextScale / lyricsFontWeight / lyricsFontFamily);
+    // the Aa control in the player writes the same size value.
+    SettingsSectionTitle("Lyrics appearance")
+    SettingsGroup {
+        add {
+            val scales = listOf(0.85f, 1.0f, 1.15f, 1.3f)
+            val scaleIndex = scales.indices.minByOrNull {
+                kotlin.math.abs(scales[it] - prefs.lyricsTextScale)
+            } ?: 1
+            SettingsSliderRow(
+                title = "Lyrics text size",
+                value = scaleIndex,
+                range = 0..scales.lastIndex,
+                onChange = { index ->
+                    viewModel.update {
+                        it.copy(lyricsTextScale = scales[index])
+                    }
+                },
+                valueLabel = { index ->
+                    "${kotlin.math.round(scales[index] * 100f).toInt()}%"
+                }
+            )
+        }
+        add {
+            LyricsChoiceRow(
+                title = "Lyrics line weight",
+                choices = listOf("Normal", "Medium", "SemiBold", "Bold"),
+                selected = prefs.lyricsFontWeight,
+                onPick = { choice ->
+                    viewModel.update { it.copy(lyricsFontWeight = choice) }
+                }
+            )
+        }
+        add {
+            LyricsChoiceRow(
+                title = "Lyrics font",
+                choices = listOf("Sans", "Serif", "Mono", "Cursive"),
+                selected = prefs.lyricsFontFamily,
+                onPick = { choice ->
+                    viewModel.update { it.copy(lyricsFontFamily = choice) }
+                }
+            )
+        }
+        add {
+            Text(
+                text = "The current line sings like this",
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = MaterialTheme.typography.titleLarge.fontSize *
+                        prefs.lyricsTextScale,
+                    fontWeight = when (prefs.lyricsFontWeight) {
+                        "Normal" -> androidx.compose.ui.text.font
+                            .FontWeight.Normal
+                        "Medium" -> androidx.compose.ui.text.font
+                            .FontWeight.Medium
+                        "Bold" -> androidx.compose.ui.text.font
+                            .FontWeight.Bold
+                        else -> androidx.compose.ui.text.font
+                            .FontWeight.SemiBold
+                    },
+                    fontFamily = when (prefs.lyricsFontFamily) {
+                        "Serif" -> androidx.compose.ui.text.font
+                            .FontFamily.Serif
+                        "Mono" -> androidx.compose.ui.text.font
+                            .FontFamily.Monospace
+                        "Cursive" -> androidx.compose.ui.text.font
+                            .FontFamily.Cursive
+                        else -> androidx.compose.ui.text.font
+                            .FontFamily.SansSerif
+                    }
+                ),
+                modifier = Modifier.padding(
+                    horizontal = space.lg, vertical = 10.dp
+                )
+            )
+        }
+    }
     // vc210: the user's own online-lyrics source control — enable/disable
     // each source and change the try-order; persisted via
     // lyricsSourceOrder / lyricsDisabledSources and honoured by the
@@ -2238,4 +2316,53 @@ private fun DoubleTapSeekDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LyricsChoiceRow(
+    title: String,
+    choices: List<String>,
+    selected: String,
+    onPick: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = space.lg, vertical = 6.dp)
+    ) {
+        Text(title, style = MaterialTheme.typography.bodyLarge)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(top = 6.dp)
+        ) {
+            choices.forEach { choice ->
+                val isSelected = choice == selected
+                Surface(
+                    onClick = { onPick(choice) },
+                    shape = androidx.compose.foundation.shape
+                        .RoundedCornerShape(50),
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    contentColor = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                ) {
+                    Text(
+                        text = choice,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(
+                            horizontal = 14.dp, vertical = 8.dp
+                        )
+                    )
+                }
+            }
+        }
+    }
 }

@@ -322,6 +322,10 @@ fun PreviewScreen(
     val lyricsEffectiveOffsetMs by viewModel.lyricsEffectiveOffsetMs
         .collectAsStateWithLifecycle()
     val lyricsTextScale by viewModel.lyricsTextScale.collectAsStateWithLifecycle()
+    val lyricsFontWeight by viewModel.lyricsFontWeight.collectAsStateWithLifecycle()
+    val lyricsFontFamily by viewModel.lyricsFontFamily.collectAsStateWithLifecycle()
+    val playbackShuffle by viewModel.playbackShuffle.collectAsStateWithLifecycle()
+    val playbackRepeatAll by viewModel.playbackRepeatAll.collectAsStateWithLifecycle()
     val queueAutoplay by viewModel.queueAutoplay.collectAsStateWithLifecycle()
     val adaptColorsToArtwork by viewModel.adaptColorsToArtwork.collectAsStateWithLifecycle()
     val lyricsSourceOptions by viewModel.lyricsSourceOptions.collectAsStateWithLifecycle()
@@ -490,7 +494,9 @@ fun PreviewScreen(
         // with its loading words, never a white Opening screen
         // (the field recording's switch/expand flash). Other kinds
         // keep the themed loading screen exactly as before.
-        if (targetCategory == FileCategory.VIDEO) {
+        if (targetCategory == FileCategory.VIDEO ||
+            targetCategory == FileCategory.AUDIO
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -635,7 +641,16 @@ fun PreviewScreen(
     val playerSession = remember {
         PlayerSession().apply {
             subtitleAppearance = SubtitleAppearanceStore.load(context)
+            // vc278 Note 20: shuffle/repeat write through to prefs.
+            onPlaybackModesChanged = { shuffle, repeatAll ->
+                viewModel.setPlaybackModes(shuffle, repeatAll)
+            }
         }
+    }
+    // vc278 Note 20: seed persisted modes once prefs load (and follow
+    // later external changes); own write-through lands as same value.
+    LaunchedEffect(playbackShuffle, playbackRepeatAll) {
+        playerSession.seedPlaybackModes(playbackShuffle, playbackRepeatAll)
     }
     val previewQueue = remember(state.files) { state.files.map { it.name } }
 
@@ -1128,7 +1143,19 @@ fun PreviewScreen(
                             (playerSession.shuffle && state.files.size > 1) ||
                             (playerSession.repeatAll && state.files.size > 1),
                     queueItems = previewQueue,
-                    currentQueueIndex = page,
+                    // vc278 Note 20: Now-Playing truth is the advance
+                    // handler's live index for audio (it moves when
+                    // the swap lands), the page otherwise.
+                    currentQueueIndex = if (
+                        file.category == FileCategory.AUDIO
+                    ) {
+                        queueCurrentIndexTruth(
+                            pageIndex = page,
+                            advanceIndex = advanceState.currentIndex
+                        )
+                    } else {
+                        page
+                    },
                     folderName = previewFolderName,
                     onSelectQueueItem = { index ->
                         // vc260 slice D: a queue pick mid-advance would
@@ -1224,6 +1251,8 @@ fun PreviewScreen(
                     lyricsGlobalOffsetMs = lyricsSyncOffsetMs,
                     onLyricsSyncOffsetChange = viewModel::setLyricsSyncOffsetMs,
                     lyricsTextScale = lyricsTextScale,
+                    lyricsFontWeight = lyricsFontWeight,
+                    lyricsFontFamily = lyricsFontFamily,
                     onLyricsTextScaleChange = viewModel::setLyricsTextScale,
                     queueAutoplay = queueAutoplay,
                     onQueueAutoplayChange = viewModel::setQueueAutoplay,
@@ -1470,10 +1499,15 @@ fun PreviewScreen(
                     lyricsGlobalOffsetMs = lyricsSyncOffsetMs,
                     onLyricsSyncOffsetChange = viewModel::setLyricsSyncOffsetMs,
                     lyricsTextScale = lyricsTextScale,
+                    lyricsFontWeight = lyricsFontWeight,
+                    lyricsFontFamily = lyricsFontFamily,
                     onLyricsTextScaleChange = viewModel::setLyricsTextScale,
                     queueAutoplay = queueAutoplay,
                     onQueueAutoplayChange = viewModel::setQueueAutoplay,
                     adaptColorsToArtwork = adaptColorsToArtwork,
+                    playbackShuffle = playbackShuffle,
+                    playbackRepeatAll = playbackRepeatAll,
+                    onPlaybackModesChange = viewModel::setPlaybackModes,
                     lyricsSourceOptions = lyricsSourceOptions,
                     onLyricsSourcePick = viewModel::fetchLyricsFromSource,
                     lyricsPickerState = lyricsPickerState,
@@ -2111,6 +2145,8 @@ private fun PreviewPage(
     lyricsGlobalOffsetMs: Long = lyricsSyncOffsetMs,
     onLyricsSyncOffsetChange: (Long) -> Unit = {},
     lyricsTextScale: Float = 1.0f,
+    lyricsFontWeight: String = "SemiBold",
+    lyricsFontFamily: String = "Sans",
     onLyricsTextScaleChange: (Float) -> Unit = {},
     queueAutoplay: Boolean = true,
     onQueueAutoplayChange: (Boolean) -> Unit = {},
@@ -2206,12 +2242,14 @@ private fun PreviewPage(
                 blackBackground =
                     previewBackgroundMode == PreviewBackgroundMode.BLACK
             )
-        } else if (file.category == FileCategory.VIDEO) {
-            // vc270 (crash video 2026-12-26): a resolving video page
-            // shows its own poster thumbnail as the page, exactly
-            // like images — never the black full-screen Opening
-            // page between switches. The delayed pill still tells
-            // loading honestly if resolution truly takes time.
+        } else if (file.category == FileCategory.VIDEO ||
+            file.category == FileCategory.AUDIO
+        ) {
+            // vc270: a resolving video page shows its own poster
+            // thumbnail as the page, exactly like images — never
+            // the full-screen Opening page between switches.
+            // vc278 Note 19: audio pages the same (cover backdrop,
+            // AUDIO_LOADING) — Next never flashes white Opening.
             ImageLoadingBackdrop(
                 file = file,
                 stage = content.stage,
@@ -2245,12 +2283,16 @@ private fun PreviewPage(
                 elapsedMs = content.elapsedMs
             ),
             // vc265: video progress on the dark stage, as Loading.
-            modifier = if (file.category == FileCategory.VIDEO) {
+            modifier = if (file.category == FileCategory.VIDEO ||
+                file.category == FileCategory.AUDIO
+            ) {
                 Modifier.background(ComposeColor.Black)
             } else {
                 Modifier
             },
-            contentColor = if (file.category == FileCategory.VIDEO) {
+            contentColor = if (file.category == FileCategory.VIDEO ||
+                file.category == FileCategory.AUDIO
+            ) {
                 ComposeColor.White
             } else {
                 MaterialTheme.colorScheme.onSurface
@@ -2348,6 +2390,8 @@ private fun PreviewPage(
                     lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                     lyricsGlobalOffsetMs = lyricsGlobalOffsetMs,
                     lyricsTextScale = lyricsTextScale,
+                    lyricsFontWeight = lyricsFontWeight,
+                    lyricsFontFamily = lyricsFontFamily,
                     onLyricsTextScaleChange = onLyricsTextScaleChange,
                     queueAutoplay = queueAutoplay,
                     onQueueAutoplayChange = onQueueAutoplayChange,
@@ -2415,6 +2459,8 @@ private fun PreviewPage(
                     lyricsGlobalOffsetMs = lyricsGlobalOffsetMs,
                     onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
                     lyricsTextScale = lyricsTextScale,
+                    lyricsFontWeight = lyricsFontWeight,
+                    lyricsFontFamily = lyricsFontFamily,
                     onLyricsTextScaleChange = onLyricsTextScaleChange,
                     queueAutoplay = queueAutoplay,
                     onQueueAutoplayChange = onQueueAutoplayChange,
@@ -2795,6 +2841,8 @@ internal fun ArchiveEntryPreviewOverlay(
     lyricsGlobalOffsetMs: Long = lyricsSyncOffsetMs,
     onLyricsSyncOffsetChange: (Long) -> Unit = {},
     lyricsTextScale: Float = 1.0f,
+    lyricsFontWeight: String = "SemiBold",
+    lyricsFontFamily: String = "Sans",
     onLyricsTextScaleChange: (Float) -> Unit = {},
     queueAutoplay: Boolean = true,
     onQueueAutoplayChange: (Boolean) -> Unit = {},
@@ -2806,6 +2854,9 @@ internal fun ArchiveEntryPreviewOverlay(
     lyricsPickerActions: LyricsPickerActions = LyricsPickerActions(),
     /** vc215: romanization language toggles, threaded to the player. */
     lyricsRomanizationLanguages: Set<String> = emptySet(),
+    playbackShuffle: Boolean = false,
+    playbackRepeatAll: Boolean = false,
+    onPlaybackModesChange: (Boolean, Boolean) -> Unit = { _, _ -> },
     /** Note 37: lyrics state for the in-zip audio branch (null hides the chip). */
     lyricsState: LyricsState? = null,
     /**
@@ -2821,7 +2872,14 @@ internal fun ArchiveEntryPreviewOverlay(
     // reset the shuffle history) on every entry change, so shuffle
     // only ever worked for a single step. Closing the overlay
     // discards it, exactly like the Files pager's session.
-    val overlaySession = remember { PlayerSession() }
+    val overlaySession = remember {
+        PlayerSession().apply {
+            onPlaybackModesChanged = onPlaybackModesChange
+        }
+    }
+    LaunchedEffect(playbackShuffle, playbackRepeatAll) {
+        overlaySession.seedPlaybackModes(playbackShuffle, playbackRepeatAll)
+    }
     // vc191 S2: the in-zip header overflow's expanded state (hoisted so the
     // remember call is unconditional).
     var showArchiveOverflow by remember { mutableStateOf(false) }
@@ -3146,6 +3204,8 @@ internal fun ArchiveEntryPreviewOverlay(
                                 lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                                 lyricsGlobalOffsetMs = lyricsGlobalOffsetMs,
                             lyricsTextScale = lyricsTextScale,
+                            lyricsFontWeight = lyricsFontWeight,
+                            lyricsFontFamily = lyricsFontFamily,
                             onLyricsTextScaleChange =
                                 onLyricsTextScaleChange,
                             queueAutoplay = queueAutoplay,
@@ -3211,6 +3271,8 @@ internal fun ArchiveEntryPreviewOverlay(
                             // archive songs. Adapt-colours has no
                             // stock surface.
                             lyricsTextScale = lyricsTextScale,
+                            lyricsFontWeight = lyricsFontWeight,
+                            lyricsFontFamily = lyricsFontFamily,
                             onLyricsTextScaleChange = onLyricsTextScaleChange,
                             queueAutoplay = queueAutoplay,
                             onQueueAutoplayChange = onQueueAutoplayChange,

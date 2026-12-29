@@ -1553,6 +1553,8 @@ private fun YtmRsLyricsBody(
                         rawPositionMs = state.positionMs,
                         syncOffsetMs = state.lyricsSyncOffsetMs,
                         textScale = state.lyricsTextScale,
+                        fontWeightChoice = state.lyricsFontWeight,
+                        fontFamilyChoice = state.lyricsFontFamily,
                         contentColor = contentColor,
                         secondaryColor = secondaryColor,
                         romanizationLanguages =
@@ -1611,6 +1613,8 @@ private fun YtmRsKaraokeLines(
     rawPositionMs: Long,
     syncOffsetMs: Long,
     textScale: Float,
+    fontWeightChoice: String = "SemiBold",
+    fontFamilyChoice: String = "Sans",
     contentColor: Color,
     secondaryColor: Color,
     romanizationLanguages: Set<String>,
@@ -1699,20 +1703,11 @@ private fun YtmRsKaraokeLines(
                 } else {
                     0
                 }
-                val lineScale by animateFloatState(
-                    targetValue = if (active || !synced) 1f else 0.95f,
-                    animationSpec = tween(166),
-                    label = "ytmRsLineScale"
-                )
                 var menuOpen by remember(line) { mutableStateOf(false) }
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .graphicsLayer {
-                            scaleX = lineScale
-                            scaleY = lineScale
-                        }
                         .combinedClickable(
                             onClick = {
                                 val target = line.timeMs
@@ -1729,35 +1724,36 @@ private fun YtmRsKaraokeLines(
                         )
                         .padding(vertical = 4.dp)
                 ) {
-                    val words = line.words
                     if (active && synced) {
-                        // vc270: the active line always carries the
-                        // animated sweep — word timings when the
-                        // source has them, the line interval when
-                        // it only has line timings. Before, a
-                        // line-synced song showed a static white
-                        // line: no animated sync at all.
-                        Text(
-                            text = ytmRsSweepText(
-                                line = line,
-                                nextLineStartMs = lines
-                                    .getOrNull(index + 1)?.timeMs,
-                                positionMs = positionMs,
-                                litColor = contentColor,
-                                dimColor = contentColor.copy(alpha = 0.38f)
+                        // vc278 Note 52: Metrolist glyph-mask line
+                        // animation here too (was an AnnotatedString
+                        // rebuild per frame + line-scale jump).
+                        MetrolistGlyphMaskLine(
+                            line = line,
+                            nextLineStartMs = lines
+                                .getOrNull(index + 1)?.timeMs,
+                            positionMs = positionMs,
+                            textScale = textScale,
+                            brightColor = contentColor,
+                            dimColor = contentColor.copy(alpha = 0.38f),
+                            fontWeight = lyricsComposeFontWeight(
+                                fontWeightChoice
                             ),
-                            fontSize = fontSize,
-                            lineHeight = fontSize * 1.333f,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            color = contentColor
+                            fontFamily = lyricsComposeFontFamily(
+                                fontFamilyChoice
+                            )
                         )
                     } else {
                         Text(
                             text = line.text,
                             fontSize = fontSize,
                             lineHeight = fontSize * 1.333f,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = lyricsComposeFontWeight(
+                                fontWeightChoice
+                            ),
+                            fontFamily = lyricsComposeFontFamily(
+                                fontFamilyChoice
+                            ),
                             textAlign = TextAlign.Center,
                             color = contentColor.copy(
                                 alpha = ytmRsLyricLineAlpha(distance, synced)

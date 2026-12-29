@@ -105,7 +105,10 @@ internal fun AltPlayerExpressive(
         if (state.isPlaying) 22.dp else 34.dp, label = "altPlayCorner"
     )
 
-    Box(modifier = modifier.fillMaxSize().background(scheme.surface)) {
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        modifier = modifier.fillMaxSize().background(scheme.surface)
+    ) {
+        val screenHeightDp = maxHeight.value.toInt()
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -159,9 +162,22 @@ internal fun AltPlayerExpressive(
             }
             Spacer(Modifier.height(16.dp))
 
-            // Artwork card: one fixed square inside its flexible region.
+            // Artwork card: one fixed square inside its flexible
+            // region. vc278 Note 52: with the Lyrics/Queue card open
+            // the artwork is capped (expressiveArtworkHeightDp) so
+            // the card keeps the majority of the height and its list
+            // is visible + scrollable, never squeezed blank.
+            val artworkCapDp = expressiveArtworkHeightDp(
+                screenHeightDp, cardOpen = card != AltView.Player
+            )
             Box(
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                modifier = Modifier.fillMaxWidth().then(
+                    if (artworkCapDp != null) {
+                        Modifier.height(artworkCapDp.dp)
+                    } else {
+                        Modifier.weight(1f)
+                    }
+                ),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
@@ -193,11 +209,17 @@ internal fun AltPlayerExpressive(
             // Cover lyric line slot, centred in the fold (empty, never a
             // placeholder glyph, when no line is current — D22).
             Box(
-                modifier = Modifier.fillMaxWidth().height(40.dp),
+                modifier = Modifier.fillMaxWidth().height(
+                    if (card == AltView.Lyrics) 0.dp else 40.dp
+                ),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = currentLyricLine(state) ?: "",
+                    text = if (card == AltView.Lyrics) {
+                        ""
+                    } else {
+                        currentLyricLine(state) ?: ""
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = secondaryColor,
                     maxLines = 2,
@@ -473,6 +495,16 @@ internal fun AltPlayerExpressive(
                         .fillMaxWidth()
                         .weight(1f)
                         .testTag(ALT_BOTTOM_ROW_TAG)
+                        .then(
+                            if (card == AltView.Lyrics) {
+                                Modifier.semantics {
+                                    contentDescription =
+                                        "expressive-lyrics-card"
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
                         .altGlassCard(
                             scheme.surfaceContainer.copy(alpha = 0.82f),
                             scheme.onSurface.copy(alpha = 0.18f)

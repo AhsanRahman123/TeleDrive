@@ -202,6 +202,8 @@ fun MediaPlayer(
     lyricsGlobalOffsetMs: Long = lyricsSyncOffsetMs,
     lyricsTextScale: Float = 1.0f,
     onLyricsTextScaleChange: (Float) -> Unit = {},
+    lyricsFontWeight: String = "SemiBold",
+    lyricsFontFamily: String = "Sans",
     queueAutoplay: Boolean = true,
     onQueueAutoplayChange: (Boolean) -> Unit = {},
     onLyricsSyncOffsetChange: (Long) -> Unit = {},
@@ -1392,6 +1394,8 @@ fun MediaPlayer(
             AudioStage(
                 player = player,
                 fallbackTitle = title,
+                seedMetadata = backgroundController.parked?.fileId ==
+                    fileId,
                 tokens = tokens,
                 playerTheme = playerTheme,
                 // vc191 Note 8: the stage centres its cover+title block in
@@ -1924,6 +1928,8 @@ fun MediaPlayer(
                 lyricsGlobalOffsetMs = lyricsGlobalOffsetMs,
                 lyricsTextScale = lyricsTextScale,
                 onLyricsTextScaleChange = onLyricsTextScaleChange,
+                lyricsFontWeight = lyricsFontWeight,
+                lyricsFontFamily = lyricsFontFamily,
                 queueAutoplay = queueAutoplay,
                 onQueueAutoplayChange = onQueueAutoplayChange,
                 onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
@@ -1980,6 +1986,9 @@ fun MediaPlayer(
 internal fun AudioStage(
     player: Player,
     fallbackTitle: String,
+    /** vc278 Note 19: seed tags only for this file's own parked
+     * playback; a fresh page must not show the previous track's. */
+    seedMetadata: Boolean = false,
     tokens: PlayerTokens,
     playerTheme: PlayerTheme,
     modifier: Modifier = Modifier,
@@ -1995,7 +2004,15 @@ internal fun AudioStage(
      * started at y=0 and the artwork card hid behind the TopAppBar. */
     topReserve: Dp = 0.dp
 ) {
-    var metadata by remember(player) { mutableStateOf(player.mediaMetadata) }
+    var metadata by remember(player, fallbackTitle) {
+        mutableStateOf(
+            if (seedMetadata) {
+                player.mediaMetadata
+            } else {
+                MediaMetadata.EMPTY
+            }
+        )
+    }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -2161,7 +2178,11 @@ private fun AudioArtworkBlock(
             AudioArtworkImage(artwork = artwork, size = cardSize)
         }
         Text(
-            text = metadata.title?.toString() ?: fallbackTitle,
+            text = resolveTrackDisplay(
+                metadata.title?.toString(),
+                metadata.artist?.toString(),
+                fallbackTitle
+            ).first,
             style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
@@ -2169,7 +2190,11 @@ private fun AudioArtworkBlock(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = if (compact) 8.dp else 24.dp)
         )
-        if (!compact) metadata.artist?.toString()?.let { artist ->
+        if (!compact) resolveTrackDisplay(
+            metadata.title?.toString(),
+            metadata.artist?.toString(),
+            fallbackTitle
+        ).second.takeIf { it.isNotBlank() }?.let { artist ->
             Text(
                 text = artist,
                 style = MaterialTheme.typography.bodyLarge,

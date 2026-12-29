@@ -286,6 +286,8 @@ fun PlayerControls(
     /** vc265: Aa lyrics text size + queue Autoplay. */
     lyricsTextScale: Float = 1.0f,
     onLyricsTextScaleChange: (Float) -> Unit = {},
+    lyricsFontWeight: String = "SemiBold",
+    lyricsFontFamily: String = "Sans",
     queueAutoplay: Boolean = true,
     onQueueAutoplayChange: (Boolean) -> Unit = {},
     /** vc211: the lyrics view's manual source picker — the ENABLED source
@@ -1783,10 +1785,18 @@ fun PlayerControls(
                         modifier = Modifier.padding(start = 6.dp)
                     )
                 }
-                val queueListState = rememberLazyListState(
-                    initialFirstVisibleItemIndex =
-                        queueSheetInitialIndex(currentQueueIndex, queueItems.size)
-                )
+                val queueListState = androidx.compose.runtime.saveable
+                    .rememberSaveable(
+                        saver = androidx.compose.foundation.lazy
+                            .LazyListState.Saver
+                    ) {
+                        androidx.compose.foundation.lazy.LazyListState(
+                            firstVisibleItemIndex =
+                                queueSheetInitialIndex(
+                                    currentQueueIndex, queueItems.size
+                                )
+                        )
+                    }
                 Box(modifier = Modifier.weight(1f, fill = false)) {
                 LazyColumn(
                     state = queueListState,
@@ -1940,6 +1950,10 @@ fun PlayerControls(
                 pickerOpenSignal = lyricsPickerSignal,
                 lyricsTextScale = lyricsTextScale,
                 onLyricsTextScaleChange = onLyricsTextScaleChange,
+                isPlaying = playing,
+                speed = speed,
+                lyricsFontWeight = lyricsFontWeight,
+                lyricsFontFamily = lyricsFontFamily,
                 onPickSource = { sourceLabel ->
                     onLyricsSourcePick(sourceLabel)
                     onInteraction()
@@ -3505,7 +3519,11 @@ private fun LyricsSheetContent(
     pickerActions: LyricsPickerActions = LyricsPickerActions(),
     pickerOpenSignal: Int = 0,
     lyricsTextScale: Float = 1.0f,
-    onLyricsTextScaleChange: ((Float) -> Unit)? = null
+    onLyricsTextScaleChange: ((Float) -> Unit)? = null,
+    isPlaying: Boolean = false,
+    speed: Float = 1f,
+    lyricsFontWeight: String = "SemiBold",
+    lyricsFontFamily: String = "Sans"
 ) {
     // vc235 item 11: this sheet sits on the scheme sheet container, not
     // over video — its text takes scheme colours, never the dark-stage
@@ -3624,7 +3642,11 @@ private fun LyricsSheetContent(
                     // vc258: bounded by the sheet column so the entry
                     // row + list + volume footer never overlap/clip.
                     modifier = Modifier.weight(1f, fill = false),
-                    textScale = lyricsTextScale
+                    textScale = lyricsTextScale,
+                    isPlaying = isPlaying,
+                    speed = speed,
+                    fontWeightChoice = lyricsFontWeight,
+                    fontFamilyChoice = lyricsFontFamily
                 )
             }
         }
@@ -3669,11 +3691,14 @@ internal fun LyricsLines(
     /** vc265: Aa text-size scale, applied live to every line. */
     textScale: Float = 1.0f,
     /** vc265 speed rules: frame-rate lyric position from the
-     * extrapolated clock (alt styles). Read in the draw phase and by
-     * a derived active-line index only, so 60 fps word fill never
-     * recomposes the list. Null = the poll-rate [positionMs] drives
-     * everything, as the stock sheet has always done. */
-    positionState: State<Long>? = null
+     * extrapolated clock (alt styles). Kept for call-site compat;
+     * vc278 drives the Metrolist clock from the poll truth below. */
+    positionState: State<Long>? = null,
+    /** vc278 Note 52: Metrolist clock inputs + lyrics appearance. */
+    isPlaying: Boolean = false,
+    speed: Float = 1f,
+    fontWeightChoice: String = "SemiBold",
+    fontFamilyChoice: String = "Sans"
 ) {
     val lyricsContent = contentColorOverride ?: playerContentColor(tokens, playerTheme)
     val lyricsSecondary = secondaryColorOverride ?: playerSecondaryColor(tokens, playerTheme)
@@ -3704,7 +3729,9 @@ internal fun LyricsLines(
             onSourceLabelClick = onSourceLabelClick,
             contentColorOverride = lyricsContent,
             secondaryColorOverride = lyricsSecondary,
-            textScale = textScale
+            textScale = textScale,
+            fontWeightChoice = fontWeightChoice,
+            fontFamilyChoice = fontFamilyChoice
         )
         return
     }
@@ -3725,25 +3752,34 @@ internal fun LyricsLines(
             LyricsRomanizer.romanize(text, script)
         }
     }
-    // vc265 speed rules: cached lyric layout per song/width/text-size.
-    // Word char ranges are built once; a frame only moves the fill
-    // edge over the active line (SweepLyricLine), and LazyColumn
-    // already composes visible lines only.
-    var lyricsWidthPx by remember { mutableIntStateOf(0) }
-    val lineLayouts = remember(content, lyricsWidthPx, textScale) {
-        PlayerCoverCache.lyricLayouts.getOrBuild(
-            LyricLayoutKey(
-                songKey = lyricSongKey(content.lines),
-                widthPx = lyricsWidthPx,
-                textScaleBucket = lyricTextScaleBucket(textScale)
-            ),
-            content.lines
-        ).first
+    // vc278 Note 52/43: the Metrolist never-backwards frame clock,
+    // fed the same poll truth Metrolist always used (positionMs is
+    // already sync-offset shifted by every caller; timing inputs and
+    // clock constants unchanged, so perfect sync stays perfect).
+    // Line-synced songs now sweep at frame rate in every style
+    // instead of jumping at the 100-250ms poll rate.
+    val lyricsClock = remember(content) { MetrolistLyricsClock() }
+    var displayMs by remember(content) { mutableLongStateOf(positionMs) }
+    LaunchedEffect(positionMs, isPlaying, speed) {
+        lyricsClock.update(
+            positionMs = positionMs,
+            isPlaying = isPlaying,
+            speed = speed,
+            nowMs = System.currentTimeMillis()
+        )
+        if (!isPlaying) displayMs = positionMs
     }
-    val effectivePositionState = positionState ?: rememberUpdatedState(positionMs)
-    Box(
-        modifier = modifier.onSizeChanged { lyricsWidthPx = it.width }
-    ) {
+    LaunchedEffect(isPlaying, speed) {
+        if (!isPlaying) return@LaunchedEffect
+        while (true) {
+            androidx.compose.runtime.withFrameMillis { }
+            displayMs = lyricsClock.displayAt(
+                System.currentTimeMillis()
+            ) + metrolistPresentationLeadMs(60f, speed)
+        }
+    }
+    val effectivePositionState = rememberUpdatedState(displayMs)
+    Box(modifier = modifier) {
         // vc202 fix: the lyrics scroll state lives in the Box scope, not
         // inside the Column below — the return pill is a direct Box child
         // (it needs the BoxScope BottomCenter alignment to overlay the
@@ -3892,8 +3928,12 @@ internal fun LyricsLines(
                         // vc273 point 18c: shared base size x his
                         // Aa scale, same in every style.
                         val lineStyle = baseStyle.copy(
-                            fontWeight = androidx.compose.ui.text.font
-                                .FontWeight.SemiBold,
+                            fontWeight = lyricsComposeFontWeight(
+                                fontWeightChoice
+                            ),
+                            fontFamily = lyricsComposeFontFamily(
+                                fontFamilyChoice
+                            ),
                             fontSize = lyricsFontSizeSp(textScale).sp,
                             lineHeight = lyricsLineHeightSp(textScale).sp
                         )
@@ -3909,14 +3949,24 @@ internal fun LyricsLines(
                             // phase. No AnnotatedString rebuild, no
                             // re-shape or re-wrap per frame; timings are
                             // the source's own, never derived.
-                            SweepLyricLine(
-                                layout = lineLayouts[index],
-                                style = lineStyle,
-                                litColor = lyricsContent,
+                            MetrolistGlyphMaskLine(
+                                line = line,
+                                nextLineStartMs = content.lines
+                                    .getOrNull(index + 1)?.timeMs,
+                                positionMs = displayMs,
+                                textScale = textScale,
+                                brightColor = lyricsContent,
                                 dimColor = lyricsContent.copy(
                                     alpha = lyricsLineAlpha(isCurrent = false)
                                 ),
-                                positionState = effectivePositionState
+                                fontWeight = lyricsComposeFontWeight(
+                                    fontWeightChoice
+                                ),
+                                fontFamily = lyricsComposeFontFamily(
+                                    fontFamilyChoice
+                                ),
+                                textAlign = androidx.compose.ui.text
+                                    .style.TextAlign.Start
                             )
                         } else {
                             Text(
@@ -4000,99 +4050,6 @@ internal fun LyricsLines(
 }
 
 /**
- * vc265 speed rules: the active word-timed line. Two copies of one
- * cached text layout — dim under, lit over — and the lit copy is
- * clipped at the sweep fill edge inside the draw phase, per visual
- * line band (wrapped lines fill band by band; RTL fills from the
- * right). A frame therefore paints only this line's clip edge: no
- * string rebuild, no re-shape, no re-wrap, no recomposition.
- */
-@Composable
-private fun SweepLyricLine(
-    layout: LyricLineLayout,
-    style: TextStyle,
-    litColor: Color,
-    dimColor: Color,
-    positionState: State<Long>
-) {
-    var textLayout by remember(layout, style) {
-        mutableStateOf<TextLayoutResult?>(null)
-    }
-    // vc265: the sweep is draw-phase clip, so no span styles exist
-    // for semantics/tests to read. Expose the sung-word count as
-    // stateDescription via derivedStateOf — it recomposes only at
-    // word boundaries, never per position poll.
-    val sungWords by remember(layout) {
-        derivedStateOf {
-            layout.words.count { positionState.value >= it.startMs }
-        }
-    }
-    Box(
-        modifier = Modifier.semantics {
-            stateDescription =
-                "lyrics sweep sung $sungWords of ${layout.words.size}"
-        }
-    ) {
-        Text(
-            text = layout.text,
-            style = style,
-            color = dimColor,
-            onTextLayout = { textLayout = it }
-        )
-        Text(
-            text = layout.text,
-            style = style,
-            color = litColor,
-            // vc270 guardian fix: the lit copy is paint only — the
-            // dim copy above already carries the line's text in
-            // semantics. Without this the active line reads twice
-            // (screen reader + vc218 romanization row found 2 nodes
-            // once line-synced lines started sweeping too).
-            modifier = Modifier.clearAndSetSemantics { }.drawWithContent {
-                val result = textLayout ?: return@drawWithContent
-                val charPos = lyricSweepCharPosition(layout, positionState.value)
-                if (charPos <= 0f) return@drawWithContent
-                val rtl = layout.text.isNotEmpty() &&
-                    result.getParagraphDirection(0) == ResolvedTextDirection.Rtl
-                for (visualLine in 0 until result.lineCount) {
-                    val lineStart = result.getLineStart(visualLine)
-                    val lineEnd = result.getLineEnd(visualLine)
-                    val top = result.getLineTop(visualLine)
-                    val bottom = result.getLineBottom(visualLine)
-                    when {
-                        charPos >= lineEnd -> clipRect(top = top, bottom = bottom) {
-                            this@drawWithContent.drawContent()
-                        }
-                        charPos > lineStart -> {
-                            val charIndex = charPos.toInt()
-                                .coerceIn(lineStart, maxOf(lineStart, lineEnd - 1))
-                            val fraction = (charPos - charIndex).coerceIn(0f, 1f)
-                            val x0 = result.getHorizontalPosition(
-                                charIndex, usePrimaryDirection = true
-                            )
-                            val x1 = result.getHorizontalPosition(
-                                minOf(charIndex + 1, layout.text.length),
-                                usePrimaryDirection = true
-                            )
-                            val edgeX = x0 + (x1 - x0) * fraction
-                            if (rtl) {
-                                clipRect(left = edgeX, top = top, bottom = bottom) {
-                                    this@drawWithContent.drawContent()
-                                }
-                            } else {
-                                clipRect(right = edgeX, top = top, bottom = bottom) {
-                                    this@drawWithContent.drawContent()
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        )
-    }
-}
-
-/**
  * vc212 (vc211 Note 5 tweak): the UNSYNCED lyrics rendering — extracted
  * out of [LyricsLines] so the synced path above stays byte-for-byte the
  * vc205/vc211 behaviour. What was dead before: the unsynced lines went
@@ -4130,7 +4087,9 @@ private fun UnsyncedLyricsLines(
     onSourceLabelClick: (() -> Unit)? = null,
     contentColorOverride: Color? = null,
     secondaryColorOverride: Color? = null,
-    textScale: Float = 1.0f
+    textScale: Float = 1.0f,
+    fontWeightChoice: String = "SemiBold",
+    fontFamilyChoice: String = "Sans"
 ) {
     val lyricsContent = contentColorOverride ?: playerContentColor(tokens, playerTheme)
     val lyricsSecondary = secondaryColorOverride ?: playerSecondaryColor(tokens, playerTheme)
@@ -4180,6 +4139,8 @@ private fun UnsyncedLyricsLines(
             Text(
                 text = interaction.selectableText,
                 style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = lyricsComposeFontWeight(fontWeightChoice),
+                    fontFamily = lyricsComposeFontFamily(fontFamilyChoice),
                     fontSize = lyricsFontSizeSp(textScale).sp,
                     lineHeight = lyricsLineHeightSp(textScale).sp
                 ),

@@ -158,7 +158,22 @@ fun LocalPreviewScreen(
     val playerSession = remember {
         PlayerSession().apply {
             subtitleAppearance = SubtitleAppearanceStore.load(context)
+            onPlaybackModesChanged = { shuffle, repeatAll ->
+                localScope.launch {
+                    settingsRepository.update {
+                        it.copy(
+                            playbackShuffle = shuffle,
+                            playbackRepeatAll = repeatAll
+                        )
+                    }
+                }
+            }
         }
+    }
+    LaunchedEffect(localPrefs.playbackShuffle, localPrefs.playbackRepeatAll) {
+        playerSession.seedPlaybackModes(
+            localPrefs.playbackShuffle, localPrefs.playbackRepeatAll
+        )
     }
     // vc241: Retry on a failed resolve re-runs it in place.
     var resolveGeneration by remember(localPath, displayName) {
@@ -406,6 +421,8 @@ fun LocalPreviewScreen(
                         // vc267 HIGH-2: Aa / Autoplay / adapt-colours
                         // were the player defaults here — dead controls.
                         lyricsTextScale = localPrefs.lyricsTextScale,
+                        lyricsFontWeight = localPrefs.lyricsFontWeight,
+                        lyricsFontFamily = localPrefs.lyricsFontFamily,
                         onLyricsTextScaleChange = { scale ->
                             localScope.launch {
                                 settingsRepository.update {
@@ -519,6 +536,8 @@ fun LocalPreviewScreen(
                     // defaults here — dead controls. (Stock chrome has
                     // no adapt-colours surface; Alt carries that pref.)
                     lyricsTextScale = localPrefs.lyricsTextScale,
+                    lyricsFontWeight = localPrefs.lyricsFontWeight,
+                    lyricsFontFamily = localPrefs.lyricsFontFamily,
                     onLyricsTextScaleChange = { scale ->
                         localScope.launch {
                             settingsRepository.update {
