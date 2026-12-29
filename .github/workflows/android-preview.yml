@@ -84,7 +84,7 @@ jobs:
           --tests "*BackupDriveVc257Test*"
           --tests "*OnlineLyricsTest*"
           --tests "*EmbeddedLyricsTest*"
-          --tests "*TelegramMediaByteSourceVc259Test*" --tests "*LiveSyncTest*" --tests "*FolderDownloadCountsTest*" --tests "*UploadSessionMatcherTest*" --tests "*TransferTruthEngineTest*" --tests "*Vc275StallAndGateTest*" --tests "*Vc275PruneQuarantineTest*" --tests "*Vc276TruthAndAdmissionTest*"
+          --tests "*TelegramMediaByteSourceVc259Test*" --tests "*LiveSyncTest*" --tests "*FolderDownloadCountsTest*" --tests "*UploadSessionMatcherTest*" --tests "*TransferTruthEngineTest*" --tests "*Vc275StallAndGateTest*" --tests "*Vc275PruneQuarantineTest*" --tests "*Vc276TruthAndAdmissionTest*" --tests "*Vc277UploadMovementTest*" --tests "*SortMemoryTest*"
 
       # vc253: same failure dump for desktop tests (Gradle condenses
       # coroutine-thrown failures to one frame with no message).
@@ -96,7 +96,7 @@ jobs:
           done
 
       - name: Render backup drive cards
-        run: ./gradlew :ui:desktopTest --tests "*BackupDrivesRenderTest*" --tests "*Vc253RenderTest*" --tests "*Vc254RenderTest*" --tests "*Vc255RenderTest*" --tests "*Vc256ArchivePropertiesTest*" --tests "*BottomStackInsetTest*" --tests "*TransfersOverlapRenderTest*" --tests "*WidgetSettingsRenderTest*" --tests "*Vc273MediaReturnTest*"
+        run: ./gradlew :ui:desktopTest --tests "*BackupDrivesRenderTest*" --tests "*Vc253RenderTest*" --tests "*Vc254RenderTest*" --tests "*Vc255RenderTest*" --tests "*Vc256ArchivePropertiesTest*" --tests "*BottomStackInsetTest*" --tests "*TransfersOverlapRenderTest*" --tests "*WidgetSettingsRenderTest*" --tests "*Vc273MediaReturnTest*" --tests "*HomeCategoryRouteTest*"
 
       - name: Upload backup screenshots
         if: always()
@@ -454,7 +454,8 @@ jobs:
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.core.transfer.NotificationVc275UiTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/notification-vc275/screenshots" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/notification-vc275/results.xml" || true; adb pull /sdcard/Pictures/vc275-evidence "$GITHUB_WORKSPACE/smoke-evidence/notification-vc275/screenshots" || true; echo "notification-vc275 $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.Vc276IslandTruthUiTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/island-truth-vc276/screenshots" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/island-truth-vc276/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*Vc276IslandTruthUiTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/island-truth-vc276/" || true; adb pull /sdcard/Pictures/vc276-evidence "$GITHUB_WORKSPACE/smoke-evidence/island-truth-vc276/screenshots" || true; echo "island-truth-vc276 $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.IslandDragVc277UiTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/island-drag-vc277/screenshots" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/island-drag-vc277/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*IslandDragVc277UiTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/island-drag-vc277/" || true; adb pull /sdcard/Pictures/vc277-evidence "$GITHUB_WORKSPACE/smoke-evidence/island-drag-vc277/screenshots" || true; echo "island-drag-vc277 $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
-            test "$(wc -l < "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt")" -eq 44 && awk '$2 != 0 {bad=1} END {exit bad}' "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.Vc277EvidenceUiTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/vc277-evidence/screenshots" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/vc277-evidence/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*Vc277EvidenceUiTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/vc277-evidence/" || true; adb pull /sdcard/Pictures/vc277-evidence "$GITHUB_WORKSPACE/smoke-evidence/vc277-evidence/screenshots" || true; echo "vc277-evidence $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
+            test "$(wc -l < "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt")" -eq 46 && awk '$2 != 0 {bad=1} END {exit bad}' "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"
       - name: Upload smoke evidence
         if: always()
         uses: actions/upload-artifact@v7
