@@ -27,6 +27,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -52,7 +53,48 @@ import com.drdisagree.teledrive.resources.common_folder_name
 import com.drdisagree.teledrive.resources.common_no_subfolders
 import com.drdisagree.teledrive.resources.common_one_level
 import com.drdisagree.teledrive.resources.files_new_folder
+import com.drdisagree.teledrive.resources.loading_stage_opening
 import org.jetbrains.compose.resources.stringResource
+
+/**
+ * vc277 guardian fix: the folder picker opens at once in this loading
+ * state while the host validates the remembered folder chain — the
+ * tap is answered immediately (title, spinner, working Cancel), then
+ * the real picker lands in the remembered place. Before this the host
+ * rendered nothing until validation finished, so a slow chain read
+ * looked like a dead tap.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun FolderPickerLoadingDialog(
+    title: String,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(160.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                Spacer(Modifier.width(16.dp))
+                Text(
+                    text = stringResource(Res.string.loading_stage_opening),
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                shapes = ButtonDefaults.shapes()
+            ) { Text(stringResource(Res.string.common_cancel)) }
+        }
+    )
+}
 
 /** Navigating into a folder does not select it; confirming targets the folder being shown. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

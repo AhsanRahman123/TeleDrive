@@ -91,7 +91,30 @@ class SearchViewModel(
     }.getOrNull()?.let { name -> FileCategory.entries.firstOrNull { it.name == name } }
 
     private val query = MutableStateFlow("")
-    private val filters = MutableStateFlow(SearchFilters(category = routeCategory))
+
+    /**
+     * vc277 guardian fix (first-paint sort flip): seed this surface's
+     * remembered sort synchronously from the warm BrowsingState cache
+     * at construction, so the first query and first painted sort label
+     * are already his last sort. A cold process (cache still null)
+     * falls back to the async restore in init — named gate limit.
+     */
+    private val seededSort: Pair<FileSortField, SortDirection>? =
+        settingsRepository.cachedBrowsingState
+            ?.let { SortMemory.sort(it, "search.${routeCategory?.name ?: "ALL"}") }
+            ?.let { (fieldName, directionName) ->
+                val field = FileSortField.entries.firstOrNull { it.name == fieldName }
+                val direction = SortDirection.entries.firstOrNull { it.name == directionName }
+                if (field != null && direction != null) field to direction else null
+            }
+
+    private val filters = MutableStateFlow(
+        SearchFilters(
+            category = routeCategory,
+            sortField = seededSort?.first ?: SearchFilters().sortField,
+            sortDirection = seededSort?.second ?: SearchFilters().sortDirection
+        )
+    )
 
     /**
      * vc277 (Notes 82/64): this surface's sort-memory name. A category
@@ -106,13 +129,18 @@ class SearchViewModel(
     private var sortTouched = false
 
     /** vc277: remembered scroll for this surface, restored once by the screen. */
-    private val _savedScroll = MutableStateFlow<Pair<Int, Int>?>(null)
+    private val _savedScroll = MutableStateFlow<Pair<Int, Int>?>(
+        settingsRepository.cachedBrowsingState
+            ?.let { SortMemory.scroll(it, memorySurface) }
+    )
     val savedScroll: StateFlow<Pair<Int, Int>?> = _savedScroll.asStateFlow()
 
     /** True once the remembered scroll has been read (null = none stored). */
-    private val _savedScrollLoaded = MutableStateFlow(false)
+    private val _savedScrollLoaded = MutableStateFlow(
+        settingsRepository.cachedBrowsingState != null
+    )
     val savedScrollLoaded: StateFlow<Boolean> = _savedScrollLoaded.asStateFlow()
-    private var lastSavedScroll: Pair<Int, Int>? = null
+    private var lastSavedScroll: Pair<Int, Int>? = _savedScroll.value
 
     // A category section is searching from the first frame (its results
     // arrive after the query debounce); plain Search starts idle.

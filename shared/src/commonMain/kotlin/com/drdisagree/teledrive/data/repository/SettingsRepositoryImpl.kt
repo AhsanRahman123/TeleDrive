@@ -21,18 +21,31 @@ import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlin.concurrent.Volatile
 
 class SettingsRepositoryImpl(
     private val dataStore: DataStore<Preferences>,
     private val credentialCipher: CredentialCipher
 ) : SettingsRepository {
 
-    override val preferences: Flow<UserPreferences> = dataStore.data.map { it.toUserPreferences() }
+    // vc277 guardian fix: warm BrowsingState cache for first-paint sort
+    // seeding (see SettingsRepository.cachedBrowsingState). Updated on
+    // every preferences emission and every write through this instance
+    // (the DI singleton), so by the time he opens a sort surface the
+    // remembered sort is already in hand.
+    @Volatile
+    override var cachedBrowsingState: String? = null
+        private set
+
+    override val preferences: Flow<UserPreferences> = dataStore.data.map { stored ->
+        stored.toUserPreferences().also { cachedBrowsingState = it.browsingState }
+    }
 
     override suspend fun update(transform: (UserPreferences) -> UserPreferences) {
         dataStore.edit { mutable ->
             val updated = transform(mutable.toUserPreferences())
             mutable.write(updated)
+            cachedBrowsingState = updated.browsingState
         }
     }
 

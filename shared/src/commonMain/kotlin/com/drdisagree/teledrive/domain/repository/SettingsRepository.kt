@@ -10,6 +10,17 @@ interface SettingsRepository {
 
     val preferences: Flow<UserPreferences>
 
+    /**
+     * vc277 guardian fix (first-paint sort flip): the last BrowsingState
+     * this process has already read or written, synchronously readable
+     * so a sort surface can seed its remembered sort before first paint
+     * instead of painting the default and flipping when the async
+     * DataStore read lands. Null only on a truly cold process that has
+     * not read preferences yet — that first surface still restores
+     * async (named limit in the vc277 gate).
+     */
+    val cachedBrowsingState: String? get() = null
+
     suspend fun update(transform: (UserPreferences) -> UserPreferences)
 
     /**

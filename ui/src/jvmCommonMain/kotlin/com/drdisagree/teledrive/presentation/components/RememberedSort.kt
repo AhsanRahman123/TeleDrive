@@ -31,9 +31,16 @@ fun <T : Enum<T>> rememberRememberedSort(
 ): MutableState<T> {
     val settingsRepository = koinInject<SettingsRepository>()
     val scope = rememberCoroutineScope()
+    // vc277 guardian fix: seed from the warm BrowsingState cache during
+    // composition so first paint already shows the remembered sort;
+    // the async read below only reconciles a cold process.
+    val seeded = settingsRepository.cachedBrowsingState
+        ?.let { SortMemory.sort(it, surface)?.first }
+        ?.let { name -> entries.firstOrNull { it.name == name } }
+        ?: default
     val state = remember(surface) {
         object : MutableState<T> {
-            private val inner = mutableStateOf(default)
+            private val inner = mutableStateOf(seeded)
             var touched = false
             override var value: T
                 get() = inner.value
@@ -75,9 +82,13 @@ fun rememberRememberedSortValue(
 ): MutableState<String> {
     val settingsRepository = koinInject<SettingsRepository>()
     val scope = rememberCoroutineScope()
+    val seeded = settingsRepository.cachedBrowsingState
+        ?.let { SortMemory.sort(it, surface)?.first }
+        ?.takeIf { it in allowed }
+        ?: default
     val state = remember(surface) {
         object : MutableState<String> {
-            private val inner = mutableStateOf(default)
+            private val inner = mutableStateOf(seeded)
             var touched = false
             override var value: String
                 get() = inner.value

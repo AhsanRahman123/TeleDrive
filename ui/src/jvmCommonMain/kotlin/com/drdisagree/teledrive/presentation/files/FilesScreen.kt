@@ -177,6 +177,7 @@ import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControl
 import com.drdisagree.teledrive.presentation.components.FolderGridItem
 import com.drdisagree.teledrive.presentation.components.FolderInfoSheet
 import com.drdisagree.teledrive.presentation.components.FolderPickerDialog
+import com.drdisagree.teledrive.presentation.components.FolderPickerLoadingDialog
 import com.drdisagree.teledrive.presentation.components.FolderRow
 import com.drdisagree.teledrive.presentation.components.LoadingState
 import com.drdisagree.teledrive.presentation.components.ErrorState
@@ -283,7 +284,9 @@ import com.drdisagree.teledrive.resources.preview_share_chooser_title
 import kotlin.time.Duration.Companion.milliseconds
 import com.drdisagree.teledrive.core.files.SortMemory
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -2324,38 +2327,61 @@ fun FolderPickerHost(
 
     // vc277: read the remembered folder chain + scroll once, validate
     // the chain level by level (a deleted/moved/excluded folder
-    // truncates to its parent, never a blank picker), and only then
-    // show the dialog — it opens in the remembered place, not root.
+    // truncates to its parent, never a blank picker) — it opens in the
+    // remembered place, not root.
+    // vc277 guardian fix: the dialog itself shows immediately in a
+    // loading state (below) while this validation runs; it never sits
+    // invisible behind a tap that looks dead. A chain read that hangs
+    // or throws falls back to the root after a timeout instead of
+    // never opening, and that fallback does not overwrite the
+    // remembered place (suppressed save until he navigates himself).
     var initialPlace by remember {
         mutableStateOf<Pair<List<String>, Pair<Int, Int>>?>(null)
     }
+    var placeIsFallback by remember { mutableStateOf(false) }
     LaunchedEffect(memorySurface) {
-        val raw = settingsRepository.preferences.first().browsingState
-        val rememberedChain = SortMemory.place(raw, memorySurface)
-            ?.split(PATH_SEPARATOR)
-            ?.filter { it.isNotEmpty() }
-            .orEmpty()
-        val validChain = mutableListOf<String>()
-        var parentId: String? = null
-        for (folderId in rememberedChain) {
-            if (folderId in excludedFolderIds) break
-            val siblings = loadChildren(parentId)
-            childrenCache[parentId ?: ROOT_KEY] = siblings
-            siblings.forEach { namesCache[it.id] = it.name }
-            if (siblings.none { it.id == folderId }) break
-            validChain += folderId
-            parentId = folderId
+        val validated = withTimeoutOrNull(FOLDER_PICKER_OPEN_TIMEOUT_MS) {
+            try {
+                val raw = settingsRepository.preferences.first().browsingState
+                val rememberedChain = SortMemory.place(raw, memorySurface)
+                    ?.split(PATH_SEPARATOR)
+                    ?.filter { it.isNotEmpty() }
+                    .orEmpty()
+                val validChain = mutableListOf<String>()
+                var parentId: String? = null
+                for (folderId in rememberedChain) {
+                    if (folderId in excludedFolderIds) break
+                    val siblings = loadChildren(parentId)
+                    childrenCache[parentId ?: ROOT_KEY] = siblings
+                    siblings.forEach { namesCache[it.id] = it.name }
+                    if (siblings.none { it.id == folderId }) break
+                    validChain += folderId
+                    parentId = folderId
+                }
+                // Pre-load the landing folder so its rows paint with the dialog.
+                val landing = loadChildren(parentId)
+                childrenCache[parentId ?: ROOT_KEY] = landing
+                landing.forEach { namesCache[it.id] = it.name }
+                val scroll = if (validChain == rememberedChain) {
+                    SortMemory.scroll(raw, memorySurface) ?: (0 to 0)
+                } else {
+                    0 to 0
+                }
+                validChain to scroll
+            } catch (e: TimeoutCancellationException) {
+                throw e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
         }
-        // Pre-load the landing folder so its rows paint with the dialog.
-        val landing = loadChildren(parentId)
-        childrenCache[parentId ?: ROOT_KEY] = landing
-        landing.forEach { namesCache[it.id] = it.name }
-        val scroll = if (validChain == rememberedChain) {
-            SortMemory.scroll(raw, memorySurface) ?: (0 to 0)
+        if (validated != null) {
+            initialPlace = validated
         } else {
-            0 to 0
+            placeIsFallback = true
+            initialPlace = emptyList<String>() to (0 to 0)
         }
-        initialPlace = validChain to scroll
     }
 
     LaunchedEffect(requestedLevel, reloadToken) {
@@ -2370,7 +2396,11 @@ fun FolderPickerHost(
     }
 
     var saveJob by remember { mutableStateOf<Job?>(null) }
-    val place = initialPlace ?: return
+    val place = initialPlace
+    if (place == null) {
+        FolderPickerLoadingDialog(title = title, onDismiss = onDismiss)
+        return
+    }
     FolderPickerDialog(
         title = title,
         confirmLabel = confirmLabel,
@@ -2397,6 +2427,13 @@ fun FolderPickerHost(
         initialPath = place.first,
         initialScroll = place.second,
         onPlaceChange = { path, index, offset ->
+            // Timeout/error fallback landed at root: do not erase the
+            // remembered place just for opening slowly. Once he
+            // navigates into a folder himself, saving resumes.
+            if (placeIsFallback) {
+                if (path.isEmpty()) return@FolderPickerDialog
+                placeIsFallback = false
+            }
             saveJob?.cancel()
             saveJob = scope.launch {
                 delay(400)
@@ -2415,6 +2452,10 @@ fun FolderPickerHost(
 }
 
 private const val PATH_SEPARATOR = "\u001F"
+
+/** vc277 guardian fix: longest the picker may sit in its loading state
+ * before falling back to the root instead of never opening. */
+private const val FOLDER_PICKER_OPEN_TIMEOUT_MS = 4_000L
 
 private const val ROOT_KEY = "__root__"
 
