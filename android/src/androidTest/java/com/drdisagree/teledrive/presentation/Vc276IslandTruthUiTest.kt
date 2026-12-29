@@ -106,14 +106,20 @@ class Vc276IslandTruthUiTest {
 
     /**
      * Production shell over a Home-like large header
-     * (176 dp incl. status, reporting 152) plus a Transfers
-     * search row pushed by the expanded-card clearance,
-     * exactly as TransfersScreen pads its list.
+     * (176 dp incl. status, reporting 152) plus a search row
+     * pushed by the expanded-card clearance. Guardian defect
+     * 3: [transfers] renders the real Transfers surface shape
+     * instead — standard 64 dp "Transfers" bar (no header
+     * report, as in TransfersScreen), list top padding
+     * max(64, expanded clearance), full-width search, then
+     * the filter row — so screenshot 02 is its own surface,
+     * not a duplicate of the Home capture.
      */
     private fun host(
         headerDp: androidx.compose.runtime.MutableState<Float>,
         widthDp: Int = 360,
-        heightDp: Int = 806
+        heightDp: Int = 806,
+        transfers: Boolean = false
     ) {
         composeRule.setContent {
             MaterialTheme {
@@ -135,7 +141,11 @@ class Vc276IslandTruthUiTest {
                             )
                         },
                         content = {
-                            ReportIslandHeaderClearance(headerDp.value)
+                            if (!transfers) {
+                                ReportIslandHeaderClearance(
+                                    headerDp.value
+                                )
+                            }
                             val clearance =
                                 LocalIslandClearance.current
                             Column(Modifier.fillMaxSize()) {
@@ -152,18 +162,36 @@ class Vc276IslandTruthUiTest {
                                         Alignment.BottomStart
                                 ) {
                                     Text(
-                                        "Pranto Drive",
+                                        if (transfers) {
+                                            "Transfers"
+                                        } else {
+                                            "Pranto Drive"
+                                        },
                                         modifier = Modifier
                                             .padding(16.dp)
-                                            .testTag("home-title")
+                                            .testTag(
+                                                if (transfers) {
+                                                    "transfers-title"
+                                                } else {
+                                                    "home-title"
+                                                }
+                                            )
                                     )
                                 }
                                 Box(
                                     Modifier
                                         .fillMaxWidth()
                                         .padding(
-                                            top = clearance
-                                                .expandedClearanceDp.dp,
+                                            top = if (transfers) {
+                                                maxOf(
+                                                    64f,
+                                                    clearance
+                                                        .expandedClearanceDp
+                                                ).dp
+                                            } else {
+                                                clearance
+                                                    .expandedClearanceDp.dp
+                                            },
                                             start = 16.dp,
                                             end = 16.dp
                                         )
@@ -175,7 +203,51 @@ class Vc276IslandTruthUiTest {
                                     contentAlignment =
                                         Alignment.CenterStart
                                 ) {
-                                    Text("Search transfers")
+                                    Text(
+                                        if (transfers) {
+                                            "Search downloads " +
+                                                "and transfers"
+                                        } else {
+                                            "Search transfers"
+                                        },
+                                        modifier = Modifier
+                                            .padding(start = 12.dp)
+                                    )
+                                }
+                                if (transfers) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(
+                                                top = 10.dp,
+                                                start = 16.dp,
+                                                end = 16.dp
+                                            )
+                                            .height(40.dp)
+                                            .background(
+                                                Color(0xFFE8E8E8)
+                                            )
+                                            .testTag(
+                                                "transfers-filters"
+                                            ),
+                                        contentAlignment =
+                                            Alignment.CenterStart
+                                    ) {
+                                        Text(
+                                            "All files    " +
+                                                "Newest first",
+                                            modifier = Modifier
+                                                .padding(start = 12.dp)
+                                        )
+                                    }
+                                    Text(
+                                        "5 shown · 0 selected",
+                                        modifier = Modifier
+                                            .padding(
+                                                top = 10.dp,
+                                                start = 16.dp
+                                            )
+                                    )
                                 }
                                 Text("Content row one")
                             }
@@ -220,7 +292,8 @@ class Vc276IslandTruthUiTest {
             "search top ${search.top} under card " +
                 "bottom ${island.bottom}"
         }
-        shot("02-card-search-clear.png")
+        // Screenshot 02 is the Transfers surface test below
+        // (guardian defect 3: it was a duplicate of 01).
         // Collapse to pill: ring number is the same 40.
         composeRule.onNodeWithTag("transfer-island-collapse")
             .performTouchInput { click(center) }
@@ -247,6 +320,58 @@ class Vc276IslandTruthUiTest {
         shot("05-pill-pressed.png")
         composeRule.onNodeWithTag("transfer-island")
             .performTouchInput { up() }
+    }
+
+    // Guardian defect 3: real Transfers surface — expanded
+    // card over the standard Transfers bar, search and
+    // filter row pushed clear below it, never covered.
+    @Test
+    fun transfersSearchFiltersClearOfExpandedCard() {
+        val header = mutableStateOf(64f)
+        host(header, transfers = true)
+        composeRule.onNodeWithTag("transfer-island-expanded")
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("Transfers  40%")
+            .assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "Search downloads and transfers"
+        ).assertIsDisplayed()
+        composeRule.waitForIdle()
+        assertIslandBelow("transfers-title")
+        val island = composeRule.onNodeWithTag("island-overlay")
+            .fetchSemanticsNode().boundsInRoot
+        val search = composeRule.onNodeWithTag("transfers-search")
+            .fetchSemanticsNode().boundsInRoot
+        val filters = composeRule
+            .onNodeWithTag("transfers-filters")
+            .fetchSemanticsNode().boundsInRoot
+        assert(search.top >= island.bottom - 1f) {
+            "search top ${search.top} under card " +
+                "bottom ${island.bottom}"
+        }
+        assert(filters.top >= island.bottom - 1f) {
+            "filters top ${filters.top} under card " +
+                "bottom ${island.bottom}"
+        }
+        shot("02-card-search-clear.png")
+        // Collapse: search/filters return to normal clearance
+        // and stay clear of the pill.
+        composeRule.onNodeWithTag("transfer-island-collapse")
+            .performTouchInput { click(center) }
+        composeRule.onNodeWithTag("transfer-island")
+            .assertIsDisplayed()
+        composeRule.waitForIdle()
+        Thread.sleep(600)
+        composeRule.waitForIdle()
+        val pill = composeRule.onNodeWithTag("island-overlay")
+            .fetchSemanticsNode().boundsInRoot
+        val searchAfter = composeRule
+            .onNodeWithTag("transfers-search")
+            .fetchSemanticsNode().boundsInRoot
+        assert(searchAfter.top >= pill.bottom - 1f) {
+            "search top ${searchAfter.top} under pill " +
+                "bottom ${pill.bottom}"
+        }
     }
 
     @Test

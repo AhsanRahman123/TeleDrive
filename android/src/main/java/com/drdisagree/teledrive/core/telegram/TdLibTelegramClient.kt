@@ -99,6 +99,16 @@ class TdLibTelegramClient(
 
     @Volatile
     private var networkCallbackRegistered = false
+
+    // Guardian defect 2: last network type actually declared
+    // to TDLib (class name; a fresh TdApi instance is built
+    // per computation). The callback re-declares only when
+    // the computed type really changed, so frequent mobile
+    // capability changes cannot churn SetNetworkType and
+    // reopen connections mid-upload.
+    @Volatile
+    private var lastDeclaredNetworkType: String? = null
+    private val networkTypeMutex = Mutex()
     private val ownWrites = OwnWrites()
 
     /**
@@ -452,14 +462,50 @@ class TdLibTelegramClient(
      */
     override suspend fun reconnect() {
         if (client == null || !parametersReady) return
-        runCatching { send<TdApi.Ok>(TdApi.SetNetworkType(currentNetworkType())) }
-            .onFailure { SafeLog.w(TAG, "Could not force a reconnect", it) }
+        // Forced declaration (start declares once through
+        // here; proxy change forces a fresh route). Records
+        // the type so the callback stays quiet until the
+        // computed type really changes.
+        networkTypeMutex.withLock { declareNetworkTypeLocked() }
+    }
+
+    /**
+     * Guardian defect 2: callback path. Computes the type
+     * and declares it only on a real change since the last
+     * declaration; same-type capability churn is a no-op.
+     * Before parameters are ready nothing is recorded, so
+     * the start declaration still happens exactly once.
+     */
+    private suspend fun declareNetworkTypeIfChanged() {
+        if (client == null || !parametersReady) return
+        networkTypeMutex.withLock {
+            if (client == null || !parametersReady) return
+            val type = currentNetworkType()
+            if (type.javaClass.name == lastDeclaredNetworkType) {
+                return
+            }
+            declareNetworkTypeLocked(type)
+        }
+    }
+
+    private suspend fun declareNetworkTypeLocked(
+        type: TdApi.NetworkType = currentNetworkType()
+    ) {
+        runCatching { send<TdApi.Ok>(TdApi.SetNetworkType(type)) }
+            .onSuccess {
+                lastDeclaredNetworkType = type.javaClass.name
+            }
+            .onFailure {
+                SafeLog.w(TAG, "Could not force a reconnect", it)
+            }
     }
 
     /**
      * vc276 (Note 49): declare the network type whenever it
      * changes (WiFi/mobile switch), as TDLib requires, so its
      * reconnect is not delayed by a stale type mid-upload.
+     * Guardian defect 2: only a real computed type change
+     * declares; capability churn on the same type does not.
      */
     private fun registerNetworkCallback() {
         if (networkCallbackRegistered) return
@@ -472,18 +518,24 @@ class TdLibTelegramClient(
                 android.net.NetworkRequest.Builder().build(),
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
-                        scope.launch { reconnect() }
+                        scope.launch {
+                            declareNetworkTypeIfChanged()
+                        }
                     }
 
                     override fun onLost(network: Network) {
-                        scope.launch { reconnect() }
+                        scope.launch {
+                            declareNetworkTypeIfChanged()
+                        }
                     }
 
                     override fun onCapabilitiesChanged(
                         network: Network,
                         capabilities: NetworkCapabilities
                     ) {
-                        scope.launch { reconnect() }
+                        scope.launch {
+                            declareNetworkTypeIfChanged()
+                        }
                     }
                 }
             )
