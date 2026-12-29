@@ -893,7 +893,11 @@ fun CacheManagerScreen(
                     }
                     Text(
                         "${Formatters.bytes(summary.totalOnPhoneBytes)} on this phone",
-                        style = MaterialTheme.typography.headlineSmall
+                        style = MaterialTheme.typography.headlineSmall,
+                        // vc278 integrator: end padding so the
+                        // scroll-edge pill never covers the
+                        // headline (screenshot proof).
+                        modifier = Modifier.padding(end = 104.dp)
                     )
                     Text(
                         // vc263: "cache" means everything clearable —
