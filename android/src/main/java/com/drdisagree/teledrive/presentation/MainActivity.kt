@@ -4106,6 +4106,42 @@ internal fun IslandWavySeek(
  * live from the draft while a geometry slider drags.
  */
 @Composable
+private fun IslandPreviewShape(
+    label: String,
+    widthDp: Float,
+    heightDp: Float,
+    cornerDp: Float,
+    bg: ComposeColor,
+    outline: ComposeColor,
+    fg: ComposeColor
+) {
+    Box(
+        modifier = Modifier
+            .width(widthDp.dp)
+            .height(heightDp.dp)
+            .clip(
+                androidx.compose.foundation.shape
+                    .RoundedCornerShape(cornerDp.dp)
+            )
+            .background(bg)
+            .border(
+                1.dp,
+                outline,
+                androidx.compose.foundation.shape
+                    .RoundedCornerShape(cornerDp.dp)
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = fg,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 internal fun IslandCustomizePreview(
     draft: IslandSettings,
     compact: Boolean = false
@@ -4118,6 +4154,7 @@ internal fun IslandCustomizePreview(
         )
     )
     val fg = ComposeColor(colors.text)
+    val outline = ComposeColor(colors.outline)
     androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
@@ -4127,80 +4164,55 @@ internal fun IslandCustomizePreview(
             .padding(vertical = if (compact) 4.dp else 8.dp)
             .testTag("island-customize-preview")
     ) {
-        val scale = maxWidth.value / 360f
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Box(
-                modifier = Modifier
-                    .width((draft.pillWidthDp * scale).dp)
-                    .height(
-                        if (compact) {
-                            18.dp
-                        } else {
-                            maxOf(
-                                26f, draft.pillThicknessDp * scale
-                            ).dp
-                        }
-                    )
-                    .clip(
-                        androidx.compose.foundation.shape
-                            .RoundedCornerShape(50.dp)
-                    )
-                    .background(bg)
-                    .border(
-                        1.dp,
-                        ComposeColor(colors.outline),
-                        androidx.compose.foundation.shape
-                            .RoundedCornerShape(50.dp)
-                    ),
-                contentAlignment = Alignment.Center
+        // Landscape: pill and card side by side at half the
+        // portrait scale (same relative geometry), one row
+        // tall instead of two — the panel viewport then holds
+        // the Pill length slider whole.
+        val scale = maxWidth.value / if (compact) 720f else 360f
+        val pillWidth = draft.pillWidthDp * scale
+        val pillHeight = if (compact) {
+            18f
+        } else {
+            maxOf(26f, draft.pillThicknessDp * scale)
+        }
+        val cardWidth =
+            (360f * draft.cardWidthPercent / 100f -
+                draft.cardMarginDp * 2f) * scale
+        val cardHeight = if (compact) {
+            22f
+        } else {
+            54f * draft.cardScalePercent / 100f
+        }
+        if (compact) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = androidx.compose.foundation
+                    .layout.Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Pill",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = fg,
-                    maxLines = 1
+                IslandPreviewShape(
+                    "Pill", pillWidth, pillHeight, 50f,
+                    bg, outline, fg
+                )
+                Spacer(Modifier.width(12.dp))
+                IslandPreviewShape(
+                    "Card", cardWidth, cardHeight,
+                    draft.cornerRadiusDp, bg, outline, fg
                 )
             }
-            Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
-            Box(
-                modifier = Modifier
-                    .width(
-                        ((360f * draft.cardWidthPercent / 100f -
-                            draft.cardMarginDp * 2f) * scale).dp
-                    )
-                    .height(
-                        if (compact) {
-                            22.dp
-                        } else {
-                            (54f * draft.cardScalePercent / 100f)
-                                .dp
-                        }
-                    )
-                    .clip(
-                        androidx.compose.foundation.shape
-                            .RoundedCornerShape(
-                                draft.cornerRadiusDp.dp
-                            )
-                    )
-                    .background(bg)
-                    .border(
-                        1.dp,
-                        ComposeColor(colors.outline),
-                        androidx.compose.foundation.shape
-                            .RoundedCornerShape(
-                                draft.cornerRadiusDp.dp
-                            )
-                    ),
-                contentAlignment = Alignment.Center
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = "Card",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = fg,
-                    maxLines = 1
+                IslandPreviewShape(
+                    "Pill", pillWidth, pillHeight, 50f,
+                    bg, outline, fg
+                )
+                Spacer(Modifier.height(8.dp))
+                IslandPreviewShape(
+                    "Card", cardWidth, cardHeight,
+                    draft.cornerRadiusDp, bg, outline, fg
                 )
             }
         }
