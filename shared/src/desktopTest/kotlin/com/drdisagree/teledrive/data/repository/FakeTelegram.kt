@@ -180,6 +180,18 @@ internal class FakeTelegram : TelegramClient by unused() {
         return flowOf(TelegramUploadEvent.Completed(uploaded))
     }
 
+    // vc276: interface delegation would otherwise forward this
+    // default method to unused(), bypassing the fake upload.
+    override fun uploadInternalDocument(
+        chatId: Long,
+        localPath: String,
+        fileName: String,
+        mimeType: String,
+        caption: String
+    ): Flow<TelegramUploadEvent> = uploadDocument(
+        chatId, localPath, fileName, mimeType, caption, null
+    )
+
     /** vc189 Note 1 test seam: when set, delete replays fail with this error. */
     var failDeletesWith: TelegramException? = null
 
