@@ -390,6 +390,7 @@ class FileRepositoryImpl(
         nameQuery: String,
         showHidden: Boolean,
         showArchived: Boolean,
+        allDrives: Boolean,
         sortField: FileSortField,
         sortDirection: SortDirection
     ): Flow<List<DriveFolder>> =
@@ -398,6 +399,7 @@ class FileRepositoryImpl(
                 folderDao.observeMatchingRowsScoped(
                     pattern = "%${escapeLike(nameQuery)}%",
                     chatId = chatId,
+                    allDrives = allDrives,
                     showHidden = showHidden,
                     showArchived = showArchived,
                     limit = FOLDER_SEARCH_LIMIT

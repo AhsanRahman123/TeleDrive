@@ -162,6 +162,7 @@ class SearchCategoryIsolationTest {
                 nameQuery: String,
                 showHidden: Boolean,
                 showArchived: Boolean,
+                allDrives: Boolean,
                 sortField: FileSortField,
                 sortDirection: SortDirection
             ): Flow<List<DriveFolder>> = flowOf(emptyList())

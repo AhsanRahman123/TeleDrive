@@ -86,7 +86,10 @@ fun thumbnailPillSpec(
     val tiers = buildList {
         if (!placeholderNumberOnly && kindLabel != null) {
             if (showDuration) add("$number $kindLabel · $duration")
-            add("$number $kindLabel")
+            // vc279 Note 71: "9 Album" read as nine albums. The
+            // album pill names the kind first, then its number.
+            if (kindLabel == "Album") add("Album #$number")
+            else add("$number $kindLabel")
         }
         add(number.toString())
     }

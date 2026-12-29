@@ -60,8 +60,13 @@ object Formatters {
         }
     }
 
+    /** vc279 Note 68: clock times are always 12-hour with AM/PM,
+     * whatever the device locale's 24-hour setting says. */
+    fun time(epochMillis: Long): String =
+        SimpleDateFormat("h:mm a", Locale.US).format(Date(epochMillis))
+
     fun dateTime(epochMillis: Long): String =
-        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+        SimpleDateFormat("MMM d, yyyy, h:mm a", Locale.US)
             .format(Date(epochMillis))
 
     fun duration(durationMs: Long): String {

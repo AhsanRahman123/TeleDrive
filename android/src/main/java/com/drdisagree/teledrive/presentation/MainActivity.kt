@@ -4542,6 +4542,93 @@ internal fun IslandCustomizePanel() {
                 feedback = "Reset to defaults"
             }
         }
+        // vc279 Note 63: many named preset FILES in internal
+        // storage, plus export/import through the file picker.
+        // Clipboard stays as the quick one-slot route above.
+        val presetStore = remember(context) {
+            com.drdisagree.teledrive.presentation.island
+                .IslandPresetStore.from(context)
+        }
+        var presetNames by remember { mutableStateOf(presetStore.list()) }
+        val exportFileLauncher =
+            androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts
+                    .CreateDocument("application/json")
+            ) { uri ->
+                if (uri != null) {
+                    val ok = runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use {
+                            it.write(settings.toJson().toByteArray())
+                        } != null
+                    }.getOrDefault(false)
+                    feedback = if (ok) "Exported island settings to file"
+                    else "Export failed"
+                }
+            }
+        val importFileLauncher =
+            androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts
+                    .OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    val text = runCatching {
+                        context.contentResolver.openInputStream(uri)
+                            ?.bufferedReader()?.readText()
+                    }.getOrNull()
+                    val imported = text?.let { IslandSettings.tryFromJson(it) }
+                    if (imported != null) {
+                        apply(imported)
+                        feedback = "Imported island settings from file"
+                    } else {
+                        feedback = "Import failed: file is not island settings"
+                    }
+                }
+            }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "Presets (saved as files)",
+            style = MaterialTheme.typography.labelLarge,
+            color = ComposeColor(islandColors(settings).text),
+            maxLines = 1
+        )
+        Spacer(Modifier.height(6.dp))
+        androidx.compose.foundation.layout.FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = androidx.compose.foundation.layout
+                .Arrangement.spacedBy(8.dp),
+            verticalArrangement = androidx.compose.foundation.layout
+                .Arrangement.spacedBy(8.dp)
+        ) {
+            IslandSettingToggle("Save preset", "island-preset-save") {
+                val name = presetStore.save(
+                    presetStore.nextAutoName(), settings
+                )
+                presetNames = presetStore.list()
+                feedback = "Saved preset $name"
+            }
+            IslandSettingToggle("Export file", "island-preset-export-file") {
+                exportFileLauncher.launch("island-settings.json")
+            }
+            IslandSettingToggle("Import file", "island-preset-import-file") {
+                importFileLauncher.launch(arrayOf("application/json", "*/*"))
+            }
+            presetNames.forEach { name ->
+                IslandSettingToggle(name, "island-preset-$name") {
+                    val loaded = presetStore.load(name)
+                    if (loaded != null) {
+                        apply(loaded)
+                        feedback = "Applied preset $name"
+                    } else {
+                        feedback = "Preset $name could not be read"
+                    }
+                }
+                IslandSettingToggle("Delete $name", "island-preset-delete-$name") {
+                    presetStore.delete(name)
+                    presetNames = presetStore.list()
+                    feedback = "Deleted preset $name"
+                }
+            }
+        }
         feedback?.let { message ->
             Spacer(Modifier.height(8.dp))
             Text(
