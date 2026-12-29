@@ -28,6 +28,7 @@ import com.drdisagree.teledrive.data.local.dao.CacheDao
 import com.drdisagree.teledrive.data.local.dao.ThumbnailDao
 import com.drdisagree.teledrive.data.local.entity.CacheEntryType
 import com.drdisagree.teledrive.domain.repository.CacheRepository
+import com.drdisagree.teledrive.domain.repository.storageHeadline
 import com.drdisagree.teledrive.domain.repository.CacheStats
 import com.drdisagree.teledrive.domain.repository.CacheEntryUsage
 import com.drdisagree.teledrive.domain.repository.CacheFolderUsage
@@ -156,7 +157,8 @@ class CacheRepositoryImpl(
      */
     private fun publishStats(
         snapshot: CacheSnapshot,
-        remainder: StorageRemainder? = null
+        remainder: StorageRemainder? = null,
+        platform: com.drdisagree.teledrive.domain.repository.PlatformStorageStats? = null
     ) {
         // A snapshot that started before one already published is
         // stale however fresh its measuredAt looks — drop it.
@@ -172,7 +174,13 @@ class CacheRepositoryImpl(
         val codeCache = remainder?.breakdown
             ?.firstOrNull { it.kind == AppDataKind.CODE_CACHE }?.bytes
             ?: previous.codeCacheBytes
-        val totalOnPhone = if (remainder != null) {
+        val totalOnPhone = if (platform != null && remainder != null) {
+            // vc278 Note 50: Settings and Free up space headline the
+            // same Android-agreeing number.
+            storageHeadline(
+                platform, snapshot.totalBytes + remainder.totalBytes
+            ).totalBytes
+        } else if (remainder != null) {
             snapshot.totalBytes + remainder.totalBytes
         } else if (previous.measured && previous.totalOnPhoneBytes > 0L) {
             snapshot.totalBytes +
@@ -270,8 +278,8 @@ class CacheRepositoryImpl(
         // the remainder too — the piles figure alone beside
         // Android's total was the reported gap.
         val remainder = measuredRemainder(snapshot)
-        publishStats(snapshot, remainder)
-        logPlatformGap(snapshot, remainder)
+        val platform = logPlatformGap(snapshot, remainder)
+        publishStats(snapshot, remainder, platform)
         SafeLog.d(
             TAG,
             "refreshStats at ${snapshot.measuredAt}: total=${snapshot.totalBytes} " +
@@ -301,7 +309,8 @@ class CacheRepositoryImpl(
         publishStats(measuredSnapshot())
     }
 
-    override suspend fun clearThumbnails() {
+    override suspend fun clearThumbnails(): CacheRemovalResult {
+        val beforeBytes = measuredSnapshot().thumbnailBytes
         withThumbnailQueueTemporarilyPaused {
             // Keep durable queue entries and generation policy rules. Only cache files are deleted.
             withContext(Dispatchers.IO) {
@@ -318,6 +327,16 @@ class CacheRepositoryImpl(
             thumbnailMemoryCache.clear()
             refreshThumbnailStats()
         }
+        val afterBytes = measuredSnapshot().thumbnailBytes
+        return CacheRemovalResult(
+            removedBytes = (beforeBytes - afterBytes).coerceAtLeast(0L),
+            remainingBytes = afterBytes,
+            skippedReason = if (afterBytes > 0L) {
+                "Some thumbnails were recreated or kept in use."
+            } else {
+                null
+            }
+        )
     }
 
     override suspend fun clearLinkThumbnails() {
@@ -329,31 +348,146 @@ class CacheRepositoryImpl(
         refreshThumbnailStats()
     }
 
-    override suspend fun clearTemp() {
+    override suspend fun clearTemp(): CacheRemovalResult {
+        val before = measuredSnapshot()
+        val transfersActive = hasUnfinishedTransfers()
         clearType(CacheEntryType.TEMP)
-        if (hasUnfinishedTransfers()) {
+        if (transfersActive) {
             SafeLog.w(TAG, "Clear temp: transfers unfinished; working dirs preserved")
         } else {
-            stagingDir().deleteRecursively()
-            partsDir().deleteRecursively()
-            assemblyDir().deleteRecursively()
+            withContext(Dispatchers.IO) {
+                stagingDir().deleteRecursively()
+                partsDir().deleteRecursively()
+                assemblyDir().deleteRecursively()
+            }
         }
-        refreshStats()
+        val after = measuredSnapshot()
+        publishStats(after)
+        val beforeBytes = before.tempBytes + before.untrackedWorkingBytes
+        val afterBytes = after.tempBytes + after.untrackedWorkingBytes
+        return CacheRemovalResult(
+            removedBytes = (beforeBytes - afterBytes).coerceAtLeast(0L),
+            remainingBytes = afterBytes,
+            skippedReason = if (transfersActive && afterBytes > 0L) {
+                "Working files were kept while transfers are running."
+            } else {
+                null
+            }
+        )
     }
 
-    override suspend fun clearAll() {
-        // Storage > Clear cache must not remove Thumbnail Manager's independent cache.
-        // Thumbnails have their own explicit Clear thumbnails action and accounting.
+    override suspend fun clearAll(): CacheRemovalResult {
+        // vc278 Note 50: clear EVERY clearable cache pile and report
+        // measured freed/remaining. The old clear skipped other/code
+        // cache entirely, preserved downloads silently while transfers
+        // ran, and the UI announced "Cache cleared" regardless — a
+        // fake clear while 4.8 GB stayed. Thumbnails and local copies
+        // keep their own routes; they remain counted in remaining.
+        val before = cacheManagerSummary()
+        val transfersActive = hasUnfinishedTransfers()
         clearType(CacheEntryType.PREVIEW)
         clearType(CacheEntryType.STREAM)
-        clearTemp()
-        if (hasUnfinishedTransfers()) {
-            SafeLog.w(TAG, "Clear cache: transfers unfinished; Telegram downloads preserved")
-        } else {
+        clearType(CacheEntryType.TEMP)
+        if (!transfersActive) {
+            withContext(Dispatchers.IO) {
+                stagingDir().deleteRecursively()
+                partsDir().deleteRecursively()
+                assemblyDir().deleteRecursively()
+            }
             runCatching { telegramClient.clearDownloadedFiles() }
                 .onFailure { SafeLog.w(TAG, "Clearing Telegram's downloads failed", it) }
+        } else {
+            SafeLog.w(TAG, "Clear cache: transfers unfinished; Telegram downloads preserved")
         }
-        refreshStats()
+        clearAppDataCache(AppDataKind.OTHER_CACHE)
+        clearAppDataCache(AppDataKind.CODE_CACHE)
+        val after = cacheManagerSummary()
+        val freed = (before.clearableCacheBytes - after.clearableCacheBytes)
+            .coerceAtLeast(0L)
+        SafeLog.d(
+            TAG,
+            "Clear cache: clearable ${before.clearableCacheBytes} -> " +
+                "${after.clearableCacheBytes} (freed $freed, " +
+                "transfersActive=$transfersActive)"
+        )
+        return CacheRemovalResult(
+            removedBytes = freed,
+            remainingBytes = after.clearableCacheBytes,
+            skippedReason = if (transfersActive && after.clearableCacheBytes > 0L) {
+                "Downloads and working files were kept while transfers " +
+                    "are running; clear again when they finish. " +
+                    "Thumbnails and local copies clear from their own rows."
+            } else if (after.clearableCacheBytes > 0L) {
+                "Thumbnails and local copies clear from their own rows."
+            } else {
+                null
+            }
+        )
+    }
+
+    /**
+     * vc278 Note 50: confirmed upload copies auto-clear. Only copies
+     * inside the app-owned local-copies root whose upload is confirmed
+     * (BACKED_UP + remote ids), with no live transfer owning that exact
+     * path and no Available Offline pin. The user's original in its
+     * real place is never in this root and never touched.
+     */
+    private suspend fun autoClearConfirmedUploadCopies(): Pair<Int, Long> {
+        val refs = runCatching { fileDao.backedUpLocalCopyRefs() }
+            .getOrDefault(emptyList())
+        if (refs.isEmpty()) return 0 to 0L
+        val copiesRoot = runCatching {
+            File(storagePaths.filesDir, "local-copies").canonicalPath
+        }.getOrNull() ?: return 0 to 0L
+        val livePaths = runCatching { transferDao.unfinishedLocalPaths() }
+            .getOrDefault(emptyList())
+            .map { runCatching { File(it).canonicalPath }.getOrElse { _ -> it } }
+            .toSet()
+        val keptOffline = refs.map { it.id }.chunked(JOB_BATCH_SIZE)
+            .flatMap { batch ->
+                runCatching { fileDao.keptOfflineIds(batch) }.getOrDefault(emptyList())
+            }.toSet()
+        val candidates = refs.mapNotNull { ref ->
+            val canonical = runCatching { File(ref.localPath).canonicalPath }
+                .getOrNull() ?: return@mapNotNull null
+            if (!canonical.startsWith(copiesRoot + File.separator)) {
+                return@mapNotNull null
+            }
+            LocalCopyCandidate(
+                path = canonical,
+                bytes = ref.sizeBytes,
+                lastModified = 0L,
+                confirmedUpload = true,
+                liveTransfer = canonical in livePaths,
+                keptOffline = ref.id in keptOffline
+            ) to ref.id
+        }
+        val plan = planAutoClearUploadCopies(candidates.map { it.first })
+            .map { it.path }.toSet()
+        var removed = 0
+        var freed = 0L
+        for ((candidate, fileId) in candidates) {
+            if (candidate.path !in plan) continue
+            val file = File(candidate.path)
+            if (!file.isFile) {
+                fileDao.setLocalPath(fileId, null)
+                continue
+            }
+            // Size gate: a copy changed since upload is not deleted
+            // under the upload's authority.
+            if (file.length() != candidate.bytes) continue
+            val length = file.length()
+            val deleted = withContext(Dispatchers.IO) { file.delete() || !file.exists() }
+            if (deleted) {
+                fileDao.setLocalPath(fileId, null)
+                removed++
+                freed += length
+            }
+        }
+        if (removed > 0) {
+            SafeLog.d(TAG, "Auto-cleared $removed confirmed upload copies, freed $freed")
+        }
+        return removed to freed
     }
 
     override suspend fun enforceLimit(maxBytes: Long) {
@@ -422,6 +556,8 @@ class CacheRepositoryImpl(
      * while transfers are unfinished; recently-used entries survive.
      */
     private suspend fun runCacheMaintenance() {
+        runCatching { autoClearConfirmedUploadCopies() }
+            .onFailure { SafeLog.w(TAG, "Upload-copy auto-clear failed", it) }
         val now = System.currentTimeMillis()
         val transfersActive = hasUnfinishedTransfers()
         runCatching {
@@ -536,8 +672,8 @@ class CacheRepositoryImpl(
         val snapshot = measuredSnapshot()
         val remainder = measuredRemainder(snapshot)
         val reconciliation = reconcileStorage(snapshot, remainder)
-        publishStats(snapshot, remainder)
         val platform = logPlatformGap(snapshot, remainder)
+        publishStats(snapshot, remainder, platform)
         val unfinished = unfinishedTransferCount()
         // vc263: stranded local copies listed for clear (never
         // silent-deleted). Confirmed-upload knowledge lives in the
@@ -554,11 +690,25 @@ class CacheRepositoryImpl(
             if (files.isEmpty()) {
                 emptyList()
             } else {
-                val backedUpPaths = runCatching {
-                    fileDao.backedUpLocalPaths()
-                        .map { runCatching { File(it).canonicalPath }.getOrElse { _ -> it } }
-                        .toSet()
-                }.getOrDefault(emptySet())
+                val backedUpRefs = runCatching { fileDao.backedUpLocalCopyRefs() }
+                    .getOrDefault(emptyList())
+                val backedUpByPath = backedUpRefs.associateBy { ref ->
+                    runCatching { File(ref.localPath).canonicalPath }
+                        .getOrElse { ref.localPath }
+                }
+                // vc278 Note 50: live means THIS path is owned by an
+                // unfinished transfer. The old `unfinished > 0` blocked
+                // listing every stranded copy whenever anything ran.
+                val livePaths = runCatching { transferDao.unfinishedLocalPaths() }
+                    .getOrDefault(emptyList())
+                    .map { runCatching { File(it).canonicalPath }.getOrElse { _ -> it } }
+                    .toSet()
+                val keptOffline = backedUpRefs.map { it.id }
+                    .chunked(JOB_BATCH_SIZE)
+                    .flatMap { batch ->
+                        runCatching { fileDao.keptOfflineIds(batch) }
+                            .getOrDefault(emptyList())
+                    }.toSet()
                 planStrandedLocalCopies(
                     candidates = files.map { file ->
                         val canonical = runCatching { file.canonicalPath }
@@ -567,8 +717,9 @@ class CacheRepositoryImpl(
                             path = canonical,
                             bytes = allocatedBytes(file),
                             lastModified = file.lastModified(),
-                            confirmedUpload = canonical in backedUpPaths,
-                            liveTransfer = unfinished > 0
+                            confirmedUpload = canonical in backedUpByPath,
+                            liveTransfer = canonical in livePaths,
+                            keptOffline = backedUpByPath[canonical]?.id in keptOffline
                         )
                     },
                     nowMs = System.currentTimeMillis()
@@ -599,7 +750,12 @@ class CacheRepositoryImpl(
             appItselfBytes = remainder.appItselfBytes,
             appDataBytes = remainder.appDataBytes,
             appDataBreakdown = remainder.breakdown,
-            totalOnPhoneBytes = reconciliation.totalOnPhoneBytes,
+            // vc278 Note 50: the headline IS Android's figure when
+            // readable; the measured breakdown reconciles to it with
+            // the system gap named on the page.
+            totalOnPhoneBytes = storageHeadline(
+                platform, reconciliation.totalOnPhoneBytes
+            ).totalBytes,
             archiveThumbnailBytes = snapshot.archiveThumbnailBytes,
             archiveThumbnailEntries = snapshot.archiveThumbnailEntries,
             measuredAt = snapshot.measuredAt,
@@ -611,7 +767,8 @@ class CacheRepositoryImpl(
             platformStats = platform,
             unfinishedTransfers = unfinished,
             strandedLocalCopyBytes = stranded.sumOf { it.bytes },
-            strandedLocalCopyCount = stranded.size
+            strandedLocalCopyCount = stranded.size,
+            measuredTotalBytes = reconciliation.totalOnPhoneBytes
         )
     }
 
@@ -622,6 +779,10 @@ class CacheRepositoryImpl(
      * are unfinished; uploads are never blocked by this.
      */
     override suspend fun onFreeUpSpaceOpened(limitBytes: Long) {
+        // vc278 Note 50: confirmed upload copies go on their own;
+        // the page must not open still holding 3.9 GB of them.
+        runCatching { autoClearConfirmedUploadCopies() }
+            .onFailure { SafeLog.w(TAG, "Upload-copy auto-clear failed", it) }
         if (limitBytes > 0L) enforceLimit(limitBytes)
         else runCacheMaintenance()
     }
@@ -829,6 +990,7 @@ class CacheRepositoryImpl(
             removedEntries = (before.untrackedEntries - after.untrackedEntries)
                 .coerceAtLeast(0),
             removedBytes = freed,
+            remainingBytes = after.untrackedBytes,
             // vc263: name any remainder TDLib kept instead of
             // claiming the whole measured pile was freed.
             note = if (after.untrackedBytes > 0L) {
@@ -908,6 +1070,7 @@ class CacheRepositoryImpl(
         return CacheRemovalResult(
             removedEntries = removedEntries,
             removedBytes = freed,
+            remainingBytes = afterRow?.bytes ?: 0L,
             note = when {
                 kind == AppDataKind.OTHER_CACHE && transfersActive &&
                     (afterRow?.bytes ?: 0L) > 0L ->

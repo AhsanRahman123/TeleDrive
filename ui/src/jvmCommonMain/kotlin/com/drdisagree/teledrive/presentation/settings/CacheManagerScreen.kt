@@ -74,6 +74,8 @@ import com.drdisagree.teledrive.domain.repository.CacheEntryUsage
 import com.drdisagree.teledrive.domain.repository.CacheFolderUsage
 import com.drdisagree.teledrive.domain.repository.CacheManagerSummary
 import com.drdisagree.teledrive.domain.repository.CacheRepository
+import com.drdisagree.teledrive.domain.repository.honestClearMessage
+import com.drdisagree.teledrive.domain.repository.nextSelectAllSelection
 import com.drdisagree.teledrive.domain.repository.AppDataKind
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.common.CollectSnackbarMessages
@@ -589,20 +591,37 @@ fun CacheManagerScreen(
         scope.launch {
             busy = true
             try {
-                when (key) {
+                // vc278 Note 50: every pile clear reports measured
+                // freed/remaining — no silent or fake clears.
+                val pile = summary?.let { cachePiles(it) }
+                    ?.firstOrNull { it.key == key }
+                val result = when (key) {
                     "PREVIEW", "STREAM" -> {
                         val paths = repository.cacheEntryPathsMatching(null, key, "")
-                        if (paths.isNotEmpty()) repository.removeCacheEntries(paths)
+                        if (paths.isEmpty()) {
+                            com.drdisagree.teledrive.domain.repository
+                                .CacheRemovalResult(remainingBytes = pile?.bytes ?: 0L)
+                        } else {
+                            repository.removeCacheEntries(paths)
+                        }
                     }
                     "TEMP" -> repository.clearTemp()
-                    "DOWNLOADED" -> {
-                        val result = repository.clearUntrackedCache()
-                        message = result.skippedReason
-                            ?: ("Downloaded & streamed files cleared · freed " +
-                                Formatters.bytes(result.removedBytes) +
-                                (result.note?.let { " $it" } ?: ""))
-                    }
+                    "DOWNLOADED" -> repository.clearUntrackedCache()
+                    else -> com.drdisagree.teledrive.domain.repository
+                        .CacheRemovalResult()
                 }
+                val remaining = if (key == "PREVIEW" || key == "STREAM") {
+                    ((pile?.bytes ?: 0L) - result.removedBytes).coerceAtLeast(0L)
+                } else {
+                    result.remainingBytes
+                }
+                message = honestClearMessage(
+                    label = pile?.name ?: "Cache",
+                    freedBytes = result.removedBytes,
+                    remainingBytes = remaining,
+                    skippedReason = result.skippedReason ?: result.note,
+                    formatBytes = Formatters::bytes
+                )
                 selectedPiles = selectedPiles - key
                 pageOffset = 0
                 refreshKey++
@@ -917,7 +936,7 @@ fun CacheManagerScreen(
                     // vc263: Android's own number beside ours, gap named.
                     val platform = summary.platformStats
                     if (platform != null) {
-                        val gap = platform.totalBytes - summary.totalOnPhoneBytes
+                        val gap = platform.totalBytes - summary.measuredTotalBytes
                         Text(
                             "Android counts ${Formatters.bytes(platform.totalBytes)} for this app " +
                                 "(app ${Formatters.bytes(platform.appBytes)}, data " +
@@ -925,7 +944,7 @@ fun CacheManagerScreen(
                                 "${Formatters.bytes(platform.cacheBytes)}). " +
                                 when {
                                     androidStorageGapSignificant(
-                                        platform.totalBytes, summary.totalOnPhoneBytes
+                                        platform.totalBytes, summary.measuredTotalBytes
                                     ) -> "That is ${Formatters.bytes(gap)} more than counted here — " +
                                         "compiled code and files the app cannot read. " +
                                         "The breakdown below names everything the app can see."
@@ -937,7 +956,7 @@ fun CacheManagerScreen(
                                 },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (androidStorageGapSignificant(
-                                    platform.totalBytes, summary.totalOnPhoneBytes
+                                    platform.totalBytes, summary.measuredTotalBytes
                                 )
                             ) {
                                 MaterialTheme.colorScheme.error
@@ -958,8 +977,9 @@ fun CacheManagerScreen(
                             "${summary.strandedLocalCopyCount} local cop" +
                                 (if (summary.strandedLocalCopyCount == 1) "y" else "ies") +
                                 " (${Formatters.bytes(summary.strandedLocalCopyBytes)}) " +
-                                "finished uploading or sat over a week — listed in " +
-                                "Copies for you to clear. Nothing is deleted on its own.",
+                                "finished uploading or sat over a week — confirmed " +
+                                "upload copies clear on their own; the rest are " +
+                                "listed in Copies for you to clear.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1155,8 +1175,11 @@ fun CacheManagerScreen(
                 Text("Largest first", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                 TextButton(
                     onClick = {
-                        selectedPiles = if (selectedPiles.size == piles.size) emptySet()
-                            else piles.map { it.key }.toSet()
+                        selectedPiles = nextSelectAllSelection(
+                            selectedPiles,
+                            piles.map { it.key }.toSet(),
+                            piles.size
+                        )
                     }
                 ) { Text(if (selectedPiles.size == piles.size && piles.isNotEmpty()) "Select none" else "Select all") }
             }

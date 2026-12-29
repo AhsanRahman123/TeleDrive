@@ -98,3 +98,19 @@ fun aggregateStorageByKind(
                 .thenBy { it.channel?.displayName?.lowercase().orEmpty() }
         )
 }
+
+/**
+ * vc278 Note 80: the renderable breakdown. Channels with no indexed
+ * files (the all-zero "All Google Drive" table) and kinds with no
+ * files are dropped instead of rendering zero rows beside the real
+ * 12,077-file library; every remaining count is scope-labelled by
+ * its channel card. An all-zero library stays empty so the screen
+ * shows its honest empty state.
+ */
+fun visibleStorageByKind(
+    channels: List<ChannelStorageUsage>
+): List<ChannelStorageUsage> = channels
+    .filter { it.totalFiles > 0 || it.trashedFiles > 0 }
+    .map { usage ->
+        usage.copy(kinds = usage.kinds.filter { it.fileCount > 0 })
+    }

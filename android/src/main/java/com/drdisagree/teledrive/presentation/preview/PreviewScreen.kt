@@ -1564,6 +1564,59 @@ fun PreviewScreen(
                         }
                     }
                 )
+                // vc278 Note 72: remote archive image view gets the
+                // same thumbnail strip as the main viewer (setting
+                // was ON, strip absent). Real entry thumbs from the
+                // archive store; tap jumps the archive pager. Sits
+                // above the overlay's bottom controls.
+                val stripListing = state.archivePreviewFileId
+                    ?.let { state.archiveListings[it] }
+                    .orEmpty()
+                val stripArchiveFile = state.archivePreviewFileId
+                    ?.let { fileId -> state.files.firstOrNull { it.id == fileId } }
+                if (stripArchiveFile != null && archiveImageStripVisible(
+                        settingEnabled = imageFilmstripEnabled,
+                        previewIsImage = preview is ArchiveEntryPreview.Image,
+                        imageCount = archiveImageStripPositions(
+                            state.archivePreviewEntries,
+                            stripListing.map { it.name }
+                        ).size
+                    )
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxSize()
+                            .padding(bottom = 76.dp),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        ArchiveImageStripRow(
+                            listing = stripListing,
+                            pagerIndices = state.archivePreviewEntries,
+                            pagerPosition = state.archivePreviewPosition,
+                            onSelectPosition = { position ->
+                                if (position != state.archivePreviewPosition) {
+                                    viewModel.onArchivePreviewPageSelected(position)
+                                }
+                            }
+                        ) { entry, entryIndex ->
+                            ArchiveEntryThumbnail(
+                                store = archiveThumbnailStore,
+                                archiveFile = stripArchiveFile,
+                                entryIndex = entryIndex,
+                                entryName = entry.name,
+                                sizeBytes = entry.sizeBytes,
+                                compressedBytes = entry.compressedBytes,
+                                cacheKey = ArchiveEntryThumbnailPolicy.cacheKey(
+                                    archiveFileId = stripArchiveFile.id,
+                                    entryIndex = entryIndex,
+                                    sizeBytes = entry.sizeBytes,
+                                    compressedBytes = entry.compressedBytes,
+                                    modifiedAtMillis = entry.modifiedAtMillis
+                                ),
+                                placeholder = { ArchiveStripPlaceholder(entry.name) }
+                            )
+                        }
+                    }
+                }
             }
         }
         }

@@ -102,7 +102,9 @@ data class LocalCopyCandidate(
     /** Upload confirmed in the index (BACKED_UP with remote ids). */
     val confirmedUpload: Boolean,
     /** A live/unfinished transfer still owns this copy. */
-    val liveTransfer: Boolean
+    val liveTransfer: Boolean,
+    /** vc278 Note 50: Available Offline pin protects this copy. */
+    val keptOffline: Boolean = false
 )
 
 /**
@@ -116,7 +118,7 @@ fun planStrandedLocalCopies(
     candidates: List<LocalCopyCandidate>,
     nowMs: Long
 ): List<LocalCopyCandidate> = candidates.filter { candidate ->
-    !candidate.liveTransfer &&
+    !candidate.liveTransfer && !candidate.keptOffline &&
         (candidate.confirmedUpload ||
             candidate.lastModified < nowMs - STRANDED_LOCAL_COPY_AGE_MS)
 }

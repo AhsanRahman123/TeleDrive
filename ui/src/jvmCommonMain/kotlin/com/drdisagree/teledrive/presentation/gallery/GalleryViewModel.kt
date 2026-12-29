@@ -364,9 +364,20 @@ class GalleryViewModel(
      * item itself would render. Albums whose cover row cannot be resolved
      * keep a null coverFile and the tile falls back to the id-based loader.
      */
+    // vc278 Note 72: covers whose thumbnail is missing are queued
+    // once per cover set, so album tiles get real thumbs from the
+    // parallel queue instead of sitting on generic icons until the
+    // album is opened. ThumbnailChangeNotifier repaints the tile.
+    private var queuedCoverIds: Set<String> = emptySet()
+
     private suspend fun attachCoverFiles(albums: List<MediaAlbum>): List<MediaAlbum> {
         val coverIds = albums.mapNotNull { it.coverFileId }.distinct()
         if (coverIds.isEmpty()) return albums
+        val unqueued = coverIds.filter { it !in queuedCoverIds }
+        if (unqueued.isNotEmpty()) {
+            queuedCoverIds = queuedCoverIds + unqueued
+            runCatching { cacheRepository.generateThumbnails(unqueued) }
+        }
         val coversById = fileRepository.getFiles(coverIds).associateBy { it.id }
         if (coversById.isEmpty()) return albums
         return albums.map { album ->

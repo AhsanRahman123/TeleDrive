@@ -84,7 +84,9 @@ data class CacheManagerSummary(
      * silent-deleted; the Copies section is the consent route.
      */
     val strandedLocalCopyBytes: Long = 0L,
-    val strandedLocalCopyCount: Int = 0
+    val strandedLocalCopyCount: Int = 0,
+    /** vc278 Note 50: app-measured total; headline may be Android's. */
+    val measuredTotalBytes: Long = 0L
 ) {
     private fun rowBytes(kind: AppDataKind): Long =
         appDataBreakdown.firstOrNull { it.kind == kind }?.bytes ?: 0L
@@ -99,7 +101,11 @@ data class CacheManagerSummary(
      * the piles PLUS other-cache and code-cache clearable bytes.
      * No clearable pile exists outside this figure.
      */
-    val clearableCacheBytes: Long get() = totalBytes + otherCacheBytes + codeCacheBytes
+    // vc278 Note 50: confirmed/stranded upload copies are clearable
+    // here too — a 3.9 GB pile outside this figure grew forever
+    // while the page claimed everything clearable was counted.
+    val clearableCacheBytes: Long
+        get() = totalBytes + otherCacheBytes + codeCacheBytes + strandedLocalCopyBytes
 }
 
 /**
@@ -164,5 +170,7 @@ data class CacheRemovalResult(
      * the clear (e.g. Telegram files TDLib kept), so a clear never
      * claims more than it freed.
      */
-    val note: String? = null
+    val note: String? = null,
+    /** vc278 Note 50: clearable bytes still present after the clear. */
+    val remainingBytes: Long = 0L
 )

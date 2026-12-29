@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.drdisagree.teledrive.domain.model.ChannelStorageUsage
 import com.drdisagree.teledrive.domain.model.aggregateStorageByKind
+import com.drdisagree.teledrive.domain.model.visibleStorageByKind
 import com.drdisagree.teledrive.domain.repository.ChannelRepository
 import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.presentation.common.Formatters
@@ -88,7 +89,7 @@ class StorageByKindViewModel(
     val channels: StateFlow<List<ChannelStorageUsage>?> = combine(
         fileRepository.observeStorageByChannelAndKind(),
         channelRepository.observeChannels()
-    ) { rows, channels -> aggregateStorageByKind(rows, channels) }
+    ) { rows, channels -> visibleStorageByKind(aggregateStorageByKind(rows, channels)) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 }
 
@@ -122,7 +123,7 @@ fun StorageByKindScreen(
         val list = channels
         when {
             list == null -> LoadingState(modifier = Modifier.padding(padding))
-            list.all { it.totalFiles == 0 && it.trashedFiles == 0 } -> EmptyState(
+            list.isEmpty() -> EmptyState(
                 icon = Icons.Filled.Storage,
                 title = stringResource(Res.string.storage_by_kind_title),
                 description = stringResource(Res.string.storage_by_kind_empty),
@@ -139,6 +140,19 @@ fun StorageByKindScreen(
                         LocalBottomBarInset.current
                 )
             ) {
+                item(key = "scope") {
+                    // vc278 Note 80: every count names its scope; zero
+                    // channels/kinds are not rendered as tables.
+                    Text(
+                        text = "All drives on Telegram: " +
+                            Formatters.bytes(list.sumOf { it.totalBytes }) +
+                            " · " + list.sumOf { it.totalFiles } +
+                            " files indexed on this phone. " +
+                            "Each card below is one drive only.",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(bottom = space.sm)
+                    )
+                }
                 item(key = "explainer") {
                     Text(
                         text = stringResource(Res.string.storage_by_kind_explainer),
