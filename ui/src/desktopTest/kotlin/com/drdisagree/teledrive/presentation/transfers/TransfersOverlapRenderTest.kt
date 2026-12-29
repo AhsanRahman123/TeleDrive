@@ -99,7 +99,7 @@ class TransfersOverlapRenderTest {
                                 allVisibleSelected = false,
                                 selectionEnabled = true,
                                 onSelectVisibleChange = {},
-                                shownText = "200 of 12,408 shown · 3 selected",
+                                shownText = "Showing first 200 of 12,408 transfers — scroll to load more · 3 selected",
                                 headerCountsLabel =
                                     "6 uploading · 6 downloading · 12,396 queued · max 6",
                                 progressCounts = TransferProgressCounts(
@@ -194,7 +194,7 @@ class TransfersOverlapRenderTest {
             counts.width >= search.width - 1f)
         assertTrue("counts top ${counts.top} not below select row ${selectVisible.bottom}",
             counts.top >= selectVisible.bottom - 1f)
-        rule.onNodeWithText("200 of 12,408 shown · 3 selected").assertIsDisplayed()
+        rule.onNodeWithText("Showing first 200 of 12,408 transfers — scroll to load more · 3 selected").assertIsDisplayed()
         rule.onNodeWithText("6 uploading · 6 downloading · 12,396 queued · max 6")
             .assertIsDisplayed()
         // Section title one line, actions not pushed off.
@@ -230,7 +230,7 @@ class TransfersOverlapRenderTest {
         val filter = rule.onNodeWithText("All files").fetchSemanticsNode().boundsInRoot
         assertTrue("filter not beside search", filter.left >= search.right - 1f)
         assertTrue(counts.width >= search.width)
-        rule.onNodeWithText("200 of 12,408 shown · 3 selected").assertIsDisplayed()
+        rule.onNodeWithText("Showing first 200 of 12,408 transfers — scroll to load more · 3 selected").assertIsDisplayed()
     }
 
     private fun source(path: String): String =
@@ -242,13 +242,13 @@ class TransfersOverlapRenderTest {
         val base = "ui/src/jvmCommonMain/kotlin/com/drdisagree/teledrive/presentation"
         val transfers = source("$base/transfers/TransfersScreen.kt")
         assertTrue(transfers.contains(".padding(top = padding.calculateTopPadding())"))
-        // vc276: clearance is the 64 dp pill floor, growing
-        // animatedly when the expanded island card needs room.
+        // vc278: island shell band pushes the whole screen;
+        // list keeps only the 64 dp scroll-pill clearance.
         assertTrue(transfers.contains("top = islandTopClearance"))
         assertTrue(
             transfers.contains(
-                "TRANSFERS_SCROLL_PILL_TOP_CLEARANCE,\n" +
-                    "            islandClearance.expandedClearanceDp.dp"
+                "val islandTopClearance = " +
+                    "TRANSFERS_SCROLL_PILL_TOP_CLEARANCE"
             )
         )
         assertTrue(transfers.contains("internal val TRANSFERS_SCROLL_PILL_TOP_CLEARANCE = 64.dp"))

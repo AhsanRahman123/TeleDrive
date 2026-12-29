@@ -130,8 +130,15 @@ class Vc273VideoAdvanceTest {
             parkedPlayback = parkedVideo("vid2", player),
             backgroundToggleOn = false
         )
-        // Advance landed, page still syncing: no stale pill.
+        // vc278 Note 84: no full player on screen, nothing
+        // consumes the pending target, so the island must
+        // stay on the new track (old assertFalse was the
+        // vanishing-island bug). While a full player claims
+        // the page, the stale pill stays hidden.
+        assertTrue(controller.miniPlayerVisible(toggleOn = true))
+        controller.noteFullPlayerClaimed("vid2")
         assertFalse(controller.miniPlayerVisible(toggleOn = true))
+        controller.noteFullPlayerGone("vid2")
         controller.consumePendingPagerTarget()
         assertTrue(controller.miniPlayerVisible(toggleOn = true))
     }

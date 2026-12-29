@@ -485,24 +485,44 @@ fun PreviewScreen(
         if (state.closed) onBack()
     }
 
+    // vc278 Note 83/19 (Opening flash): anti-flash delay —
+    // a resolve that lands quickly never paints an Opening
+    // page at all; the stage colour below is what shows.
+    var openingVisible by remember { mutableStateOf(false) }
+    LaunchedEffect(state.ready) {
+        if (!state.ready) {
+            kotlinx.coroutines.delay(300L)
+            openingVisible = true
+        } else {
+            openingVisible = false
+        }
+    }
     if (!state.ready) {
-        // vc265: a video open/expand shows the player's dark stage
-        // with its loading words, never a white Opening screen
-        // (the field recording's switch/expand flash). Other kinds
-        // keep the themed loading screen exactly as before.
-        if (targetCategory == FileCategory.VIDEO) {
+        // vc265 + vc278: audio AND video open/expand show the
+        // player's dark stage, never a white Opening screen
+        // (audio fell through to the white LoadingState).
+        // Other kinds keep the themed loading screen.
+        if (targetCategory == FileCategory.VIDEO ||
+            targetCategory == FileCategory.AUDIO
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(ComposeColor.Black)
             ) {
-                FileLoading(
-                    state = FileLoadingState(stage = LoadingStage.OPENING),
-                    contentColor = ComposeColor.White
-                )
+                if (openingVisible) {
+                    FileLoading(
+                        state = FileLoadingState(
+                            stage = LoadingStage.OPENING
+                        ),
+                        contentColor = ComposeColor.White
+                    )
+                }
             }
-        } else {
+        } else if (openingVisible) {
             LoadingState()
+        } else {
+            Box(modifier = Modifier.fillMaxSize())
         }
         return
     }

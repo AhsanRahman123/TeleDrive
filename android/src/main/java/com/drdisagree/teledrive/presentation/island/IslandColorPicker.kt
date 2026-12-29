@@ -346,6 +346,9 @@ fun IslandColorPickerPanel(
                     )
                 },
                 valueRange = 10f..100f,
+                onValueChangeFinished = {
+                    IslandSliderOwnership.sliderUp()
+                },
                 colors = SliderDefaults.colors(
                     thumbColor = fg,
                     activeTrackColor = fg,
@@ -545,57 +548,42 @@ private fun IslandSvSquare(
                         val change = down.changes.firstOrNull()
                             ?: continue
                         if (!change.pressed) continue
+                        // vc278 Notes 60/18: the square OWNS
+                        // the drag from finger-down, vertical
+                        // included (brightness is vertical);
+                        // the old direction lock handed
+                        // vertical drags to the panel scroll
+                        // and the handle jumped back.
                         IslandSliderOwnership.sliderDown()
                         var last = change.position
-                        val start = change.position
+                        change.consume()
                         fun emit(end: Boolean) {
-                            val s = (last.x / size.width)
-                                .coerceIn(0f, 1f)
-                            val v = (1f - last.y / size.height)
-                                .coerceIn(0f, 1f)
-                            if (end) currentOnPickEnd(s, v)
-                            else currentOnPick(s, v)
+                            val handlePx = 26.dp.toPx()
+                            val sat = islandPickerFraction(
+                                last.x, size.width.toFloat(),
+                                handlePx
+                            )
+                            val v = 1f - islandPickerFraction(
+                                last.y, size.height.toFloat(),
+                                handlePx
+                            )
+                            if (end) currentOnPickEnd(sat, v)
+                            else currentOnPick(sat, v)
                         }
-                        // vc273: direction lock. A vertical-
-                        // dominant drag starting here belongs
-                        // to the customize panel scroll, not
-                        // the picker — otherwise the tall
-                        // picker traps the panel and rows
-                        // below it are unreachable by finger.
-                        // Tap and diagonal/horizontal drags
-                        // pick; once picking, every move picks.
-                        var locked: Boolean? = null
+                        emit(false)
                         var up = false
                         while (!up) {
                             val event = awaitPointerEvent()
                             val c = event.changes.firstOrNull()
                                 ?: break
                             last = c.position
-                            if (!c.pressed) {
-                                up = true
-                                if (locked != false) {
-                                    c.consume()
-                                    emit(true)
-                                }
-                                break
-                            }
-                            if (locked == null) {
-                                val dx = last.x - start.x
-                                val dy = last.y - start.y
-                                val slop = viewConfiguration
-                                    .touchSlop
-                                if (kotlin.math.abs(dx) > slop ||
-                                    kotlin.math.abs(dy) > slop
-                                ) {
-                                    locked = !(
-                                        kotlin.math.abs(dy) >
-                                            kotlin.math.abs(dx) * 1.5f
-                                        )
-                                }
-                            }
-                            if (locked == true) {
-                                c.consume()
+                            c.consume()
+                            if (c.pressed) {
                                 emit(false)
+                            } else {
+                                up = true
+                                emit(true)
+                                IslandSliderOwnership.sliderUp()
                             }
                         }
                     }
@@ -619,8 +607,14 @@ private fun IslandSvSquare(
             Box(
                 modifier = Modifier
                     .offset(
-                        x = (maxWidth - handleDp) * saturation,
-                        y = (maxHeight - handleDp) * (1f - value)
+                        x = islandPickerHandleOffset(
+                            saturation, maxWidth.value,
+                            handleDp.value
+                        ).dp,
+                        y = islandPickerHandleOffset(
+                            1f - value, maxHeight.value,
+                            handleDp.value
+                        ).dp
                     )
                     .size(handleDp)
                     .clip(CircleShape)
@@ -651,50 +645,32 @@ private fun IslandHueSlider(
                         val change = down.changes.firstOrNull()
                             ?: continue
                         if (!change.pressed) continue
+                        // vc278: hue strip owns its drag too.
                         IslandSliderOwnership.sliderDown()
                         var last = change.position
-                        val start = change.position
+                        change.consume()
                         fun emit(end: Boolean) {
-                            val h = (last.x / size.width)
-                                .coerceIn(0f, 1f) * 360f
+                            val h = islandPickerFraction(
+                                last.x, size.width.toFloat(),
+                                28.dp.toPx()
+                            ) * 360f
                             if (end) currentOnPickEnd(h)
                             else currentOnPick(h)
                         }
-                        // vc273: vertical drags scroll the
-                        // customize panel (see SV square);
-                        // tap/horizontal picks the hue.
-                        var locked: Boolean? = null
+                        emit(false)
                         var up = false
                         while (!up) {
                             val event = awaitPointerEvent()
                             val c = event.changes.firstOrNull()
                                 ?: break
                             last = c.position
-                            if (!c.pressed) {
-                                up = true
-                                if (locked != false) {
-                                    c.consume()
-                                    emit(true)
-                                }
-                                break
-                            }
-                            if (locked == null) {
-                                val dx = last.x - start.x
-                                val dy = last.y - start.y
-                                val slop = viewConfiguration
-                                    .touchSlop
-                                if (kotlin.math.abs(dx) > slop ||
-                                    kotlin.math.abs(dy) > slop
-                                ) {
-                                    locked = !(
-                                        kotlin.math.abs(dy) >
-                                            kotlin.math.abs(dx) * 1.5f
-                                        )
-                                }
-                            }
-                            if (locked == true) {
-                                c.consume()
+                            c.consume()
+                            if (c.pressed) {
                                 emit(false)
+                            } else {
+                                up = true
+                                emit(true)
+                                IslandSliderOwnership.sliderUp()
                             }
                         }
                     }
@@ -719,7 +695,10 @@ private fun IslandHueSlider(
             Box(
                 modifier = Modifier
                     .offset(
-                        x = (maxWidth - handleDp) * (hue / 360f),
+                        x = islandPickerHandleOffset(
+                            hue / 360f, maxWidth.value,
+                            handleDp.value
+                        ).dp,
                         y = (maxHeight - handleDp) / 2
                     )
                     .size(handleDp)

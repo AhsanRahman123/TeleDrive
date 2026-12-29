@@ -39,7 +39,10 @@ class IslandVc273Test {
         assertTrue(own.bodySwipeAllowed(1_000L))
         own.onSliderDown(1_000L) // finger lands on seek bar
         assertFalse(own.bodySwipeAllowed(1_000L))
-        // Next gesture outside the slider may swipe again.
+        // vc278: still owned until the finger lifts, however
+        // long the drag lasts; release frees the next gesture.
+        assertFalse(own.bodySwipeAllowed(2_000L))
+        own.onSliderUp(2_000L)
         assertTrue(own.bodySwipeAllowed(2_000L))
     }
 
@@ -103,9 +106,11 @@ class IslandVc273Test {
     @Test fun surfaceAlphaMultipliesElementAndLiquid() {
         assertEquals(1f, islandSurfaceAlpha(1f, 100f), 0.001f)
         assertEquals(0.5f, islandSurfaceAlpha(0.5f, 100f), 0.001f)
-        assertEquals(0.5f, islandSurfaceAlpha(1f, 50f), 0.001f)
-        assertEquals(0.25f, islandSurfaceAlpha(0.5f, 50f), 0.001f)
-        assertEquals(0.35f, islandSurfaceAlpha(1f, 35f), 0.001f)
+        // vc278 Note 59: liquid is frost with a readable
+        // floor, not a second transparency slider.
+        assertTrue(islandSurfaceAlpha(1f, 50f) >= 0.85f)
+        assertTrue(islandSurfaceAlpha(0.5f, 50f) >= 0.42f)
+        assertTrue(islandSurfaceAlpha(1f, 35f) >= 0.75f)
         // Picker alpha percent feeds the same multiply.
         val halfPink = islandWithAlphaPercent(0xFFE91E63L, 50f)
         assertEquals(
@@ -122,7 +127,7 @@ class IslandVc273Test {
             .withColor(IslandColorElement.DOT, 0xFFE91E63L)
             .withColor(IslandColorElement.PROGRESS, 0xFF009688L)
             .withColor(IslandColorElement.BUTTONS, 0xFFFF9800L)
-            .copy(opacityPercent = 72f, cardWidthPercent = 70f,
+            .copy(opacityPercent = 72f, cardWidthPercent = 85f,
                 cardScalePercent = 65f)
             .withRecent(0xFFE91E63L)
             .withRecent(0xFF009688L)
@@ -151,7 +156,8 @@ class IslandVc273Test {
             cardScalePercent = 500f
         ).clamped()
         assertEquals(35f, clamped.opacityPercent, 0.01f)
-        assertEquals(55f, clamped.cardWidthPercent, 0.01f)
+        // vc278 Note 57 floor.
+        assertEquals(80f, clamped.cardWidthPercent, 0.01f)
         assertEquals(100f, clamped.cardScalePercent, 0.01f)
     }
 
@@ -192,7 +198,8 @@ class IslandVc273Test {
             cardMarginDp = 12f, cardWidthPercent = 55f,
             cardScalePercent = 60f, compact = false
         )
-        assertTrue(min.widthDp in 176f..200f)
+        // vc278 Note 57: min card stays slider-usable.
+        assertTrue(min.widthDp >= 240f)
         assertTrue(min.transportDp >= 40f) // tap target floor
         assertTrue(min.playDp >= 44f)
         assertTrue(min.titleSp >= 13f)

@@ -97,20 +97,59 @@ fun islandAlphaPercent(argb: Long): Float =
     ((argb shr 24) and 0xFF).toFloat() / 255f * 100f
 
 /**
- * vc273 guardian fix: the Background element's own picker
- * transparency and the Liquid opacity slider MULTIPLY.
- * Replacing the element alpha with the liquid opacity made
- * the Background Transparency slider dead, and a 0.9 gradient
- * stop bled Files rows through at 100%/100%. At element
- * 100% + liquid 100% this is exactly 1f: full alpha, no
- * bleed-through; the liquid feel is the top highlight.
+ * vc278 Notes 59/17: Liquid opacity is FROST, not a second
+ * transparency slider duplicating the Background element's
+ * own picker transparency. Element alpha still multiplies
+ * (his explicit transparency choice is honoured), but the
+ * frost factor never drops the surface below mostly-opaque:
+ * at the lowest frost (35%) the factor is ~0.86, so page
+ * text can never bleed through and collide with island
+ * text (the vc273 plain-translucency illegibility). The
+ * glass feel comes from [islandFrostHighlightAlpha] rising
+ * as frost lowers, plus the outline — cheap, no backdrop
+ * blur on the itel S23. At element 100% + frost 100% this
+ * is exactly 1f.
  */
 fun islandSurfaceAlpha(
     elementAlpha: Float,
     opacityPercent: Float
-): Float = (elementAlpha.coerceIn(0f, 1f) *
-    (opacityPercent.coerceIn(0f, 100f) / 100f))
-    .coerceIn(0f, 1f)
+): Float {
+    val frost = opacityPercent.coerceIn(35f, 100f) / 100f
+    val factor = 0.78f + 0.22f * frost
+    return (elementAlpha.coerceIn(0f, 1f) * factor)
+        .coerceIn(0f, 1f)
+}
+
+/** Top highlight strength: stronger glass sheen at low frost. */
+fun islandFrostHighlightAlpha(opacityPercent: Float): Float {
+    val frost = opacityPercent.coerceIn(35f, 100f) / 100f
+    return 0.08f + 0.30f * (1f - frost)
+}
+
+/**
+ * vc278 Note 60: colour-picker handle mapping. The pick
+ * fraction and the handle offset are exact inverses, so the
+ * handle CENTRE sits under the finger (the old x/width pick
+ * against a (width-handle) offset left the handle lagging
+ * the finger by up to half its size and it read as jumping
+ * back on release).
+ */
+fun islandPickerFraction(
+    positionPx: Float,
+    widthPx: Float,
+    handlePx: Float
+): Float {
+    val travel = (widthPx - handlePx).coerceAtLeast(1f)
+    return ((positionPx - handlePx / 2f) / travel)
+        .coerceIn(0f, 1f)
+}
+
+fun islandPickerHandleOffset(
+    fraction: Float,
+    widthPx: Float,
+    handlePx: Float
+): Float = (widthPx - handlePx).coerceAtLeast(0f) *
+    fraction.coerceIn(0f, 1f)
 
 private fun islandLuminance(argb: Long): Double {
     fun lin(channel: Long): Double {

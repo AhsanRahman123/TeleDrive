@@ -170,7 +170,9 @@ data class IslandSettings(
         speedMultiplier = speedMultiplier.coerceIn(0.5f, 2.5f),
         autoCollapseSeconds = autoCollapseSeconds.coerceIn(0, 60),
         opacityPercent = opacityPercent.coerceIn(35f, 100f),
-        cardWidthPercent = cardWidthPercent.coerceIn(55f, 100f),
+        // vc278 Note 57: floor 80% - below this customize sliders
+        // squeeze into unusable stubs (55% field failure).
+        cardWidthPercent = cardWidthPercent.coerceIn(80f, 100f),
         cardScalePercent = cardScalePercent.coerceIn(60f, 100f),
         bubbleEnabled = false,
         dragCenterXFraction = dragCenterXFraction

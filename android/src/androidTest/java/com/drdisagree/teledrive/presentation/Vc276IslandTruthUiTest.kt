@@ -105,15 +105,12 @@ class Vc276IslandTruthUiTest {
     }
 
     /**
-     * Production shell over a Home-like large header
-     * (176 dp incl. status, reporting 152) plus a search row
-     * pushed by the expanded-card clearance. Guardian defect
-     * 3: [transfers] renders the real Transfers surface shape
-     * instead — standard 64 dp "Transfers" bar (no header
-     * report, as in TransfersScreen), list top padding
-     * max(64, expanded clearance), full-width search, then
-     * the filter row — so screenshot 02 is its own surface,
-     * not a duplicate of the Home capture.
+     * vc278 band contract: production shell reserves a band
+     * below the status bar for the island and pushes the
+     * whole content (header, title, search, filters) below
+     * it, so nothing is ever covered on any surface. The
+     * fixture content keeps only its own scroll-pill
+     * clearance, exactly like the real screens now.
      */
     private fun host(
         headerDp: androidx.compose.runtime.MutableState<Float>,
@@ -183,14 +180,9 @@ class Vc276IslandTruthUiTest {
                                         .fillMaxWidth()
                                         .padding(
                                             top = if (transfers) {
-                                                maxOf(
-                                                    64f,
-                                                    clearance
-                                                        .expandedClearanceDp
-                                                ).dp
+                                                64.dp
                                             } else {
-                                                clearance
-                                                    .expandedClearanceDp.dp
+                                                0.dp
                                             },
                                             start = 16.dp,
                                             end = 16.dp
@@ -241,7 +233,7 @@ class Vc276IslandTruthUiTest {
                                         )
                                     }
                                     Text(
-                                        "5 shown · 0 selected",
+                                        "5 transfers · 0 selected",
                                         modifier = Modifier
                                             .padding(
                                                 top = 10.dp,
@@ -258,14 +250,15 @@ class Vc276IslandTruthUiTest {
         }
     }
 
+    // vc278: content rests BELOW the island band.
     private fun assertIslandBelow(tag: String) {
         val island = composeRule.onNodeWithTag("island-overlay")
             .fetchSemanticsNode().boundsInRoot
         val other = composeRule.onNodeWithTag(tag)
             .fetchSemanticsNode().boundsInRoot
-        assert(island.top >= other.bottom - 1f) {
-            "island top ${island.top} covers $tag " +
-                "bottom ${other.bottom}"
+        assert(other.top >= island.bottom - 1f) {
+            "$tag top ${other.top} under island " +
+                "bottom ${island.bottom}"
         }
     }
 
@@ -305,8 +298,8 @@ class Vc276IslandTruthUiTest {
         composeRule.waitForIdle()
         assertIslandBelow("home-title")
         shot("03-pill-40pct-home-expanded.png")
-        // Header collapses while scrolling: island glides up
-        // and still clears the title.
+        // Header collapses while scrolling: band unchanged,
+        // title still clear below the pill.
         header.value = 64f
         composeRule.waitForIdle()
         Thread.sleep(600)
