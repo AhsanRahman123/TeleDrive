@@ -1585,7 +1585,9 @@ class FilesViewModel(
         target: String?,
         uploadGeneration: Long
     ) {
-        _messages.tryEmit(UiText.Resource(Res.string.files_import_preparing))
+        // vc279 Note 35: no "Preparing…" snackbar — it sat over
+        // rows/nav and went stale beside the island. The island,
+        // Transfers and the folder counts carry preparing live.
         // vc259: leftover finished-upload copies clear now, in the
         // background, instead of gating this batch later. Only proven
         // managed working copies are touched (cleanup service gates);

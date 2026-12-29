@@ -1652,4 +1652,4 @@ private fun formatUploadBytes(bytes: Long): String {
 }
 
 private fun formatUploadDate(timestamp: Long): String =
-    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(timestamp))
+    SimpleDateFormat("MMM d, yyyy, h:mm a", Locale.US).format(Date(timestamp))

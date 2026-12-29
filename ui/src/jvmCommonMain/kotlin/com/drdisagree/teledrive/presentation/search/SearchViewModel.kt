@@ -220,16 +220,7 @@ class SearchViewModel(
             } else {
                 searching.update { true }
                 fileRepository.observeFiles(
-                    FileQuerySpec(
-                        nameQuery = text.takeIf { it.isNotBlank() },
-                        categories = filterValues.category?.let { listOf(it) } ?: emptyList(),
-                        backedUpOnly = filterValues.backedUpOnly,
-                        notBackedUpOnly = filterValues.notBackedUpOnly,
-                        minSizeBytes = filterValues.minSizeMb?.let { it.toLong() * 1024 * 1024 },
-                        showArchived = true,
-                        sortField = filterValues.sortField,
-                        sortDirection = filterValues.sortDirection
-                    )
+                    searchFileQuerySpec(text, filterValues)
                 ).map { list ->
                     searching.update { false }
                     // vc205 (report 84 note 2): the discovered type
@@ -263,16 +254,7 @@ class SearchViewModel(
                 flowOf(emptyList())
             } else {
                 fileRepository.observeFiles(
-                    FileQuerySpec(
-                        nameQuery = text.takeIf { it.isNotBlank() },
-                        categories = listOf(category),
-                        backedUpOnly = filterValues.backedUpOnly,
-                        notBackedUpOnly = filterValues.notBackedUpOnly,
-                        minSizeBytes = filterValues.minSizeMb?.let { it.toLong() * 1024 * 1024 },
-                        showArchived = true,
-                        sortField = filterValues.sortField,
-                        sortDirection = filterValues.sortDirection
-                    )
+                    searchFileQuerySpec(text, filterValues)
                 ).map { list -> fileTypeCounts(list) }
             }
         }
@@ -295,7 +277,9 @@ class SearchViewModel(
             } else {
                 fileRepository.searchFolders(
                     text,
+                    showHidden = true,
                     showArchived = true,
+                    allDrives = true,
                     sortField = filterValues.sortField,
                     sortDirection = filterValues.sortDirection
                 )

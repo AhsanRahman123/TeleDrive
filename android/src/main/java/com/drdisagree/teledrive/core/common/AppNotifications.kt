@@ -30,6 +30,8 @@ class AppNotifications(
             .setContentText(sanitizeNotificationText(message))
             .setContentIntent(screenIntent(DESTINATION_TRANSFERS, REQUEST_FAILURE))
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setGroup(GROUP_FAILURES)
             .build()
         runCatching {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_FAILURE, notification)
@@ -71,6 +73,8 @@ class AppNotifications(
             .setContentText(sanitizeNotificationText(message))
             .setContentIntent(screenIntent(DESTINATION_TRANSFERS, REQUEST_BACKUP))
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setGroup(GROUP_BACKUP)
             .build()
         runCatching {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_BACKUP, notification)
@@ -91,6 +95,8 @@ class AppNotifications(
                 skipIntent(version)
             )
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setGroup(GROUP_UPDATES)
             .build()
         runCatching {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_UPDATE, notification)
@@ -531,6 +537,11 @@ class AppNotifications(
         const val NOTIFICATION_ID_THUMBNAILS = 1006
         const val NOTIFICATION_ID_TRANSFER_FINISHED = 1007
         private const val GROUP_TRANSFERS_FINISHED = "transfers-finished"
+        // vc279 Note 77: every kind groups into one entry and
+        // alerts once; repeats update in place, never ping again.
+        private const val GROUP_FAILURES = "failures"
+        private const val GROUP_BACKUP = "backup"
+        private const val GROUP_UPDATES = "updates"
         private const val REQUEST_FINISHED = 10
         const val EXTRA_ARCHIVE_ID = "archive_id"
         const val ACTION_THUMBNAIL_PAUSE = "com.drdisagree.teledrive.THUMBNAILS_PAUSE"

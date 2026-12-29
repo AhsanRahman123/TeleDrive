@@ -422,7 +422,7 @@ class NumberTaggingPresenceTest {
         rule.waitForIdle()
         // Folder row (48dp icon box): fit tier drops the kind word.
         rule.onAllNodesWithText("1").assertCountEquals(1)
-        rule.onNodeWithText("1 Album").assertExists()
+        rule.onNodeWithText("Album #1").assertExists()
         rule.onNodeWithText("2").assertExists() // file placeholder number-only
         rule.onNodeWithText("3").assertExists()
         rule.onNodeWithText("9").assertExists() // queue
@@ -451,7 +451,7 @@ class NumberTaggingPresenceTest {
         }
         rule.waitForIdle()
         rule.onNodeWithText("2 Folder").assertExists()
-        rule.onNodeWithText("3 Album").assertExists()
+        rule.onNodeWithText("Album #3").assertExists()
     }
 
     @Test fun toggleOffHidesEverywhere() {

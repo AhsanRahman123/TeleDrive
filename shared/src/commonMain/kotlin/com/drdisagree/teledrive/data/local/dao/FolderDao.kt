@@ -87,17 +87,17 @@ interface FolderDao {
                   (SELECT COUNT(*) FROM files
                     WHERE files.folderId = folders.id
                       AND files.trashedAt IS NULL
-                      AND files.chatId IS :chatId
+                      AND (:allDrives = 1 OR files.chatId IS :chatId)
                       AND (:showHidden = 1 OR files.isHidden = 0)
                       AND (:showArchived = 1 OR files.isArchived = 0)) AS fileCount,
                   (SELECT COUNT(*) FROM folders AS child
                     WHERE child.parentId = folders.id
                       AND child.trashedAt IS NULL
-                      AND +child.chatId IS :chatId
+                      AND (:allDrives = 1 OR +child.chatId IS :chatId)
                       AND (:showHidden = 1 OR child.isHidden = 0)
                       AND (:showArchived = 1 OR child.isArchived = 0)) AS folderCount
              FROM folders
-            WHERE chatId IS :chatId AND trashedAt IS NULL
+            WHERE (:allDrives = 1 OR chatId IS :chatId) AND trashedAt IS NULL
               AND name LIKE :pattern ESCAPE '\'
               AND (:showHidden = 1 OR isHidden = 0)
               AND (:showArchived = 1 OR isArchived = 0)
@@ -107,6 +107,7 @@ interface FolderDao {
     fun observeMatchingRowsScoped(
         pattern: String,
         chatId: Long?,
+        allDrives: Boolean = false,
         showHidden: Boolean,
         showArchived: Boolean,
         limit: Int

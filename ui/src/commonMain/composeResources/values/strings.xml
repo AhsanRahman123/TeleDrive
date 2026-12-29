@@ -286,7 +286,10 @@
     <string name="onboarding_toggle_wifi_only">Wi-Fi only</string>
 
     <!-- Home -->
-    <string name="home_active_transfers">%1$d active transfers</string>
+    <plurals name="home_active_transfers">
+        <item quantity="one">%1$d active transfer</item>
+        <item quantity="other">%1$d active transfers</item>
+    </plurals>
     <string name="home_backing_up">Backing up…</string>
     <string name="home_backup_waiting_charger">Waiting for charger</string>
     <string name="home_backup_waiting_wifi">Waiting for Wi-Fi</string>

@@ -319,12 +319,12 @@ private fun InformationTab(properties: SelectionProperties) {
                 if (!single.isFolder) {
                     InfoRow("Type", single.mimeType ?: "Unknown")
                 }
-                if (single.createdAt > 0) InfoRow("Created", Formatters.date(single.createdAt))
+                if (single.createdAt > 0) InfoRow("Created", Formatters.dateTime(single.createdAt))
                 if (single.modifiedAt > 0) {
-                    InfoRow("Modified", Formatters.date(single.modifiedAt))
+                    InfoRow("Modified", Formatters.dateTime(single.modifiedAt))
                 }
                 single.addedAt?.takeIf { it > 0 }?.let {
-                    InfoRow("Added to drive", Formatters.date(it))
+                    InfoRow("Added to drive", Formatters.dateTime(it))
                 }
                 if (single.width != null && single.height != null) {
                     InfoRow("Dimensions", "${single.width} × ${single.height}")
@@ -335,12 +335,8 @@ private fun InformationTab(properties: SelectionProperties) {
                 if (single.partCount > 1) {
                     InfoRow("Telegram parts", single.partCount.toString())
                 }
-                if (!single.isFolder) {
-                    InfoRow(
-                        "SHA-256",
-                        single.contentHash ?: "Not recorded"
-                    )
-                }
+                // vc279 Note 32: no raw internal hash on the
+                // human info sheet.
                 val flags = buildList {
                     if (single.isFavorite) add("Favorite")
                     if (single.isHidden) add("Hidden")

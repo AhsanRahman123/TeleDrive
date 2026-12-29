@@ -65,6 +65,7 @@ interface FileRepository {
         nameQuery: String,
         showHidden: Boolean = false,
         showArchived: Boolean = false,
+        allDrives: Boolean = false,
         sortField: FileSortField = FileSortField.NAME,
         sortDirection: SortDirection = SortDirection.ASCENDING
     ): Flow<List<DriveFolder>>

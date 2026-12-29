@@ -785,7 +785,7 @@ private fun TransfersSection(activeTransferCount: Int, onOpenTransfers: () -> Un
                 icon = Icons.Filled.SwapVert,
                 title = stringResource(Res.string.home_transfer_history),
                 subtitle = if (activeTransferCount > 0) {
-                    stringResource(Res.string.home_active_transfers, activeTransferCount)
+                    pluralStringResource(Res.plurals.home_active_transfers, activeTransferCount, activeTransferCount)
                 } else {
                     stringResource(Res.string.home_transfer_history_subtitle)
                 },
@@ -1395,15 +1395,18 @@ private fun backupFreshnessLabel(
     lastBackupAt: Long?,
     totalFiles: Int,
     backedUpCount: Int
-): String = when {
-    !autoBackupEnabled -> stringResource(Res.string.home_backup_auto_off)
-    /* Files indexed from an existing channel are already safe even though this
-       device never ran a session, so claiming "no backup yet" would be wrong. */
-    lastBackupAt == null && totalFiles > 0 && backedUpCount >= totalFiles ->
+): String = when (
+    backupFreshnessKind(autoBackupEnabled, lastBackupAt, totalFiles, backedUpCount)
+) {
+    BackupFreshnessKind.AUTO_OFF ->
+        stringResource(Res.string.home_backup_auto_off)
+    /* Files indexed from an existing channel are already safe even though
+       this device never ran a session, and a finished backup with the
+       schedule off is still finished (Note 27). */
+    BackupFreshnessKind.ALL_IN_TELEGRAM ->
         stringResource(Res.string.home_backup_all_in_telegram)
-
-    lastBackupAt == null -> stringResource(Res.string.home_backup_never)
-    else -> when (val age = Formatters.relativeAge(lastBackupAt)) {
+    BackupFreshnessKind.NEVER -> stringResource(Res.string.home_backup_never)
+    BackupFreshnessKind.AGE -> when (val age = Formatters.relativeAge(lastBackupAt!!)) {
         AgeBucket.JustNow -> stringResource(Res.string.home_backup_just_now)
         is AgeBucket.Minutes -> stringResource(
             Res.string.home_backup_at,
