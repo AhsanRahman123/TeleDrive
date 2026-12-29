@@ -479,7 +479,6 @@ internal suspend fun executeQueueAdvance(
                         )
                     }
                 }
-                }
             }
             return AdvanceOutcome.FAILED
         }
