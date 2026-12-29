@@ -45,7 +45,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.selects.onJoin
 import kotlinx.coroutines.coroutineScope
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -321,19 +320,10 @@ class AndroidThumbnailStore(
                     }
                 }
             }
-            if (activeWorkers.isEmpty()) {
-                // Everything ready was skipped inside processOneJob
-                // synchronously-fast; avoid a busy spin.
-                delay(50L)
-            } else {
-                // Wait for at least one worker to finish, then refill.
-                val snapshot = activeWorkers.values.toList()
-                kotlinx.coroutines.selects.select {
-                    snapshot.forEach { worker ->
-                        worker.onJoin { }
-                    }
-                }
-            }
+            // Refill cadence: workers also wake the loop on finish
+            // via jobWakeups; this short wait bounds pause checks
+            // and avoids a busy spin when ready jobs skip fast.
+            delay(50L)
         }
     }
 
