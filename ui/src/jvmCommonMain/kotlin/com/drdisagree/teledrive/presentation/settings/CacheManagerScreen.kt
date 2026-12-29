@@ -1,5 +1,7 @@
 package com.drdisagree.teledrive.presentation.settings
 
+import com.drdisagree.teledrive.presentation.components.rememberRememberedSortValue
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -372,7 +374,10 @@ fun CacheManagerScreen(
     var typeFilter by remember(initialFilter) {
         mutableStateOf(cacheManagerInitialTypeFilter(initialFilter))
     }
-    var sortOrder by remember { mutableStateOf("LARGEST") }
+    var sortOrder by rememberRememberedSortValue(
+        "cacheManager", "LARGEST",
+        setOf("LARGEST", "SMALLEST", "NEWEST", "OLDEST", "NAME_ASC")
+    )
     var pageOffset by remember { mutableStateOf(0) }
     var hasMore by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }

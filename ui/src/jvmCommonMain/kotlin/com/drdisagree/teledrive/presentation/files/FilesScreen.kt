@@ -281,12 +281,16 @@ import com.drdisagree.teledrive.resources.note_new
 import com.drdisagree.teledrive.resources.preview_remove_favorites
 import com.drdisagree.teledrive.resources.preview_share_chooser_title
 import kotlin.time.Duration.Companion.milliseconds
+import com.drdisagree.teledrive.core.files.SortMemory
+import com.drdisagree.teledrive.domain.repository.SettingsRepository
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
+import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 
 @OptIn(
@@ -1622,6 +1626,7 @@ fun FilesScreen(
             loadChildren = viewModel::childFolders,
             createFolder = viewModel::createFolderIn,
             excludedFolderIds = selectedFolderIds,
+            memoryKey = if (moving) "files.move" else "files.copy",
             onConfirm = { target ->
                 showMovePicker = false
                 showCopyPicker = false
@@ -1759,6 +1764,7 @@ fun FilesScreen(
             confirmLabel = stringResource(Res.string.files_share_destination_confirm),
             loadChildren = viewModel::childFolders,
             createFolder = viewModel::createFolderIn,
+            memoryKey = "files.share",
             onConfirm = { target -> viewModel.acceptShare(sharedUris, target) },
             onDismiss = viewModel::dismissShare
         )
@@ -2303,26 +2309,68 @@ fun FolderPickerHost(
     createFolder: suspend (String?, String) -> DriveFolder?,
     onConfirm: (String?) -> Unit,
     onDismiss: () -> Unit,
-    excludedFolderIds: Set<String> = emptySet()
+    excludedFolderIds: Set<String> = emptySet(),
+    // vc277 (Notes 82/2): this picker's memory name — Move, Copy and
+    // share-destination each reopen where he last left them.
+    memoryKey: String = "folderPicker"
 ) {
     val childrenCache = remember { mutableStateMapOf<String, List<DriveFolder>>() }
     val namesCache = remember { mutableStateMapOf<String, String>() }
-    val parentsCache = remember { mutableStateMapOf<String, String?>() }
     var requestedLevel by remember { mutableStateOf<String?>(ROOT_KEY) }
     var reloadToken by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
+    val settingsRepository = koinInject<SettingsRepository>()
+    val memorySurface = "folderPicker.$memoryKey"
+
+    // vc277: read the remembered folder chain + scroll once, validate
+    // the chain level by level (a deleted/moved/excluded folder
+    // truncates to its parent, never a blank picker), and only then
+    // show the dialog — it opens in the remembered place, not root.
+    var initialPlace by remember {
+        mutableStateOf<Pair<List<String>, Pair<Int, Int>>?>(null)
+    }
+    LaunchedEffect(memorySurface) {
+        val raw = settingsRepository.preferences.first().browsingState
+        val rememberedChain = SortMemory.place(raw, memorySurface)
+            ?.split(PATH_SEPARATOR)
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+        val validChain = mutableListOf<String>()
+        var parentId: String? = null
+        for (folderId in rememberedChain) {
+            if (folderId in excludedFolderIds) break
+            val siblings = loadChildren(parentId)
+            childrenCache[parentId ?: ROOT_KEY] = siblings
+            siblings.forEach { namesCache[it.id] = it.name }
+            if (siblings.none { it.id == folderId }) break
+            validChain += folderId
+            parentId = folderId
+        }
+        // Pre-load the landing folder so its rows paint with the dialog.
+        val landing = loadChildren(parentId)
+        childrenCache[parentId ?: ROOT_KEY] = landing
+        landing.forEach { namesCache[it.id] = it.name }
+        val scroll = if (validChain == rememberedChain) {
+            SortMemory.scroll(raw, memorySurface) ?: (0 to 0)
+        } else {
+            0 to 0
+        }
+        initialPlace = validChain to scroll
+    }
 
     LaunchedEffect(requestedLevel, reloadToken) {
         val level = requestedLevel ?: return@LaunchedEffect
+        if (childrenCache.containsKey(level) && reloadToken == 0) return@LaunchedEffect
         val parentId = level.takeIf { it != ROOT_KEY }
         val folders = loadChildren(parentId)
         childrenCache[level] = folders
         folders.forEach { folder ->
             namesCache[folder.id] = folder.name
-            parentsCache[folder.id] = parentId
         }
     }
 
+    var saveJob by remember { mutableStateOf<Job?>(null) }
+    val place = initialPlace ?: return
     FolderPickerDialog(
         title = title,
         confirmLabel = confirmLabel,
@@ -2334,22 +2382,39 @@ fun FolderPickerHost(
             }
         },
         nameOf = { namesCache[it].orEmpty() },
-        parentOf = { parentsCache[it] },
         excludedFolderIds = excludedFolderIds,
         onCreateFolder = { parentId, name ->
             val created = createFolder(parentId, name)
             if (created != null) {
                 namesCache[created.id] = created.name
-                parentsCache[created.id] = parentId
                 childrenCache[created.id] = emptyList()
                 childrenCache.remove(parentId ?: ROOT_KEY)
             }
             created
         },
         onConfirm = onConfirm,
-        onDismiss = onDismiss
+        onDismiss = onDismiss,
+        initialPath = place.first,
+        initialScroll = place.second,
+        onPlaceChange = { path, index, offset ->
+            saveJob?.cancel()
+            saveJob = scope.launch {
+                delay(400)
+                settingsRepository.update { prefs ->
+                    var raw = SortMemory.putPlace(
+                        prefs.browsingState,
+                        memorySurface,
+                        path.joinToString(PATH_SEPARATOR).ifEmpty { null }
+                    )
+                    raw = SortMemory.putScroll(raw, memorySurface, index, offset)
+                    prefs.copy(browsingState = raw)
+                }
+            }
+        }
     )
 }
+
+private const val PATH_SEPARATOR = "\u001F"
 
 private const val ROOT_KEY = "__root__"
 

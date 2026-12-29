@@ -22,6 +22,7 @@ import com.drdisagree.teledrive.domain.model.FileQuerySpec
 import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.SortDirection
 import com.drdisagree.teledrive.core.files.BrowsingState
+import com.drdisagree.teledrive.core.files.SortMemory
 import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.domain.repository.TransferRepository
@@ -92,11 +93,49 @@ class SearchViewModel(
     private val query = MutableStateFlow("")
     private val filters = MutableStateFlow(SearchFilters(category = routeCategory))
 
+    /**
+     * vc277 (Notes 82/64): this surface's sort-memory name. A category
+     * section (Documents / Audio / Videos / Archives) remembers its own
+     * last sort + scroll; plain Search remembers its own under ALL.
+     * Changing the category filter inside plain Search keeps the plain
+     * surface's sort (the section tiles are the per-category surfaces).
+     */
+    private val memorySurface: String = "search.${routeCategory?.name ?: "ALL"}"
+
+    /** True once he picks a sort here; the async restore must not win. */
+    private var sortTouched = false
+
+    /** vc277: remembered scroll for this surface, restored once by the screen. */
+    private val _savedScroll = MutableStateFlow<Pair<Int, Int>?>(null)
+    val savedScroll: StateFlow<Pair<Int, Int>?> = _savedScroll.asStateFlow()
+
+    /** True once the remembered scroll has been read (null = none stored). */
+    private val _savedScrollLoaded = MutableStateFlow(false)
+    val savedScrollLoaded: StateFlow<Boolean> = _savedScrollLoaded.asStateFlow()
+    private var lastSavedScroll: Pair<Int, Int>? = null
+
     // A category section is searching from the first frame (its results
     // arrive after the query debounce); plain Search starts idle.
     private val searching = MutableStateFlow(routeCategory != null)
 
     init {
+        // vc277: resume this surface's last sort + scroll (persisted in
+        // BrowsingState, survives restart). Before this, setSort lived
+        // only in the filters flow, so every section reopened at the
+        // DATE_MODIFIED/DESCENDING default and the top of the list.
+        viewModelScope.launch {
+            val raw = settingsRepository.preferences.first().browsingState
+            SortMemory.sort(raw, memorySurface)?.let { (fieldName, directionName) ->
+                val field = FileSortField.entries.firstOrNull { it.name == fieldName }
+                val direction = SortDirection.entries.firstOrNull { it.name == directionName }
+                if (field != null && direction != null && !sortTouched) {
+                    filters.update { it.copy(sortField = field, sortDirection = direction) }
+                }
+            }
+            _savedScroll.value = SortMemory.scroll(raw, memorySurface)
+            lastSavedScroll = _savedScroll.value
+            _savedScrollLoaded.value = true
+        }
         // vc244 fault 6 (isolation): inside a category section the
         // persisted plain-Search query is neither restored nor written
         // back. Restoring it ANDed the stale text with the category and
@@ -461,10 +500,43 @@ class SearchViewModel(
     }
 
     fun setSort(field: FileSortField, direction: SortDirection) {
+        sortTouched = true
         filters.update {
             it.copy(sortField = field, sortDirection = direction)
         }
         markSearchPending()
+        // vc277: persist per surface so the next open (and after a
+        // restart) resumes exactly this sort until he changes it.
+        viewModelScope.launch {
+            settingsRepository.update { prefs ->
+                prefs.copy(
+                    browsingState = SortMemory.putSort(
+                        prefs.browsingState, memorySurface, field.name, direction.name
+                    )
+                )
+            }
+        }
+    }
+
+    private var saveScrollJob: kotlinx.coroutines.Job? = null
+
+    /** vc277: persist this surface's scroll place, debounced so a fling
+     * is one DataStore write at rest, not one per frame. */
+    fun saveScroll(index: Int, offset: Int) {
+        val place = index.coerceAtLeast(0) to offset.coerceAtLeast(0)
+        if (place == lastSavedScroll) return
+        lastSavedScroll = place
+        saveScrollJob?.cancel()
+        saveScrollJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(400.milliseconds)
+            settingsRepository.update { prefs ->
+                prefs.copy(
+                    browsingState = SortMemory.putScroll(
+                        prefs.browsingState, memorySurface, place.first, place.second
+                    )
+                )
+            }
+        }
     }
 
     companion object {

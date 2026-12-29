@@ -48,6 +48,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
@@ -84,6 +85,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -103,6 +105,7 @@ import android.content.pm.PackageManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.drdisagree.teledrive.core.files.FolderSelectionCount
+import com.drdisagree.teledrive.core.files.SortMemory
 import com.drdisagree.teledrive.core.files.countFolderSelection
 import com.drdisagree.teledrive.core.files.folderSizeBytes
 import com.drdisagree.teledrive.core.files.minimalFolderRoots
@@ -144,7 +147,11 @@ import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlin.time.Duration.Companion.milliseconds
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -177,6 +184,7 @@ internal data class UploadPickerEntry(
     val parentPathLabel: String? = null
 )
 
+@OptIn(FlowPreview::class)
 @Composable
 fun AndroidUploadPickerDialog(
     context: Context,
@@ -192,21 +200,60 @@ fun AndroidUploadPickerDialog(
     onFilesSelected: (List<String>) -> Unit,
     onFolderSelected: (String) -> Unit,
     onFoldersSelected: (List<String>) -> Unit = {},
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    // vc277 (Notes 82/2/64): per-picker memory — last folder, sort field
+    // + direction, filter, view and scroll resume until he changes them,
+    // surviving restart. [rememberedState] is the persisted BrowsingState
+    // snapshot at open; [onRememberState] writes key/value pairs back
+    // into it atomically (null removes a key).
+    memorySurface: String = "picker.file",
+    rememberedState: String = "",
+    onRememberState: (Map<String, String?>) -> Unit = {}
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
+    // vc277: seed every remembered choice from the persisted snapshot
+    // once, at open. Before this the picker always started at the
+    // storage root, Name ascending, top of the list — choosing
+    // "Date modified" was forgotten on the very next open.
+    val initialMemory = remember { rememberedState }
+    val initialSort = remember {
+        SortMemory.sort(initialMemory, memorySurface)?.let { (field, direction) ->
+            UploadPickerSort.entries.firstOrNull { it.name == field }
+                ?.let { it to (direction == "DESCENDING") }
+        }
+    }
+    val initialPlace = remember {
+        SortMemory.place(initialMemory, memorySurface)?.let { remembered ->
+            // Deleted/moved meanwhile: land in the nearest existing
+            // parent instead of a blank/unreadable folder.
+            var candidate: File? = File(remembered)
+            while (candidate != null && !candidate.isDirectory) {
+                candidate = candidate.parentFile
+            }
+            candidate?.absolutePath
+        }
+    }
+    val initialScroll = remember { SortMemory.scroll(initialMemory, memorySurface) }
     var refreshToken by remember { mutableIntStateOf(0) }
-    var currentPath by remember { mutableStateOf<String?>(null) }
+    var currentPath by remember { mutableStateOf(initialPlace) }
     var entries by remember { mutableStateOf(emptyList<UploadPickerEntry>()) }
     var loading by remember { mutableStateOf(false) }
     var unreadable by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
-    var sort by remember { mutableStateOf(UploadPickerSort.NAME) }
-    var descending by remember { mutableStateOf(false) }
-    var filter by remember { mutableStateOf(UploadPickerFilter.ALL) }
+    var sort by remember { mutableStateOf(initialSort?.first ?: UploadPickerSort.NAME) }
+    var descending by remember { mutableStateOf(initialSort?.second ?: false) }
+    var filter by remember {
+        mutableStateOf(
+            SortMemory.place(initialMemory, "$memorySurface.filter")
+                ?.let { name -> UploadPickerFilter.entries.firstOrNull { it.name == name } }
+                ?: UploadPickerFilter.ALL
+        )
+    }
     var sortExpanded by remember { mutableStateOf(false) }
     var filterExpanded by remember { mutableStateOf(false) }
-    var gridView by remember { mutableStateOf(false) }
+    var gridView by remember {
+        mutableStateOf(SortMemory.place(initialMemory, "$memorySurface.grid") == "1")
+    }
     var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var searchingStorage by remember { mutableStateOf(false) }
 
@@ -410,8 +457,20 @@ fun AndroidUploadPickerDialog(
         selectedPaths = if (path in selectedPaths) selectedPaths - path else selectedPaths + path
     }
 
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
+    val pickerScope = rememberCoroutineScope()
+    fun resetPickerScroll() {
+        pickerScope.launch {
+            listState.scrollToItem(0)
+            gridState.scrollToItem(0)
+        }
+        onRememberState(mapOf(SortMemory.scrollKey(memorySurface) to "0,0"))
+    }
+
     fun openEntry(entry: UploadPickerEntry) {
         currentPath = entry.file.absolutePath
+        resetPickerScroll()
         // vc254: multi-folder selection survives navigation (pick a folder,
         // open another, tick more; parent+child overlap is deduped later).
         if (!multiFolderMode) selectedPaths = emptySet()
@@ -438,8 +497,53 @@ fun AndroidUploadPickerDialog(
         }
     }
 
-    val listState = rememberLazyListState()
-    val gridState = rememberLazyGridState()
+    // vc277: write every remembered choice back as it changes, so
+    // closing the picker (or force-stopping the app) loses nothing.
+    LaunchedEffect(sort, descending, filter, gridView, currentPath) {
+        onRememberState(
+            mapOf(
+                SortMemory.sortKey(memorySurface) to
+                    "${sort.name}|${if (descending) "DESCENDING" else "ASCENDING"}",
+                SortMemory.placeKey("$memorySurface.filter") to filter.name,
+                SortMemory.placeKey("$memorySurface.grid") to if (gridView) "1" else "0",
+                SortMemory.placeKey(memorySurface) to currentPath
+            )
+        )
+    }
+
+    // vc277: restore the remembered scroll once the remembered folder's
+    // entries have loaded (only there — a different folder starts at
+    // its top), then keep writing the place back, debounced.
+    var scrollRestored by remember { mutableStateOf(false) }
+    LaunchedEffect(entries.isNotEmpty(), loading, currentPath) {
+        if (scrollRestored || loading || entries.isEmpty()) return@LaunchedEffect
+        if (currentPath != initialPlace) {
+            scrollRestored = true
+            return@LaunchedEffect
+        }
+        val (index, offset) = initialScroll ?: (0 to 0)
+        val target = index.coerceIn(0, entries.lastIndex)
+        listState.scrollToItem(target, offset)
+        gridState.scrollToItem(target, offset)
+        scrollRestored = true
+    }
+    LaunchedEffect(listState, gridState, gridView, scrollRestored) {
+        if (!scrollRestored) return@LaunchedEffect
+        snapshotFlow {
+            if (gridView) {
+                gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+            } else {
+                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+            }
+        }.distinctUntilChanged().debounce(400.milliseconds).collect { (index, offset) ->
+            onRememberState(
+                mapOf(
+                    SortMemory.scrollKey(memorySurface) to
+                        "${index.coerceAtLeast(0)},${offset.coerceAtLeast(0)}"
+                )
+            )
+        }
+    }
     // vc210 Note 9: jump-to-top / jump-to-bottom pill for the universal-search
     // results, reusing the Files screen's pill (DesktopScrollEdgeControls:
     // translucent row, top button animateScrollToItem(0), bottom button
@@ -512,6 +616,7 @@ fun AndroidUploadPickerDialog(
     fun navigateBack() {
         if (parentPath != null) {
             currentPath = parentPath
+            resetPickerScroll()
             if (!multiFolderMode) selectedPaths = emptySet()
             search = ""
         } else {
@@ -581,6 +686,7 @@ fun AndroidUploadPickerDialog(
                                 selected = currentRoot?.path == root.path,
                                 onClick = {
                                     currentPath = root.path
+                                    resetPickerScroll()
                                     if (!multiFolderMode) selectedPaths = emptySet()
                                     search = ""
                                 },
@@ -632,8 +738,14 @@ fun AndroidUploadPickerDialog(
                         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) }
                     )
 
+                    // vc277 (Note 69): two fitted rows instead of one
+                    // horizontally scrolling row that clipped
+                    // "Show hidden" to "en" at phone width. Every
+                    // label is whole (maxLines 1, no wrap) and the
+                    // sort/filter menus are opaque — the old menus
+                    // ghosted the list through them.
                     Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        modifier = Modifier.fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -641,49 +753,85 @@ fun AndroidUploadPickerDialog(
                         FilterChip(
                             selected = showHiddenFiles,
                             onClick = { onShowHiddenFilesChange(!showHiddenFiles) },
-                            label = { Text(stringResource(Res.string.picker_show_hidden)) }
+                            label = {
+                                Text(
+                                    stringResource(Res.string.picker_show_hidden),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         )
                         Box {
                             TextButton(onClick = { filterExpanded = true }) {
                                 Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text(filterLabel(filter))
+                                Text(filterLabel(filter), maxLines = 1, softWrap = false)
                             }
                             DropdownMenu(
                                 expanded = filterExpanded,
-                                onDismissRequest = { filterExpanded = false }
+                                onDismissRequest = { filterExpanded = false },
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                shadowElevation = 8.dp
                             ) {
                                 UploadPickerFilter.entries.forEach { option ->
                                     DropdownMenuItem(
-                                        text = { Text(filterLabel(option)) },
+                                        text = { Text(filterLabel(option), maxLines = 1, softWrap = false) },
+                                        leadingIcon = if (option == filter) {
+                                            { Icon(Icons.Filled.Check, contentDescription = null) }
+                                        } else {
+                                            null
+                                        },
                                         onClick = { filter = option; filterExpanded = false }
                                     )
                                 }
                             }
                         }
+                        Spacer(Modifier.weight(1f))
+                        IconButton(onClick = { gridView = !gridView }) {
+                            Icon(
+                                if (gridView) Icons.Filled.List else Icons.Filled.GridView,
+                                contentDescription = if (gridView) "List view" else "Grid view"
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Box {
                             TextButton(onClick = { sortExpanded = true }) {
-                                Text(stringResource(Res.string.picker_sort) + ": " + sortLabel(sort))
+                                Text(
+                                    stringResource(Res.string.picker_sort) + ": " + sortLabel(sort),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                             DropdownMenu(
                                 expanded = sortExpanded,
-                                onDismissRequest = { sortExpanded = false }
+                                onDismissRequest = { sortExpanded = false },
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                shadowElevation = 8.dp
                             ) {
                                 UploadPickerSort.entries.forEach { option ->
                                     DropdownMenuItem(
-                                        text = { Text(sortLabel(option)) },
+                                        text = { Text(sortLabel(option), maxLines = 1, softWrap = false) },
+                                        leadingIcon = if (option == sort) {
+                                            { Icon(Icons.Filled.Check, contentDescription = null) }
+                                        } else {
+                                            null
+                                        },
                                         onClick = { sort = option; sortExpanded = false }
                                     )
                                 }
                             }
                         }
                         TextButton(onClick = { descending = !descending }) {
-                            Text(if (descending) "↓" else "↑")
-                        }
-                        IconButton(onClick = { gridView = !gridView }) {
-                            Icon(
-                                if (gridView) Icons.Filled.List else Icons.Filled.GridView,
-                                contentDescription = if (gridView) "List view" else "Grid view"
+                            Text(
+                                if (descending) "↓ Descending" else "↑ Ascending",
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }

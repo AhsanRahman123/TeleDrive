@@ -138,6 +138,25 @@ fun LazyGridState.rememberPosition(
     )
 }
 
+/** vc277: the external-store restore for a LazyColumn (see the grid twin). */
+@Composable
+fun LazyListState.rememberPosition(
+    initial: Pair<Int, Int>,
+    itemCount: Int,
+    onRemember: (index: Int, offset: Int) -> Unit,
+    endOfPagination: Boolean = false
+) {
+    RestorePositionEffect(
+        stateKey = this,
+        itemCount = itemCount,
+        endOfPagination = endOfPagination,
+        target = { initial },
+        currentPosition = { firstVisibleItemIndex to firstVisibleItemScrollOffset },
+        scrollToItem = { index, offset -> scrollToItem(index, offset) },
+        onRemember = onRemember
+    )
+}
+
 @Composable
 fun LazyListState.rememberPosition(
     position: ListPosition,

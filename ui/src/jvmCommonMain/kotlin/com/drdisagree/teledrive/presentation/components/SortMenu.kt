@@ -7,6 +7,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -47,13 +48,19 @@ fun SortMenu(
     onSelect: (FileSortField, SortDirection) -> Unit,
     fields: List<FileSortField> = FileSortField.entries
 ) {
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+    // vc277 (Note 69): opaque menu — no list ghosting through it.
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shadowElevation = 8.dp
+    ) {
         fields.forEach { field ->
             val selected = field == current
             val ascending = direction == SortDirection.ASCENDING
             DropdownMenuItem(
                 text = {
-                    Text(stringResource(sortFieldLabelRes(field)))
+                    Text(stringResource(sortFieldLabelRes(field)), maxLines = 1, softWrap = false)
                 },
                 trailingIcon = if (selected) {
                     {

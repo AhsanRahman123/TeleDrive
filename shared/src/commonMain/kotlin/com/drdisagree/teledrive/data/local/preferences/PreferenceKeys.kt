@@ -51,6 +51,8 @@ object PreferenceKeys {
     val GALLERY_HEADER_COLLAPSED = booleanPreferencesKey("gallery_header_collapsed")
     val LAYOUT_DENSITY = stringPreferencesKey("layout_density")
     val SHOW_HIDDEN_FILES = booleanPreferencesKey("show_hidden_files")
+    val SHOW_HIDDEN_DEFAULT_MIGRATION_DONE =
+        booleanPreferencesKey("show_hidden_default_migration_done")
     val SHOW_ARCHIVED_FILES = booleanPreferencesKey("show_archived_files")
     val SHOW_RECENT_FILES = booleanPreferencesKey("show_recent_files")
     val LINK_PREVIEWS = booleanPreferencesKey("link_previews")

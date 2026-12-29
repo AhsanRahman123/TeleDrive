@@ -56,7 +56,13 @@ data class UserPreferences(
      * strip again. Scrolling never changes it. Default: header shown. */
     val galleryHeaderCollapsed: Boolean = false,
     val layoutDensity: LayoutDensity = LayoutDensity.COMFORTABLE,
-    val showHiddenFiles: Boolean = true,
+    /** vc277 (Notes 25/81/82): hidden/system folders are not listed by
+     * default; his Show-hidden toggle is respected once he sets it. */
+    val showHiddenFiles: Boolean = false,
+    /** vc277: one-time turn-off of the stored pre-vc277 default (true,
+     * written by any earlier settings save). Once true, the toggle is
+     * his again and is never forced off a second time. */
+    val showHiddenDefaultMigrationDone: Boolean = false,
     val showArchivedFiles: Boolean = true,
     val showRecentFiles: Boolean = true,
     val linkPreviews: Boolean = true,

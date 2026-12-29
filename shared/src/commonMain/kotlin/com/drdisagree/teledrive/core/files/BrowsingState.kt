@@ -16,6 +16,8 @@ package com.drdisagree.teledrive.core.files
  *  - `nav.section` — last top-level section
  *  - `search.query` — last search text
  *  - `viewer.<fileId>` — "page,zoomPercent" where safe
+ *  - `sort.<surface>` / `scroll.<surface>` / `place.<surface>` — vc277
+ *    per-surface sort + scroll + place memory (see SortMemory)
  */
 object BrowsingState {
 

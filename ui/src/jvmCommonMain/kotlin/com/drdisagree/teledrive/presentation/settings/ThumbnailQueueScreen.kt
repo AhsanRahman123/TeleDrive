@@ -1,5 +1,7 @@
 package com.drdisagree.teledrive.presentation.settings
 
+import com.drdisagree.teledrive.presentation.components.rememberRememberedSort
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -105,7 +107,7 @@ fun ThumbnailQueueScreen(
     var selectingAll by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var queueLoadError by remember { mutableStateOf<String?>(null) }
-    var sortOrder by remember { mutableStateOf(ThumbnailQueueSort.OLDEST_FIRST) }
+    var sortOrder by rememberRememberedSort("thumbnails.queue", ThumbnailQueueSort.OLDEST_FIRST, ThumbnailQueueSort.entries)
     var throughputFilesPerMinute by remember { mutableStateOf(0.0) }
     var rangeSelectionBase by remember { mutableStateOf(emptySet<String>()) }
     val queueListState = rememberLazyListState()

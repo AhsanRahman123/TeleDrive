@@ -1,5 +1,7 @@
 package com.drdisagree.teledrive.presentation.files
 
+import com.drdisagree.teledrive.presentation.components.rememberRememberedSort
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -101,7 +103,7 @@ fun DuplicateManagerScreen(
     var selectedIds by remember(folderId) { mutableStateOf(emptySet<String>()) }
     var selectedQueueIds by remember(folderId) { mutableStateOf(emptySet<String>()) }
     var queueSearch by remember(folderId) { mutableStateOf("") }
-    var queueSort by remember(folderId) { mutableStateOf(DuplicateFileSort.OLDEST_FIRST) }
+    var queueSort by rememberRememberedSort("duplicates.queue", DuplicateFileSort.OLDEST_FIRST, DuplicateFileSort.entries)
     var showQueueSortMenu by remember { mutableStateOf(false) }
     var queueSelectionBase by remember(folderId) { mutableStateOf(emptySet<String>()) }
     val queueListState = rememberLazyListState()
@@ -125,8 +127,8 @@ fun DuplicateManagerScreen(
     }
     var search by remember { mutableStateOf("") }
     var typeFilter by remember { mutableStateOf(DuplicateTypeFilter.ALL) }
-    var groupSort by remember { mutableStateOf(DuplicateGroupSort.LARGEST_WASTED) }
-    var fileSort by remember { mutableStateOf(DuplicateFileSort.NAME_ASC) }
+    var groupSort by rememberRememberedSort("duplicates.groups", DuplicateGroupSort.LARGEST_WASTED, DuplicateGroupSort.entries)
+    var fileSort by rememberRememberedSort("duplicates.files", DuplicateFileSort.NAME_ASC, DuplicateFileSort.entries)
     var showTypeMenu by remember { mutableStateOf(false) }
     var showGroupSortMenu by remember { mutableStateOf(false) }
     var showFileSortMenu by remember { mutableStateOf(false) }

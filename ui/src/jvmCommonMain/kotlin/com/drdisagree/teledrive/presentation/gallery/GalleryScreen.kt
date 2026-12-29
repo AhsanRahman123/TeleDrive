@@ -727,6 +727,7 @@ fun GalleryScreen(
             confirmLabel = stringResource(Res.string.files_move_here),
             loadChildren = viewModel::childFolders,
             createFolder = viewModel::createFolderIn,
+            memoryKey = "gallery.move",
             onConfirm = { target ->
                 showMovePicker = false
                 viewModel.moveSelected(target)
@@ -741,6 +742,7 @@ fun GalleryScreen(
             confirmLabel = stringResource(Res.string.files_copy_here),
             loadChildren = viewModel::childFolders,
             createFolder = viewModel::createFolderIn,
+            memoryKey = "gallery.copy",
             onConfirm = { target ->
                 showCopyPicker = false
                 viewModel.copySelected(target)
