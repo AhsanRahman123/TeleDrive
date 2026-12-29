@@ -141,7 +141,7 @@ class Vc276SourceTest {
         )
         val callback = tdlib.substring(
             tdlib.indexOf("private fun registerNetworkCallback"),
-            tdlib.indexOf("private fun currentNetworkType")
+            tdlib.indexOf("private fun currentNetworkKindAndKey")
         )
         assertTrue(callback.contains("declareNetworkTypeIfChanged"))
         assertFalse(
