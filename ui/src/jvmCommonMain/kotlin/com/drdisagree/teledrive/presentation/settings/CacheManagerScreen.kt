@@ -593,7 +593,8 @@ fun CacheManagerScreen(
             try {
                 // vc278 Note 50: every pile clear reports measured
                 // freed/remaining — no silent or fake clears.
-                val pile = piles.firstOrNull { it.key == key }
+                val pile = summary?.let { cachePiles(it) }
+                    ?.firstOrNull { it.key == key }
                 val result = when (key) {
                     "PREVIEW", "STREAM" -> {
                         val paths = repository.cacheEntryPathsMatching(null, key, "")
