@@ -4225,7 +4225,11 @@ internal fun IslandCustomizePanel() {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = if (landscape) 190.dp else 360.dp)
+            // vc278 integrator: 260dp portrait so header +
+            // panel + title + transport + seek + volume fit
+            // the portrait card cap without clipping the
+            // transport row (picker screenshot proof).
+            .heightIn(max = if (landscape) 190.dp else 260.dp)
             // Padding OUTSIDE the scroll viewport: clipped
             // rows can never touch the play button above.
             .padding(
