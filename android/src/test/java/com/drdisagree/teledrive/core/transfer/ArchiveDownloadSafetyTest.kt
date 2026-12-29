@@ -447,6 +447,7 @@ private class FakeTransferDao : TransferDao {
 
     // vc189 Note 17: mirrors the real DAO's SQL aggregate over unfinished rows.
     override suspend fun unfinishedTransferCount(): Int = 0
+    override suspend fun unfinishedLocalPaths(): List<String> = emptyList()
 
     override fun observeUnfinishedTotals(): Flow<com.drdisagree.teledrive.data.local.dao.UnfinishedTransferTotals> {
         val unfinished = rows.values.filter {
