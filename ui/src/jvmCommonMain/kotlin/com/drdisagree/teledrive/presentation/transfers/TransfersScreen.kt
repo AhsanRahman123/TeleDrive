@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.core.transfer.TransferTruthEngine
+import com.drdisagree.teledrive.core.transfer.speedLimitBannerText
 import com.drdisagree.teledrive.domain.model.TransferSection
 import com.drdisagree.teledrive.domain.model.TransferStage
 import com.drdisagree.teledrive.domain.model.TransferState
@@ -178,17 +179,14 @@ fun TransfersScreen(
     val fileRevealer = LocalFileRevealer.current
     val fileOpener = LocalFileOpener.current
     val telegramClient = koinInject<TelegramClient>()
-    // vc277: the notice expires in the client; null means
-    // no fresh Telegram speed-limit signal, so no banner.
-    val speedLimitDirection by telegramClient.speedLimitNotifications
-        .map { notice ->
-            when {
-                notice == null -> -1
-                notice.isUpload -> 1
-                else -> 0
-            }
-        }
-        .collectAsStateWithLifecycle(initialValue = -1)
+    // vc278 (Note 83): the notice expires in the client;
+    // null means no fresh Telegram speed-limit signal, so
+    // no banner and no Telegram blame. When one exists the
+    // banner states only the recorded signal (age, count,
+    // TDLib's own speedup number), never that every pause
+    // is Telegram's.
+    val speedLimitNotice by telegramClient.speedLimitNotifications
+        .collectAsStateWithLifecycle(initialValue = null)
     var concurrencyDraft by remember { mutableIntStateOf(transferConcurrency) }
     var confirmClearFinished by remember { mutableStateOf(false) }
     var confirmCancelAll by remember { mutableStateOf(false) }
@@ -630,7 +628,15 @@ fun TransfersScreen(
 ) {
             item(key = "transfer-toolbar") {
                 TransfersToolbar(
-                    speedLimitDirection = speedLimitDirection,
+                    speedLimitBanner = speedLimitNotice?.let { notice ->
+                        speedLimitBannerText(
+                            isUpload = notice.isUpload,
+                            receivedAtMs = notice.receivedAtMs,
+                            signalCount = notice.signalCount,
+                            premiumSpeedup = notice.premiumSpeedup,
+                            nowMs = speedClock
+                        )
+                    },
                     searchQuery = searchQuery,
                     onSearchQueryChange = viewModel::setSearchQuery,
                     typeFilter = typeFilter,
@@ -959,7 +965,7 @@ internal fun TransfersSectionHeader(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TransfersToolbar(
-    speedLimitDirection: Int,
+    speedLimitBanner: String?,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     typeFilter: TransferTypeFilter,
@@ -988,14 +994,10 @@ internal fun TransfersToolbar(
     var showFilterMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
-        if (speedLimitDirection >= 0) {
+        if (speedLimitBanner != null) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = if (speedLimitDirection == 0) {
-                        "Telegram has signalled an account-level download speed limit. Pranto Drive cannot remove this server-side restriction. Check Telegram Premium eligibility; TDLib exposes a premium download speed-up option."
-                    } else {
-                        "Telegram is limiting this account's upload speed, so file parts wait between sends. This is applied by Telegram, not by Pranto Drive; Telegram Premium lifts it."
-                    },
+                    text = speedLimitBanner,
                     modifier = Modifier.padding(space.md),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
