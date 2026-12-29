@@ -24,6 +24,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.presentation.components
@@ -198,6 +199,10 @@ class Vc278IslandEvidenceUiTest {
             .performTouchInput { click(center) }
         composeRule.onNodeWithTag("island-customize-preview")
             .assertIsDisplayed()
+        // Liquid frost is a later slider row: scroll the
+        // customize panel to it (reachable, not clipped dead).
+        composeRule.onNodeWithText("Liquid frost", substring = true)
+            .performScrollTo()
         composeRule.onNodeWithText("Liquid frost", substring = true)
             .assertIsDisplayed()
         shot("02-customize-preview.png")

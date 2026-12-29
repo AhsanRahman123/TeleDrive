@@ -229,8 +229,15 @@ class BackgroundPlaybackController(
         val title: String,
         /** vc278 Note 78: live tag identity (title/artist) resolved
          * through resolveTrackDisplay; defaults keep fakes honest. */
-        val displayTitle: () -> String = { title },
-        val displayArtist: () -> String = { "" },
+        // vc278 integrator: no live-tag seam supplied still
+        // resolves the filename identity (Artist - Title split,
+        // extension stripped) — never blank artist/raw name.
+        val displayTitle: () -> String = {
+            resolveTrackDisplay(null, null, title).first
+        },
+        val displayArtist: () -> String = {
+            resolveTrackDisplay(null, null, title).second
+        },
         val isAudio: Boolean,
         val player: Any,
         val isPlaying: () -> Boolean,
@@ -285,8 +292,15 @@ class BackgroundPlaybackController(
         val fileId: String,
         val title: String,
         /** vc278 Note 78: see ActivePlayback.displayTitle. */
-        val displayTitle: () -> String = { title },
-        val displayArtist: () -> String = { "" },
+        // vc278 integrator: no live-tag seam supplied still
+        // resolves the filename identity (Artist - Title split,
+        // extension stripped) — never blank artist/raw name.
+        val displayTitle: () -> String = {
+            resolveTrackDisplay(null, null, title).first
+        },
+        val displayArtist: () -> String = {
+            resolveTrackDisplay(null, null, title).second
+        },
         val isAudio: Boolean,
         val player: Any,
         val isPlaying: () -> Boolean,

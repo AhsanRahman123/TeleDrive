@@ -699,8 +699,8 @@ class MiniFloatingStackTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("island-expanded").assertIsDisplayed()
             if (style.isEmpty()) saveIslandScreenshot("island-expanded.png")
-            composeRule.onNodeWithTag("mini-player-hide").assertIsDisplayed()
-            composeRule.onNodeWithTag("mini-player-hide")
+            composeRule.onNodeWithTag("island-hide-dot").assertIsDisplayed()
+            composeRule.onNodeWithTag("island-hide-dot")
                 .performTouchInput { click(center) }
             assertTrue("style=$style hide", controller.miniBarHidden)
             assertTrue("style=$style playback continues", controller.parked != null)
@@ -777,7 +777,7 @@ class MiniFloatingStackTest {
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
         // Media controls never blocked by the transfer row.
-        composeRule.onNodeWithTag("mini-player-hide")
+        composeRule.onNodeWithTag("island-hide-dot")
             .performTouchInput { click(center) }
         assertTrue(controller.miniBarHidden)
     }
@@ -826,7 +826,7 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-dot-media")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("mini-player-hide").assertIsDisplayed()
+        composeRule.onNodeWithTag("island-hide-dot").assertIsDisplayed()
         // Tab remembered across collapse/expand.
         composeRule.onNodeWithTag("island-dot-transfers")
             .performTouchInput { click(center) }
@@ -1059,8 +1059,8 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-expanded")
             .performTouchInput {
                 swipe(
-                    Offset(width * 0.85f, height * 0.30f),
-                    Offset(width * 0.15f, height * 0.30f),
+                    Offset(width * 0.85f, height * 0.54f),
+                    Offset(width * 0.15f, height * 0.54f),
                     250L
                 )
             }
@@ -1069,8 +1069,8 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-expanded")
             .performTouchInput {
                 swipe(
-                    Offset(width * 0.15f, height * 0.30f),
-                    Offset(width * 0.85f, height * 0.30f),
+                    Offset(width * 0.15f, height * 0.54f),
+                    Offset(width * 0.85f, height * 0.54f),
                     250L
                 )
             }
@@ -1373,10 +1373,14 @@ class MiniFloatingStackTest {
         fun assertNoHeaderOverlap(islandTag: String) {
             val bar = bounds("screen-topbar")
             val island = bounds(islandTag)
+            // vc278 reserved band: island rests in the band
+            // ABOVE the pushed-down content; either way it
+            // never overlaps the header bar.
             assertTrue(
-                "$islandTag below header bar: island=$island " +
+                "$islandTag clear of header bar: island=$island " +
                     "bar=$bar",
-                island.top >= bar.bottom - 1f
+                island.bottom <= bar.top + 1f ||
+                    island.top >= bar.bottom - 1f
             )
             val search = bounds("screen-search")
             assertTrue(
@@ -1529,8 +1533,8 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-expanded")
             .performTouchInput {
                 swipe(
-                    Offset(width * 0.85f, height * 0.30f),
-                    Offset(width * 0.15f, height * 0.30f),
+                    Offset(width * 0.85f, height * 0.54f),
+                    Offset(width * 0.15f, height * 0.54f),
                     250L
                 )
             }
@@ -1540,8 +1544,8 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-expanded")
             .performTouchInput {
                 swipe(
-                    Offset(width * 0.15f, height * 0.30f),
-                    Offset(width * 0.85f, height * 0.30f),
+                    Offset(width * 0.15f, height * 0.54f),
+                    Offset(width * 0.85f, height * 0.54f),
                     250L
                 )
             }
@@ -1551,8 +1555,8 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-expanded")
             .performTouchInput {
                 swipe(
-                    Offset(width * 0.85f, height * 0.30f),
-                    Offset(width * 0.15f, height * 0.30f),
+                    Offset(width * 0.85f, height * 0.54f),
+                    Offset(width * 0.15f, height * 0.54f),
                     250L
                 )
             }
@@ -2894,17 +2898,25 @@ class MiniFloatingStackTest {
             "dot visual is tiny: $dotVisual",
             dotVisual.width <= 14f && dotVisual.height <= 14f
         )
+        // vc278 band: dot rests top-centre in the reserved
+        // band, clear of the notch zone, title left clear.
         assertTrue(
-            "dot below header zone: $dot",
-            dot.top >= 88f
+            "dot in band clear of notch: $dot",
+            dot.top >= 20f
         )
         composeRule.onAllNodesWithText("Show player")
             .assertCountEquals(0)
         val headerAfter = composeRule
             .onNodeWithTag("dot-screen-header")
             .fetchSemanticsNode().boundsInRoot
-        assertEquals(headerBefore.top, headerAfter.top, 1f)
-        assertEquals(headerBefore.bottom, headerAfter.bottom, 1f)
+        // Dot state reserves only the status inset, so the
+        // content reclaims the band (header moves up, never
+        // down under the dot).
+        assertTrue(
+            "header reclaims band: before=$headerBefore " +
+                "after=$headerAfter",
+            headerAfter.top <= headerBefore.top + 1f
+        )
         saveIslandScreenshot("island-hidden-dot.png")
         // Coordinate tap on the dot itself reveals.
         composeRule.onNodeWithTag("island-hidden-dot")

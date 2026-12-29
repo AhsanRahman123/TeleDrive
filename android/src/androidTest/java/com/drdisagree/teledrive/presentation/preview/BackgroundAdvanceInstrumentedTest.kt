@@ -233,9 +233,13 @@ class BackgroundAdvanceInstrumentedTest {
                 reachedThird
             )
             assertEquals(2, state.currentIndex)
-            // Pager sync is pending for ON_START, not lost.
-            assertEquals("c", controller.pendingPagerFileId)
-            assertEquals(2, controller.pendingPagerIndex)
+            // vc278: no full player claimed (parked/island
+            // shape), so no pending pager target is recorded —
+            // it only hid the island forever; opening the
+            // player lands on the live file. Pending sync with
+            // a claimed full player is pinned in unit tests.
+            assertEquals(null, controller.pendingPagerFileId)
+            assertTrue(controller.miniPlayerVisible(toggleOn = true))
         } finally {
             runCatching { device.wakeUp() }
             instrumentation.runOnMainSync { player?.release() }

@@ -3758,8 +3758,14 @@ internal fun LyricsLines(
     // clock constants unchanged, so perfect sync stays perfect).
     // Line-synced songs now sweep at frame rate in every style
     // instead of jumping at the 100-250ms poll rate.
-    val lyricsClock = remember(content) { MetrolistLyricsClock() }
-    var displayMs by remember(content) { mutableLongStateOf(positionMs) }
+    // vc278 integrator: NOT keyed on content — a recreated
+    // content object (same lines) reset the clock/display every
+    // recomposition and the frame ticker re-extrapolated
+    // forever (never idle, expressive/arc/classic lyrics).
+    // A real track change snaps through clock.update's
+    // seek error path instead.
+    val lyricsClock = remember { MetrolistLyricsClock() }
+    var displayMs by remember { mutableLongStateOf(positionMs) }
     LaunchedEffect(positionMs, isPlaying, speed) {
         lyricsClock.update(
             positionMs = positionMs,
@@ -3773,9 +3779,12 @@ internal fun LyricsLines(
         if (!isPlaying) return@LaunchedEffect
         while (true) {
             androidx.compose.runtime.withFrameMillis { }
-            displayMs = lyricsClock.displayAt(
+            val nextDisplayMs = lyricsClock.displayAt(
                 System.currentTimeMillis()
             ) + metrolistPresentationLeadMs(60f, speed)
+            if (nextDisplayMs != displayMs) {
+                displayMs = nextDisplayMs
+            }
         }
     }
     val effectivePositionState = rememberUpdatedState(displayMs)

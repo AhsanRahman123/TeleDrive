@@ -939,7 +939,13 @@ internal fun IslandReservedShell(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
-                    top = with(density) { bandPx.toDp() }
+                    // vc278 integrator: band spring can overshoot
+                    // below zero when the band collapses (drag
+                    // placed / dot); padding must never go
+                    // negative (island-drag crash).
+                    top = with(density) {
+                        bandPx.coerceAtLeast(0f).toDp()
+                    }
                 )
                 // The band already carries the status inset;
                 // screens must not add it a second time.
@@ -4090,7 +4096,10 @@ internal fun IslandWavySeek(
  * live from the draft while a geometry slider drags.
  */
 @Composable
-internal fun IslandCustomizePreview(draft: IslandSettings) {
+internal fun IslandCustomizePreview(
+    draft: IslandSettings,
+    compact: Boolean = false
+) {
     val colors = islandColors(draft)
     val bg = ComposeColor(colors.background).copy(
         alpha = islandSurfaceAlpha(
@@ -4114,9 +4123,13 @@ internal fun IslandCustomizePreview(draft: IslandSettings) {
                 modifier = Modifier
                     .width((draft.pillWidthDp * scale).dp)
                     .height(
-                        maxOf(
-                            26f, draft.pillThicknessDp * scale
-                        ).dp
+                        if (compact) {
+                            22.dp
+                        } else {
+                            maxOf(
+                                26f, draft.pillThicknessDp * scale
+                            ).dp
+                        }
                     )
                     .clip(
                         androidx.compose.foundation.shape
@@ -4146,8 +4159,12 @@ internal fun IslandCustomizePreview(draft: IslandSettings) {
                             draft.cardMarginDp * 2f) * scale).dp
                     )
                     .height(
-                        (54f * draft.cardScalePercent / 100f)
-                            .dp
+                        if (compact) {
+                            26.dp
+                        } else {
+                            (54f * draft.cardScalePercent / 100f)
+                                .dp
+                        }
                     )
                     .clip(
                         androidx.compose.foundation.shape
@@ -4233,7 +4250,7 @@ internal fun IslandCustomizePanel() {
         var draft by remember(settings) {
             mutableStateOf(settings)
         }
-        IslandCustomizePreview(draft)
+        IslandCustomizePreview(draft, compact = landscape)
         IslandSettingSlider(
             label = "Pill thickness", unit = "dp", decimals = 0,
             value = draft.pillThicknessDp,

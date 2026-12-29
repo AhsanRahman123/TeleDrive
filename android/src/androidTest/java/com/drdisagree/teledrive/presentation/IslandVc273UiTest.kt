@@ -232,14 +232,16 @@ class IslandVc273UiTest {
         composeRule.onNodeWithTag("island-pill")
             .performTouchInput { click(center) }
         composeRule.waitForIdle()
-        // Compact minimum: card well under full 360dp width.
+        // vc278 card width floor 80%/240dp: a 55% setting is
+        // clamped so every control stays reachable; card is
+        // still under full 360dp width.
         val card = composeRule.onNodeWithTag("island-expanded")
             .fetchSemanticsNode().boundsInRoot
         // boundsInRoot is pixels; compare in dp.
         val cardWidthDp = card.width / composeRule.density.density
         assertTrue(
             "compact card width ${cardWidthDp}dp",
-            cardWidthDp < 300f
+            cardWidthDp in 240f..330f
         )
         composeRule.onNodeWithTag("island-customize")
             .performTouchInput { click(center) }

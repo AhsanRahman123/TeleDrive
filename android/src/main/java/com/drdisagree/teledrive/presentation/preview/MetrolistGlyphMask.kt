@@ -11,6 +11,8 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -82,7 +84,14 @@ internal fun MetrolistGlyphMaskLine(
         val heightDp = with(density) { layout.size.height.toDp() }
         Canvas(
             modifier = Modifier.fillMaxWidth().height(heightDp)
-                .semantics { contentDescription = line.text }
+                // vc278 integrator: real text semantics, not only a
+                // description — the active line must be findable
+                // as text (accessibility + tests), like every
+                // inactive line's Text.
+                .semantics {
+                    contentDescription = line.text
+                    text = AnnotatedString(line.text)
+                }
         ) {
             drawText(layout, color = dimColor)
             if (fraction > 0f) {
