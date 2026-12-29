@@ -16,6 +16,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import com.drdisagree.teledrive.core.media.LyricLine
+import com.drdisagree.teledrive.core.media.LyricsContent
+import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.presentation.settings.CacheManagerScreen
 import java.io.File
 import java.io.FileOutputStream
