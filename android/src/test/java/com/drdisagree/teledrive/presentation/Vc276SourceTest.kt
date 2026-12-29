@@ -1,6 +1,7 @@
 package com.drdisagree.teledrive.presentation
 
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -123,6 +124,36 @@ class Vc276SourceTest {
         assertTrue(tdlib.contains("Channel.CONFLATED"))
         assertTrue(tdlib.contains("speedLimitNotifications"))
         assertTrue(tdlib.contains("registerNetworkCallback"))
+    }
+
+    // Guardian defect 2: the network callback must not churn
+    // SetNetworkType/reconnect on every capability change
+    // mid-upload. It declares only when the computed type
+    // (WiFi/mobile/other/none) actually changed since the
+    // last declaration; start still declares once.
+    @Test
+    fun guardianNetworkCallbackDeclaresOnlyOnTypeChange() {
+        val tdlib = main("core/telegram/TdLibTelegramClient.kt")
+        assertTrue(tdlib.contains("lastDeclaredNetworkType"))
+        assertTrue(tdlib.contains("declareNetworkTypeIfChanged"))
+        assertTrue(
+            tdlib.contains("== lastDeclaredNetworkType")
+        )
+        val callback = tdlib.substring(
+            tdlib.indexOf("private fun registerNetworkCallback"),
+            tdlib.indexOf("private fun currentNetworkType")
+        )
+        assertTrue(callback.contains("declareNetworkTypeIfChanged"))
+        assertFalse(
+            "network callback still reconnects unconditionally",
+            callback.contains("reconnect()")
+        )
+        // Start (parameters ready) still declares once, and
+        // that is the only unconditional reconnect launch.
+        assertEquals(
+            1,
+            tdlib.split("scope.launch { reconnect() }").size - 1
+        )
     }
 
     // T4: opening Transfers / changing concurrency must not

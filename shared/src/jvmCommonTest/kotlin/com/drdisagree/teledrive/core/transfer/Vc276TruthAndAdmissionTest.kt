@@ -57,7 +57,10 @@ class Vc276TruthAndAdmissionTest {
     }
 
     // R3: empty/filtered row set + batch bytes + left>0 can
-    // never produce 100.
+    // never produce 100. Guardian defect 1: the finishing
+    // shape too — one bytes-complete row still sending/
+    // finishing with left=1 (the "100% · 4/5 done · 1 left"
+    // Pranto saw) caps at 99, never 100.
     @Test
     fun r3EmptyRowsWithLeftNever100() {
         val engine = TransferTruthEngine()
@@ -68,11 +71,21 @@ class Vc276TruthAndAdmissionTest {
             "percent ${snap.aggregatePercent} must be < 100 while left>0",
             snap.aggregatePercent < 100
         )
+        val finishing = engine.update(
+            listOf(row("big", 1_800L, 1_800L)), 4, 1, 1_000L,
+            batchCompletedBytes = 1_000L
+        )
+        assertEquals(
+            "bytes-complete finishing row with left=1 caps at 99",
+            99, finishing.aggregatePercent
+        )
     }
 
     // R6: percent < 100 while remaining bytes > 0, including
     // the finishing phase of the last-but-one file; 100 only
-    // when every byte is done.
+    // when every byte is done AND nothing is left. Guardian
+    // defect 1: bytes all done but left>0 (finishing/pacer
+    // wait) is 99; left=0 is the only 100.
     @Test
     fun r6PercentBelow100WhileBytesRemain() {
         val engine = TransferTruthEngine()
@@ -85,6 +98,20 @@ class Vc276TruthAndAdmissionTest {
         )
         assertTrue(snap.aggregatePercent < 100)
         assertEquals(67, snap.aggregatePercent)
+        // Every byte done, one file still finishing: 99.
+        val finishing = engine.update(
+            listOf(row("a", 1_000L, 1_000L)), 4, 1, 1_000L,
+            aggregateDoneBytes = 2_800L,
+            aggregateTotalBytes = 2_800L
+        )
+        assertEquals(99, finishing.aggregatePercent)
+        // Nothing left: 100 is allowed.
+        val done = engine.update(
+            emptyList(), 5, 0, 2_000L,
+            aggregateDoneBytes = 2_800L,
+            aggregateTotalBytes = 2_800L
+        )
+        assertEquals(100, done.aggregatePercent)
     }
 
     // R7 + ETA gate: burst 10 kB/s for 4 s, then a 16 s stall.
