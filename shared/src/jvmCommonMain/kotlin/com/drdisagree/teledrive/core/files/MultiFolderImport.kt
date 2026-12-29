@@ -127,6 +127,30 @@ fun planImportSources(sources: List<ImportSource>): List<ImportSource> {
     }
 }
 
+/**
+ * vc276 (Note 75): import/enqueue order for first bytes. The
+ * importer copies sequentially into managed storage, so picker
+ * order alone could park every small file behind one large
+ * copy for many seconds. Folder rows go first (cheap), then
+ * known-size files smallest-first so the first picked bytes
+ * reach Telegram quickly while larger copies continue.
+ * Unknown-size sources (sizeBytes 0 from a provider with no
+ * size column) go last: treating unknown as zero would let a
+ * possibly-huge file jump the queue and recreate the delay.
+ * Stable for equal sizes, so same-size picks keep picker order.
+ */
+fun orderImportSourcesForFirstBytes(
+    sources: List<ImportSource>
+): List<ImportSource> = sources.sortedWith(
+    compareBy<ImportSource> {
+        when {
+            it.folderOnly -> -1L
+            it.sizeBytes > 0L -> it.sizeBytes
+            else -> Long.MAX_VALUE
+        }
+    }
+)
+
 enum class WorkingCopyDecision { READY, WAIT, NO_SPACE }
 
 /**

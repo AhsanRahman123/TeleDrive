@@ -165,7 +165,7 @@ class ApkIconUploader(
     companion object {
         const val ICON_CAPTION = "#teledrive-icon"
         private const val TAG = "ApkIconUploader"
-        private const val ICON_UPLOAD_TIMEOUT_MS = 30_000L
+        private const val ICON_UPLOAD_TIMEOUT_MS = 3_000L
         private const val CONTROL_POLL_MS = 250L
         private const val NANOS_PER_MILLISECOND = 1_000_000L
     }

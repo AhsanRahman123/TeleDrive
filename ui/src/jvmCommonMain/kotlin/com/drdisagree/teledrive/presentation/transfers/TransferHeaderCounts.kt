@@ -53,6 +53,7 @@ fun transferHeaderCounts(active: List<TransferTask>): TransferHeaderCounts {
         when (task.state) {
             TransferState.RUNNING -> when {
                 task.stage == TransferStage.PREPARING -> preparing++
+                task.stage == TransferStage.WAITING_SLOT -> queued++
                 task.type.isIncoming || task.type.isReportOnly -> downloading++
                 else -> uploading++
             }
@@ -76,9 +77,10 @@ fun transferHeaderCounts(totals: TransferTotals): TransferHeaderCounts =
     TransferHeaderCounts(
         // Preparing slots are a subset of running uploads in the
         // aggregate; subtract so each slot is named exactly once.
-        uploading = (totals.runningUploadingCount - totals.preparingCount)
+        uploading = (totals.runningUploadingCount -
+            totals.preparingCount - totals.waitingSlotCount)
             .coerceAtLeast(0),
         downloading = totals.runningDownloadingCount,
-        queued = totals.queuedCount,
+        queued = totals.queuedCount + totals.waitingSlotCount,
         preparing = totals.preparingCount
     )

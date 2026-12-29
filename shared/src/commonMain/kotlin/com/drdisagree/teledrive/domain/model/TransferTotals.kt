@@ -47,6 +47,8 @@ data class TransferTotals(
      * them apart so "uploading" only ever means the send is issued.
      */
     val preparingCount: Int = 0,
+    /** vc276: prepared uploads waiting for a byte slot. */
+    val waitingSlotCount: Int = 0,
     val queuedCount: Int = 0,
     /** vc241: global section counts for top-bar/menu enablement, filter-proof. */
     val pausedCount: Int = 0,

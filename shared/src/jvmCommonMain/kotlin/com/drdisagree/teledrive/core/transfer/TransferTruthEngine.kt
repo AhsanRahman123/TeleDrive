@@ -25,6 +25,7 @@ import com.drdisagree.teledrive.domain.model.TransferType
  */
 enum class TransferPhase {
     PREPARING,
+    WAITING_SLOT,
     WAITING_TELEGRAM,
     CONNECTING,
     FLOOD_WAIT,
@@ -190,6 +191,7 @@ class TransferTruthEngine {
                 it == TransferStage.WAITING_TELEGRAM ||
                     it == TransferStage.CONNECTING ||
                     it == TransferStage.FLOOD_WAIT ||
+                    it == TransferStage.WAITING_SLOT ||
                     it == TransferStage.PREPARING
             },
             anyStalled = perTransfer.values.any {
@@ -266,6 +268,7 @@ class TransferTruthEngine {
             row.state != TransferState.RUNNING ||
             phase == TransferPhase.FINISHING ||
             phase == TransferPhase.PREPARING ||
+            phase == TransferPhase.WAITING_SLOT ||
             phase == TransferPhase.WAITING_TELEGRAM ||
             phase == TransferPhase.CONNECTING ||
             phase == TransferPhase.FLOOD_WAIT
@@ -315,6 +318,8 @@ class TransferTruthEngine {
             track.finishingLatched -> TransferPhase.FINISHING
             row.stage == TransferStage.PREPARING ->
                 TransferPhase.PREPARING
+            row.stage == TransferStage.WAITING_SLOT ->
+                TransferPhase.WAITING_SLOT
             row.stage == TransferStage.WAITING_TELEGRAM ->
                 TransferPhase.WAITING_TELEGRAM
             row.stage == TransferStage.CONNECTING ->

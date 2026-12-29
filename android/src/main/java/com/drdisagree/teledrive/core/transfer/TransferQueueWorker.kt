@@ -256,6 +256,8 @@ class TransferQueueWorker(
                         "waiting for Telegram"
                     TransferStage.PREPARING ->
                         "preparing this file on the phone"
+                    TransferStage.WAITING_SLOT ->
+                        "waiting for a free upload slot"
                     else -> null
                     }
                 }

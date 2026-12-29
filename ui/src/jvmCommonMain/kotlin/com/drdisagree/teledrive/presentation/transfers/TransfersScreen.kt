@@ -1334,6 +1334,9 @@ private fun transferRate(transfer: TransferTask): String {
         com.drdisagree.teledrive.core.transfer.TransferPhase.FINISHING ->
             return "Finishing…"
         com.drdisagree.teledrive.core.transfer.TransferPhase
+            .WAITING_SLOT ->
+            return "Waiting for a free upload slot"
+        com.drdisagree.teledrive.core.transfer.TransferPhase
             .WAITING_TELEGRAM ->
             return "Waiting for Telegram"
         com.drdisagree.teledrive.core.transfer.TransferPhase.CONNECTING ->
@@ -1483,6 +1486,16 @@ private fun TransferRow(
                                         stage = transfer.stage
                                     ) == RunningProgressLabel.PREPARING ->
                                         "Preparing this file on the phone…"
+                                    runningProgressLabel(
+                                        type = transfer.type,
+                                        state = transfer.state,
+                                        transferredBytes = transfer.transferredBytes,
+                                        sizeBytes = transfer.sizeBytes,
+                                        updatedAt = transfer.updatedAt,
+                                        nowMillis = System.currentTimeMillis(),
+                                        stage = transfer.stage
+                                    ) == RunningProgressLabel.WAITING_SLOT ->
+                                        "Prepared — waiting for a free upload slot"
                                     runningProgressLabel(
                                         type = transfer.type,
                                         state = transfer.state,

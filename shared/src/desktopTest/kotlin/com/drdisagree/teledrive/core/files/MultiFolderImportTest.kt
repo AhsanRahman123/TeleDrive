@@ -233,6 +233,21 @@ class MultiFolderImportTest {
     }
 
     @Test
+    fun `vc276 first bytes order is folders then smallest known file`() {
+        val big = ImportSource("big", "", sizeBytes = 1_800_000_000L)
+        val unknown = ImportSource("unknown", "", sizeBytes = 0L)
+        val small = ImportSource("small", "", sizeBytes = 2_000_000L)
+        val folder = ImportSource("folder", "Folder", folderOnly = true)
+        val medium = ImportSource("medium", "", sizeBytes = 50_000_000L)
+        assertEquals(
+            listOf(folder, small, medium, big, unknown),
+            orderImportSourcesForFirstBytes(
+                listOf(big, unknown, small, folder, medium)
+            )
+        )
+    }
+
+    @Test
     fun `deselect all leaves nothing to count or upload`() {
         assertEquals(emptyList<String>(), minimalFolderRoots(emptyList()))
         val count = countFolderSelection(emptyList(), isCancelled = { false }, onProgress = {})!!

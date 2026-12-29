@@ -313,6 +313,9 @@ enum class RunningProgressLabel {
     /** vc260: claimed slot still in local preparation, no send issued. */
     PREPARING,
 
+    /** vc276: prepared, waiting for a byte-moving slot. */
+    WAITING_SLOT,
+
     /**
      * vc260: send issued (preparation done) but Telegram has not moved
      * a byte yet — TDLib's own queue, not local work and not a stall.
@@ -360,6 +363,9 @@ fun runningProgressLabel(
         RunningProgressLabel.FINISHING
     state == TransferState.RUNNING && stage == TransferStage.PREPARING ->
         RunningProgressLabel.PREPARING
+    state == TransferState.RUNNING &&
+        stage == TransferStage.WAITING_SLOT ->
+        RunningProgressLabel.WAITING_SLOT
     state == TransferState.RUNNING &&
         stage == TransferStage.WAITING_TELEGRAM ->
         RunningProgressLabel.WAITING_FOR_TELEGRAM

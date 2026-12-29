@@ -20,6 +20,7 @@ import com.drdisagree.teledrive.core.files.minimalFolderRoots
 import com.drdisagree.teledrive.core.files.WorkingCopyDecision
 import com.drdisagree.teledrive.core.transfer.UploadCopyCleanupService
 import com.drdisagree.teledrive.presentation.transfers.TransferProgressSession
+import com.drdisagree.teledrive.core.files.orderImportSourcesForFirstBytes
 import com.drdisagree.teledrive.core.files.planImportSources
 import com.drdisagree.teledrive.core.files.workingCopyDecision
 import com.drdisagree.teledrive.core.files.BrowsingState
@@ -1590,6 +1591,10 @@ class FilesViewModel(
         val pendingBytes = sources
             .filter { !it.folderOnly }.sumOf { it.sizeBytes }
         progressSession.addPendingImports(pendingFiles, pendingBytes)
+        // vc276 (Note 75): smallest known file imports/enqueues
+        // first; a large first pick must not delay first bytes
+        // for the whole batch behind its managed-storage copy.
+        val orderedSources = orderImportSourcesForFirstBytes(sources)
         var pendingRemaining = pendingFiles
         var pendingRemainingBytes = pendingBytes
         try {
@@ -1604,7 +1609,7 @@ class FilesViewModel(
         // copies already on the phone never stall the batch.
         val workingCopyBaseline = managedCopiesBytes()
         val failedReasons = mutableListOf<String>()
-        for (source in sources) {
+        for (source in orderedSources) {
           // vc273: how this source leaves the preparing count —
           // enqueued (batch total must not dip while the DB
           // totals catch up) or dropped (truthfully leaves).

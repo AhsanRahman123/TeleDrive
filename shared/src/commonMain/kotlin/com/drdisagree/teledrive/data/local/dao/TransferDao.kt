@@ -463,6 +463,7 @@ interface TransferDao {
            -- uploading rows so the header never claims bytes are moving
            -- for a slot that has not issued its send yet.
            COALESCE(SUM(CASE WHEN state = 'RUNNING' AND stage = 'PREPARING' THEN 1 ELSE 0 END), 0) AS preparingCount,
+           COALESCE(SUM(CASE WHEN state = 'RUNNING' AND stage = 'WAITING_SLOT' THEN 1 ELSE 0 END), 0) AS waitingSlotCount,
            COALESCE(SUM(CASE WHEN state = 'QUEUED' THEN 1 ELSE 0 END), 0) AS queuedCount,
            COALESCE(SUM(CASE WHEN state = 'PAUSED' THEN 1 ELSE 0 END), 0) AS pausedCount,
            COALESCE(SUM(CASE WHEN state = 'FAILED' THEN 1 ELSE 0 END), 0) AS failedCount,
@@ -493,6 +494,7 @@ data class UnfinishedTransferTotals(
     val runningUploadingCount: Int = 0,
     val runningDownloadingCount: Int = 0,
     val preparingCount: Int = 0,
+    val waitingSlotCount: Int = 0,
     val queuedCount: Int = 0,
     val pausedCount: Int = 0,
     val failedCount: Int = 0,

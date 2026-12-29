@@ -293,6 +293,7 @@ class TransferExecutor(
         localPath: String,
         sourceFile: File
     ): TransferOutcome {
+        val preparationStartedAtMs = System.currentTimeMillis()
         checkControl(transfer.id)
         // vc260: the slot is RUNNING from the claim, but no bytes can move
         // until hashing / thumbnail / APK icon / encryption staging are
@@ -314,14 +315,20 @@ class TransferExecutor(
         val encrypt = prefs.encryptFiles && prefs.keyBackupCreated
         val uploadSize = sourceFile.length()
         val sizeChanged = entity.sizeBytes != uploadSize
-        val hashUpFront = uploadSize <= EAGER_HASH_LIMIT ||
-                !splitsIntoParts(entity, sourceFile, encrypt)
+        // vc276 (Note 75): never whole-file hash a large
+        // non-split upload before its first byte. Import
+        // already hashes during copy up to the eager limit;
+        // above it the manifest hash is nullable and split
+        // uploads hash while staging parts. A stale hash from
+        // a changed size is cleared, never carried forward.
+        val hashUpFront = uploadSize <= EAGER_HASH_LIMIT
         val contentHash = when {
-            !hashUpFront -> entity.contentHash
-            sizeChanged -> Hashing.sha256(sourceFile)
-            else -> entity.contentHash ?: Hashing.sha256(sourceFile)
+            hashUpFront && sizeChanged -> Hashing.sha256(sourceFile)
+            hashUpFront -> entity.contentHash ?: Hashing.sha256(sourceFile)
+            sizeChanged -> null
+            else -> entity.contentHash
         }
-        if (sizeChanged || (contentHash != null && contentHash != entity.contentHash)) {
+        if (sizeChanged || contentHash != entity.contentHash) {
             fileDao.upsert(entity.copy(sizeBytes = uploadSize, contentHash = contentHash))
         }
         val supersededMessageId = entity.messageId
@@ -406,12 +413,33 @@ class TransferExecutor(
         // user's concurrency, running uploads are never
         // preempted. The gate caps in-flight files, never
         // bytes per second.
+        // vc276 (Note 75): preparation is done. Waiting for a
+        // byte slot is its own truthful state, not Preparing
+        // and not Waiting for Telegram (nothing is issued yet).
+        val preparedAtMs = System.currentTimeMillis()
+        transferDao.setStage(
+            transfer.id, TransferStage.WAITING_SLOT, preparedAtMs
+        )
+        SafeLog.d(
+            "TransferDiagnostics",
+            "UPLOAD_PREPARED transferId=${transfer.id} " +
+                "preparationMs=${preparedAtMs - preparationStartedAtMs} " +
+                "sizeBytes=$uploadSize"
+        )
         return try {
             val bytePermit = UploadByteGate.shared.acquire(
                 sizeBytes = uploadSize,
                 userMax = prefs.transferConcurrency
             ) { checkControl(transfer.id) }
+            val slotAdmittedAtMs = System.currentTimeMillis()
+            SafeLog.d(
+                "TransferDiagnostics",
+                "UPLOAD_SLOT_ADMITTED transferId=${transfer.id} " +
+                    "slotWaitMs=${slotAdmittedAtMs - preparedAtMs} " +
+                    "preparationMs=${preparedAtMs - preparationStartedAtMs}"
+            )
             try {
+                transferDao.setStage(transfer.id, null, slotAdmittedAtMs)
                 executeUploadBytes(
                     transfer = transfer,
                     entity = entity,
@@ -429,7 +457,9 @@ class TransferExecutor(
                     uploadSize = uploadSize,
                     splits = splits,
                     preparedUploadPath = preparedUploadPath,
-                    preparedUploadName = preparedUploadName
+                    preparedUploadName = preparedUploadName,
+                    preparationStartedAtMs = preparationStartedAtMs,
+                    slotAdmittedAtMs = slotAdmittedAtMs
                 )
             } finally {
                 bytePermit.release()
@@ -458,7 +488,9 @@ class TransferExecutor(
         uploadSize: Long,
         splits: Boolean,
         preparedUploadPath: String,
-        preparedUploadName: String
+        preparedUploadName: String,
+        preparationStartedAtMs: Long,
+        slotAdmittedAtMs: Long
     ): TransferOutcome {
         if (splits) {
             try {
@@ -472,7 +504,9 @@ class TransferExecutor(
                     encrypt = encrypt,
                     contentHash = contentHash,
                     supersededMessageId = supersededMessageId,
-                    previewPath = previewPath
+                    previewPath = previewPath,
+                    preparationStartedAtMs = preparationStartedAtMs,
+                    slotAdmittedAtMs = slotAdmittedAtMs
                 )
                 if (result == TransferOutcome.Completed) {
                     cacheOrQueueUploadedThumbnail(entity, rawIconPath)
@@ -498,6 +532,7 @@ class TransferExecutor(
         var stageIsWaiting = false
         var stageIsFinishing = false
         var stageClearedForMovement = false
+        var firstByteLogged = false
 
         return try {
             var outcome: TransferOutcome =
@@ -578,6 +613,22 @@ class TransferExecutor(
                             )
                         }
                         lastProgressEventAt = now
+                        if (!firstByteLogged &&
+                            event.transferredBytes > 0L
+                        ) {
+                            firstByteLogged = true
+                            SafeLog.d(
+                                "TransferDiagnostics",
+                                "UPLOAD_FIRST_BYTE " +
+                                    "transferId=${transfer.id} " +
+                                    "claimToFirstByteMs=" +
+                                    "${now - preparationStartedAtMs} " +
+                                    "slotToFirstByteMs=" +
+                                    "${now - slotAdmittedAtMs} " +
+                                    "bytes=${event.transferredBytes} " +
+                                    "total=$uploadSize"
+                            )
+                        }
                         if (!tickerStarted) {
                             ticker.start(event.transferredBytes, now)
                             tickerStarted = true
@@ -733,12 +784,15 @@ class TransferExecutor(
         encrypt: Boolean,
         contentHash: String?,
         supersededMessageId: Long?,
-        previewPath: String?
+        previewPath: String?,
+        preparationStartedAtMs: Long = System.currentTimeMillis(),
+        slotAdmittedAtMs: Long = preparationStartedAtMs
     ): TransferOutcome {
         val ticker = ProgressTicker()
         val writeGate = ProgressWriteGate()
         val stallWatchdog = StallWatchdog()
         var tickerStarted = false
+        var firstByteLogged = false
         var outcome: TransferOutcome =
             TransferOutcome.Failed(messages.uploadEnded)
 
@@ -768,6 +822,22 @@ class TransferExecutor(
                     when (event) {
                         is PartUploadEvent.Progress -> {
                             val now = System.currentTimeMillis()
+                            if (!firstByteLogged &&
+                                event.transferredBytes > 0L
+                            ) {
+                                firstByteLogged = true
+                                SafeLog.d(
+                                    "TransferDiagnostics",
+                                    "UPLOAD_FIRST_BYTE " +
+                                        "transferId=${transfer.id} " +
+                                        "claimToFirstByteMs=" +
+                                        "${now - preparationStartedAtMs} " +
+                                        "slotToFirstByteMs=" +
+                                        "${now - slotAdmittedAtMs} " +
+                                        "bytes=${event.transferredBytes} " +
+                                        "total=${entity.sizeBytes} parts=true"
+                                )
+                            }
                             if (!tickerStarted) {
                                 ticker.start(event.transferredBytes, now)
                                 tickerStarted = true
@@ -1418,9 +1488,10 @@ class TransferExecutor(
         private const val EAGER_HASH_LIMIT = 512L * 1024 * 1024
         private const val SPACE_MARGIN_BYTES = 256L * 1024 * 1024
         private const val CONTROL_POLL_MS = 250L
-        // vc260: longest an upload slot waits for thumbnail decoration
-        // before issuing its send without one (queued after upload).
-        private const val THUMBNAIL_WAIT_MS = 3_000L
+        // vc276 (Note 75): decoration gets only a short grace
+        // period before first bytes; missing thumbnails queue
+        // after upload instead of delaying the send.
+        private const val THUMBNAIL_WAIT_MS = 750L
         private const val STALL_TIMEOUT_MS = 180_000L
         private const val STALL_CODE = 408
     }

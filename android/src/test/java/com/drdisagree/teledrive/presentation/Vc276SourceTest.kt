@@ -159,6 +159,44 @@ class Vc276SourceTest {
         assertTrue(transfers.contains("IslandClearance"))
     }
 
+    // Note 75: first bytes must not wait behind picker order,
+    // a whole-file large hash, or long decoration waits; the
+    // preparing/slot/first-byte timeline is logged for the
+    // device proof (tap-to-first-bytes <= 5 s on his phone).
+    @Test
+    fun note75FirstBytesAndPreparingTruth() {
+        val files = source(
+            "ui/src/jvmCommonMain/kotlin/com/drdisagree/" +
+                "teledrive/presentation/files/FilesViewModel.kt"
+        )
+        assertTrue(files.contains("orderImportSourcesForFirstBytes"))
+        val executor = source(
+            "shared/src/jvmCommonMain/kotlin/com/drdisagree/" +
+                "teledrive/core/transfer/TransferExecutor.kt"
+        )
+        assertTrue(executor.contains("TransferStage.WAITING_SLOT"))
+        assertTrue(executor.contains("UPLOAD_PREPARED"))
+        assertTrue(executor.contains("UPLOAD_SLOT_ADMITTED"))
+        assertTrue(executor.contains("UPLOAD_FIRST_BYTE"))
+        assertTrue(
+            executor.contains(
+                "val hashUpFront = uploadSize <= EAGER_HASH_LIMIT"
+            )
+        )
+        assertFalse(executor.contains("THUMBNAIL_WAIT_MS = 3_000L"))
+        val icon = source(
+            "shared/src/jvmCommonMain/kotlin/com/drdisagree/" +
+                "teledrive/core/transfer/ApkIconUploader.kt"
+        )
+        assertFalse(icon.contains("ICON_UPLOAD_TIMEOUT_MS = 30_000L"))
+        val bubble = main(
+            "presentation/transfers/TransferBubbleLogic.kt"
+        )
+        assertTrue(bubble.contains("Waiting for a free upload slot"))
+        val worker = main("core/transfer/TransferQueueWorker.kt")
+        assertTrue(worker.contains("waiting for a free upload slot"))
+    }
+
     // R7: a running row with no recent movement says so in
     // plain words with sustained speed/ETA, never blank.
     @Test

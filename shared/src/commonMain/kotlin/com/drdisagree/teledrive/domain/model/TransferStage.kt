@@ -17,6 +17,14 @@ enum class TransferStage {
      * issued and Telegram has not moved bytes yet.
      */
     PREPARING,
+
+    /**
+     * vc276 (Note 75): local preparation is done and the file is
+     * waiting for a byte-moving slot — not preparing, and not
+     * yet issued to Telegram. The row/island/notification must
+     * say exactly that instead of stretching "Preparing…".
+     */
+    WAITING_SLOT,
     SEALING,
     JOINING,
     VERIFYING,

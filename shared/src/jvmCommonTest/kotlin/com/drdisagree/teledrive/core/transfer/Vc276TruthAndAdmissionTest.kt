@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.core.transfer
 
+import com.drdisagree.teledrive.domain.model.TransferStage
 import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.domain.model.TransferType
@@ -22,13 +23,14 @@ class Vc276TruthAndAdmissionTest {
         transferred: Long,
         size: Long,
         state: TransferState = TransferState.RUNNING,
-        updatedAt: Long = 0L
+        updatedAt: Long = 0L,
+        stage: TransferStage? = null
     ) = TransferTask(
         id = id, type = TransferType.UPLOAD, fileId = id,
         displayName = "$id.bin", sizeBytes = size,
         transferredBytes = transferred, state = state,
         priority = 0, errorMessage = null, speedBytesPerSecond = 0L,
-        stage = null, createdAt = 0L, updatedAt = updatedAt,
+        stage = stage, createdAt = 0L, updatedAt = updatedAt,
         completedAt = null
     )
 
@@ -117,6 +119,28 @@ class Vc276TruthAndAdmissionTest {
         assertTrue("ETA must stay present during a stall", eta != null)
         // Remaining 60 kB at ~2 kB/s = ~30 s, never burst ETA ~6 s.
         assertTrue("ETA $eta must include stall gaps", eta!! in 23L..40L)
+    }
+
+    // Note 75: prepared-but-slot-waiting is its own phase and
+    // waiting stage, never Preparing or Waiting for Telegram.
+    @Test
+    fun note75WaitingSlotIsTruthfulPhase() {
+        val engine = TransferTruthEngine()
+        val snap = engine.update(
+            listOf(
+                row(
+                    "big", 0L, 1_800L,
+                    stage = TransferStage.WAITING_SLOT
+                )
+            ),
+            0, 1, 0L
+        )
+        assertEquals(
+            TransferPhase.WAITING_SLOT,
+            snap.perTransfer.getValue("big").phase
+        )
+        assertEquals(TransferStage.WAITING_SLOT, snap.waitingStage)
+        assertEquals(0L, snap.aggregateSpeedBytesPerSecond)
     }
 
     // T2 admission/priority: a running big file is never put

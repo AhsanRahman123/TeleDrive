@@ -758,6 +758,8 @@ fun summarizeTransfers(
             when (stage) {
                 TransferStage.PREPARING ->
                     "Preparing this file on the phone…"
+                TransferStage.WAITING_SLOT ->
+                    "Waiting for a free upload slot"
                 TransferStage.SEALING -> "Sealing…"
                 TransferStage.JOINING -> "Joining…"
                 TransferStage.VERIFYING -> "Verifying…"
