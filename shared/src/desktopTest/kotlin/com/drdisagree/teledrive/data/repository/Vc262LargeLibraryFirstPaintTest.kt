@@ -152,7 +152,7 @@ class Vc262LargeLibraryFirstPaintTest {
                 // Search: folder match + file match.
                 measure("search-folders") {
                     folders.observeMatchingRowsScoped(
-                        "%needle%", TEST_CHAT, false, true, 200
+                        "%needle%", TEST_CHAT, false, false, true, 200
                     ).first()
                 }
                 measure("search-files") {
