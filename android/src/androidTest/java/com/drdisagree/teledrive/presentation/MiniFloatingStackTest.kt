@@ -2010,6 +2010,19 @@ class MiniFloatingStackTest {
                 firstSliderBounds.bottom <=
                 panelBounds.bottom + 1f
         )
+        // vc278 guardian: the Pill length slider (second row)
+        // thumb must sit whole inside the panel, never
+        // half-cut at the panel bottom edge.
+        val pillLengthBounds = composeRule.onNodeWithTag(
+            "island-set-pillwidth"
+        ).fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "pill length slider whole in panel: " +
+                "slider=$pillLengthBounds panel=$panelBounds",
+            pillLengthBounds.top >= panelBounds.top - 1f &&
+                pillLengthBounds.bottom <=
+                panelBounds.bottom - 4f
+        )
         saveIslandScreenshot("customize-landscape.png")
         composeRule.onNodeWithTag("island-set-reset")
             .performScrollTo()
@@ -2731,6 +2744,23 @@ class MiniFloatingStackTest {
             .assertIsDisplayed()
         composeRule.onAllNodesWithTag("island-bubble")
             .assertCountEquals(0)
+        // vc278 guardian: seek percent + volume readout inset
+        // from the card edge, never clipped by it (density 1
+        // in S23Config, so px == dp here).
+        assertTrue(
+            "seek percent inset from card edge: " +
+                "value=${bounds("island-seek-value")} " +
+                "card=${bounds("island-expanded")}",
+            bounds("island-seek-value").right <=
+                bounds("island-expanded").right - 16f
+        )
+        assertTrue(
+            "volume readout inset from card edge: " +
+                "value=${bounds("island-volume-value")} " +
+                "card=${bounds("island-expanded")}",
+            bounds("island-volume-value").right <=
+                bounds("island-expanded").right - 16f
+        )
         saveIslandScreenshot("customize-bottom-portrait.png")
         // Scroll position kept on reopen.
         composeRule.onNodeWithTag("island-customize")

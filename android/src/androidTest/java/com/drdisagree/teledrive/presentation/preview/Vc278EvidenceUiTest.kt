@@ -102,6 +102,23 @@ class Vc278EvidenceUiTest {
         }
         composeRule.onNodeWithText("Free up space")
             .assertIsDisplayed()
+        // vc278 guardian: all four segments whole inside the
+        // phone width — Copies/Queue must not run off the
+        // right edge (the old scrolling row clipped them).
+        val rootBounds = composeRule.onRoot()
+            .fetchSemanticsNode().boundsInRoot
+        listOf("Cache", "Thumbnails", "Copies", "Queue")
+            .forEach { label ->
+                val node = composeRule.onNodeWithText(label)
+                node.assertIsDisplayed()
+                val bounds = node.fetchSemanticsNode().boundsInRoot
+                org.junit.Assert.assertTrue(
+                    "segment $label inside width: " +
+                        "bounds=$bounds root=$rootBounds",
+                    bounds.left >= rootBounds.left &&
+                        bounds.right <= rootBounds.right - 12f
+                )
+            }
         // Let the measured summary land before the shot; the
         // measuring card is also a true state, never a fake total.
         Thread.sleep(3_000)

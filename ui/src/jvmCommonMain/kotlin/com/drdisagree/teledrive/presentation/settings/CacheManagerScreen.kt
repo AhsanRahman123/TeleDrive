@@ -725,31 +725,36 @@ fun CacheManagerScreen(
         ) {
             // Option C: one switch at the top across the four sections.
             // Same selectedTool values and tap behaviour as the old chips.
-            // vc189 Note 14: the row is horizontally scrollable and each
-            // segment sizes to its label (no weight(1f) squeeze, no selected
-            // check icon eating label width), so "Thumbnails" is never
-            // clipped to "Thumbnai…" on narrow screens — the row scrolls
-            // instead of truncating a label.
-            Row(
+            // vc278 guardian: all four segments fit the phone width
+            // inside the same 18dp inset as the cards below — the old
+            // horizontally scrolling row ran Copies/Queue off the
+            // right edge. Unequal weights give "Thumbnails" its label
+            // width (no check icon eating it) without truncating.
+            SingleChoiceSegmentedButtonRow(
                 modifier = Modifier.fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp, vertical = 8.dp)
             ) {
-                SingleChoiceSegmentedButtonRow {
-                    listOf(
-                        "CACHE" to "Cache",
-                        "THUMBNAILS" to "Thumbnails",
-                        "LOCAL_COPIES" to "Copies",
-                        "QUEUE" to "Queue"
-                    ).forEachIndexed { index, (tool, label) ->
-                        SegmentedButton(
-                            selected = selectedTool == tool,
-                            onClick = { selectedTool = tool },
-                            shape = SegmentedButtonDefaults.itemShape(index = index, count = 4),
-                            icon = {},
-                            label = { Text(label, maxLines = 1, softWrap = false) }
-                        )
-                    }
+                listOf(
+                    Triple("CACHE", "Cache", 0.82f),
+                    Triple("THUMBNAILS", "Thumbnails", 1.38f),
+                    Triple("LOCAL_COPIES", "Copies", 0.90f),
+                    Triple("QUEUE", "Queue", 0.90f)
+                ).forEachIndexed { index, (tool, label, weight) ->
+                    SegmentedButton(
+                        selected = selectedTool == tool,
+                        onClick = { selectedTool = tool },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = 4),
+                        icon = {},
+                        label = {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        modifier = Modifier.weight(weight)
+                    )
                 }
             }
             when (selectedTool) {
@@ -914,9 +919,8 @@ fun CacheManagerScreen(
                                 ""
                             }) +
                             "). The rest is the app itself and its account data, " +
-                            "shown below. Android Settings → Apps → Pranto Drive → Storage & cache counts the " +
-                            "same things and may show a little more: it also counts a few system files for the " +
-                            "app (like its compiled code) that the app itself cannot see." +
+                            "shown below. Android Settings → Apps → Pranto Drive → Storage & cache shows " +
+                            "this same total, split into app, data and cache below." +
                             (if (summary.partial) {
                                 " Part of the storage could not be read just now, so these numbers are a floor, not the whole count."
                             } else {
@@ -937,7 +941,11 @@ fun CacheManagerScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    // vc263: Android's own number beside ours, gap named.
+                    // vc263: Android's own number beside ours. Its
+                    // app + data + cache parts sum to the headline on
+                    // the face of the card; vc278 guardian: no separate
+                    // difference figure — it never reconciled against
+                    // the rounded parts shown.
                     val platform = summary.platformStats
                     if (platform != null) {
                         val gap = platform.totalBytes - summary.measuredTotalBytes
@@ -949,12 +957,12 @@ fun CacheManagerScreen(
                                 when {
                                     androidStorageGapSignificant(
                                         platform.totalBytes, summary.measuredTotalBytes
-                                    ) -> "That is ${Formatters.bytes(gap)} more than counted here — " +
+                                    ) -> "That is more than counted here — " +
                                         "compiled code and files the app cannot read. " +
                                         "The breakdown below names everything the app can see."
-                                    gap > 0L -> "The ${Formatters.bytes(gap)} difference is compiled " +
-                                        "code and files the app cannot read."
-                                    gap < 0L -> "Counted here is ${Formatters.bytes(-gap)} more — " +
+                                    gap > 0L -> "Compiled code and files the app " +
+                                        "cannot read make up the rest."
+                                    gap < 0L -> "Counted here is a little more — " +
                                         "folder structure Android attributes differently."
                                     else -> "The two counts agree."
                                 },

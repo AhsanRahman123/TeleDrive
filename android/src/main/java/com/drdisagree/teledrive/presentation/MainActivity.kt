@@ -3615,7 +3615,7 @@ internal fun IslandPlayer(
                                         44.dp
                                     }
                                 )
-                                .padding(horizontal = 16.dp, vertical = 2.dp)
+                                .padding(horizontal = 20.dp, vertical = 2.dp)
                                 .testTag("island-volume"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -3958,7 +3958,10 @@ internal fun IslandWavySeek(
         modifier = Modifier
             .fillMaxWidth()
             .height(40.dp)
-            .padding(horizontal = 16.dp)
+            // vc278 guardian: 20dp inset + wider label slots so
+            // position/duration/percent never clip at the card
+            // edge or crowd the track ends in portrait.
+            .padding(horizontal = 20.dp)
             .testTag("mini-player-seek"),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -3968,13 +3971,13 @@ internal fun IslandWavySeek(
             color = accent,
             textAlign = TextAlign.End,
             maxLines = 1,
-            modifier = Modifier.width(44.dp)
+            modifier = Modifier.width(48.dp)
         )
         androidx.compose.foundation.Canvas(
             modifier = Modifier
                 .weight(1f)
                 .height(32.dp)
-                .padding(horizontal = 8.dp)
+                .padding(horizontal = 10.dp)
                 // vc273 point 6: the seek bar OWNS its gesture.
                 // One pointer loop consumes down/move/up at
                 // any speed (slow drag included — the old
@@ -4077,7 +4080,7 @@ internal fun IslandWavySeek(
             style = MaterialTheme.typography.bodySmall,
             color = fg.copy(alpha = 0.7f),
             maxLines = 1,
-            modifier = Modifier.width(44.dp)
+            modifier = Modifier.width(48.dp)
         )
         Text(
             text = islandSliderReadout(fraction * 100f, "%"),
@@ -4085,7 +4088,7 @@ internal fun IslandWavySeek(
             color = accent,
             maxLines = 1,
             textAlign = TextAlign.End,
-            modifier = Modifier.width(40.dp)
+            modifier = Modifier.width(44.dp)
                 .testTag("island-seek-value")
         )
     }
@@ -4118,7 +4121,10 @@ internal fun IslandCustomizePreview(
     androidx.compose.foundation.layout.BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp)
+            // Compact (landscape) preview keeps its truth but
+            // takes less panel height, so the first two slider
+            // rows fit whole (vc278 guardian thumb half-cut).
+            .padding(vertical = if (compact) 4.dp else 8.dp)
             .testTag("island-customize-preview")
     ) {
         val scale = maxWidth.value / 360f
@@ -4131,7 +4137,7 @@ internal fun IslandCustomizePreview(
                     .width((draft.pillWidthDp * scale).dp)
                     .height(
                         if (compact) {
-                            22.dp
+                            18.dp
                         } else {
                             maxOf(
                                 26f, draft.pillThicknessDp * scale
@@ -4158,7 +4164,7 @@ internal fun IslandCustomizePreview(
                     maxLines = 1
                 )
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
             Box(
                 modifier = Modifier
                     .width(
@@ -4167,7 +4173,7 @@ internal fun IslandCustomizePreview(
                     )
                     .height(
                         if (compact) {
-                            26.dp
+                            22.dp
                         } else {
                             (54f * draft.cardScalePercent / 100f)
                                 .dp
@@ -4239,10 +4245,13 @@ internal fun IslandCustomizePanel() {
             .heightIn(max = if (landscape) 190.dp else 260.dp)
             // Padding OUTSIDE the scroll viewport: clipped
             // rows can never touch the play button above.
+            // vc278 guardian: landscape insets trimmed so the
+            // Pill length slider thumb sits whole inside the
+            // panel instead of half-cut at its bottom edge.
             .padding(
                 start = 18.dp, end = 18.dp,
-                top = if (landscape) 14.dp else 10.dp,
-                bottom = 10.dp
+                top = if (landscape) 8.dp else 10.dp,
+                bottom = if (landscape) 6.dp else 10.dp
             )
             .verticalScroll(panelScroll)
             .testTag("island-customize-panel")
