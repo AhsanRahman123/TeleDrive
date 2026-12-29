@@ -8,7 +8,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import com.drdisagree.teledrive.core.files.SortMemory
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -66,7 +66,7 @@ fun <T : Enum<T>> rememberRememberedSort(
         }
     }
     LaunchedEffect(surface) {
-        val raw = settingsRepository.preferences.first().browsingState
+        val raw = (settingsRepository.preferences.firstOrNull()?.browsingState ?: "")
         val storedName = SortMemory.sort(raw, surface)?.first
         entries.firstOrNull { it.name == storedName }?.let { state.restore(it) }
     }
@@ -114,7 +114,7 @@ fun rememberRememberedSortValue(
         }
     }
     LaunchedEffect(surface) {
-        val raw = settingsRepository.preferences.first().browsingState
+        val raw = (settingsRepository.preferences.firstOrNull()?.browsingState ?: "")
         SortMemory.sort(raw, surface)?.first?.let { state.restore(it) }
     }
     return state

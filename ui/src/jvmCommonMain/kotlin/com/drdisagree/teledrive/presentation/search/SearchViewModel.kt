@@ -42,7 +42,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -152,7 +152,7 @@ class SearchViewModel(
         // only in the filters flow, so every section reopened at the
         // DATE_MODIFIED/DESCENDING default and the top of the list.
         viewModelScope.launch {
-            val raw = settingsRepository.preferences.first().browsingState
+            val raw = (settingsRepository.preferences.firstOrNull()?.browsingState ?: "")
             SortMemory.sort(raw, memorySurface)?.let { (fieldName, directionName) ->
                 val field = FileSortField.entries.firstOrNull { it.name == fieldName }
                 val direction = SortDirection.entries.firstOrNull { it.name == directionName }
@@ -174,7 +174,7 @@ class SearchViewModel(
         // (debounced) as he types; clear stays two-way.
         if (routeCategory == null) viewModelScope.launch {
             val saved = BrowsingState.get(
-                settingsRepository.preferences.first().browsingState, "search.query"
+                (settingsRepository.preferences.firstOrNull()?.browsingState ?: ""), "search.query"
             )
             if (!saved.isNullOrEmpty() && query.value.isEmpty()) {
                 query.value = saved
