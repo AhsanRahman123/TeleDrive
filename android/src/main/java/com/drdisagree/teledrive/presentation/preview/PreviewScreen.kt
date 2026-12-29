@@ -659,8 +659,13 @@ fun PreviewScreen(
     // background advance the handler moves first; this must not
     // drag it back to the unsynced page.
     LaunchedEffect(chromeOwnerPage) {
+        // vc278 (Note 7): a foreign pending target (dead pager)
+        // must not freeze this queue's position sync.
+        val pending = backgroundController.pendingPagerFileId
         if (!backgroundController.advancePending &&
-            backgroundController.pendingPagerFileId == null
+            (pending == null || !pendingPagerBelongsToQueue(
+                pending, advanceFiles.map { it.id }.toSet()
+            ))
         ) {
             advanceState.currentIndex = chromeOwnerPage
         }
@@ -770,8 +775,17 @@ fun PreviewScreen(
                     previewScope.launch { pagerState.scrollToPage(index) }
                 }
             }
-            // Not in this queue: leave it pending for the queue that
-            // owns it; never scroll this pager to a foreign index.
+            // vc278: not in this queue = foreign pending from a
+            // dead pager; drop it so it cannot hide the island
+            // or freeze later queue sync. Never scroll this
+            // pager to a foreign index.
+            if (!pendingPagerBelongsToQueue(
+                    pendingFileId,
+                    advanceFiles.map { it.id }.toSet()
+                )
+            ) {
+                backgroundController.consumePendingPagerTarget()
+            }
         }
     }
     DisposableEffect(lifecycleOwner, advanceFiles) {

@@ -417,3 +417,113 @@ object IslandMoveDragOwnership {
     fun swipeAllowed(gestureStartMillis: Long): Boolean =
         ownership.swipeAllowed(gestureStartMillis)
 }
+
+/**
+ * vc278 (Note 34): compact island video box. Height is capped
+ * well under the old fixed 190dp and scales with the card-size
+ * setting, so the size setting really shrinks the video card;
+ * compact (landscape phone) caps lower so every row fits the
+ * card height cap with nothing clipped. Aspect is preserved;
+ * a portrait clip gets a narrow box the card hugs, never a
+ * tall still in a wide dead-space card.
+ * Returns (widthDp, heightDp).
+ */
+fun islandVideoBoxDp(
+    maxWidthDp: Float,
+    aspect: Float,
+    scalePercent: Float,
+    compact: Boolean
+): Pair<Float, Float> {
+    val scale = scalePercent.coerceIn(60f, 100f) / 100f
+    val safeAspect = aspect.coerceIn(9f / 16f, 21f / 9f)
+    val heightCap = (if (compact) 84f else 132f) * scale
+    val widthCap = maxWidthDp.coerceAtLeast(80f)
+    var height = minOf(heightCap, widthCap / safeAspect)
+    var width = height * safeAspect
+    if (width > widthCap) {
+        width = widthCap
+        height = width / safeAspect
+    }
+    return width to height
+}
+
+/**
+ * vc278 (Note 55): the island swipe map, one pure decision.
+ * Pill sideways and card-body sideways switch media <->
+ * transfers (remembered page); artwork/title/video sideways
+ * switches next/previous item; pill up hides, pill down
+ * expands, card-body up collapses. Small or diagonal drags
+ * do nothing, so taps, sliders and the move-drag keep their
+ * gestures. Thresholds match the shipped observers (60px
+ * pill, 90px body/track, horizontal-dominant).
+ */
+enum class IslandSwipeZone { PILL, CARD_BODY, TRACK }
+
+enum class IslandSwipeAction {
+    NONE, PAGE_FORWARD, PAGE_BACK, NEXT, PREVIOUS,
+    HIDE, EXPAND, COLLAPSE
+}
+
+fun islandSwipeAction(
+    zone: IslandSwipeZone,
+    dragX: Float,
+    dragY: Float
+): IslandSwipeAction {
+    val horizontalThreshold = if (zone == IslandSwipeZone.PILL) {
+        60f
+    } else {
+        90f
+    }
+    val dominance = if (zone == IslandSwipeZone.PILL) 1.0f else 1.6f
+    val horizontal = kotlin.math.abs(dragX) > horizontalThreshold &&
+        kotlin.math.abs(dragX) > kotlin.math.abs(dragY) * dominance
+    if (horizontal) {
+        return when (zone) {
+            IslandSwipeZone.TRACK ->
+                if (dragX < 0f) {
+                    IslandSwipeAction.NEXT
+                } else {
+                    IslandSwipeAction.PREVIOUS
+                }
+            IslandSwipeZone.PILL, IslandSwipeZone.CARD_BODY ->
+                if (dragX < 0f) {
+                    IslandSwipeAction.PAGE_FORWARD
+                } else {
+                    IslandSwipeAction.PAGE_BACK
+                }
+        }
+    }
+    return when (zone) {
+        IslandSwipeZone.PILL -> when {
+            dragY < -40f && kotlin.math.abs(dragY) >
+                kotlin.math.abs(dragX) -> IslandSwipeAction.HIDE
+            dragY > 40f && kotlin.math.abs(dragY) >
+                kotlin.math.abs(dragX) -> IslandSwipeAction.EXPAND
+            else -> IslandSwipeAction.NONE
+        }
+        IslandSwipeZone.CARD_BODY ->
+            if (dragY < -60f) {
+                IslandSwipeAction.COLLAPSE
+            } else {
+                IslandSwipeAction.NONE
+            }
+        IslandSwipeZone.TRACK -> IslandSwipeAction.NONE
+    }
+}
+
+/**
+ * vc278 (Note 55): track-swipe ownership, same shape as the
+ * slider registry — a sideways swipe that started on the
+ * artwork/title/video owns the gesture, so the card-body
+ * observer must not also flip media<->transfers for it.
+ */
+object IslandTrackSwipeOwnership {
+    private val ownership = IslandGestureOwnership()
+    fun trackSwipeDown(
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        ownership.onSliderDown(nowMillis)
+    }
+    fun bodySwipeAllowed(gestureStartMillis: Long): Boolean =
+        ownership.bodySwipeAllowed(gestureStartMillis)
+}

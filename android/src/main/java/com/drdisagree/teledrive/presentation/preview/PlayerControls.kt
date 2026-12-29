@@ -828,7 +828,8 @@ fun PlayerControls(
                             audioOnly && isLandscape -> 36.dp
                             audioOnly -> 64.dp
                             isLandscape -> 56.dp
-                            else -> 128.dp
+                            // vc278 Note 79: compact portrait tray
+                            else -> 96.dp
                         }
                     )
                     .background(
@@ -896,8 +897,8 @@ fun PlayerControls(
                         FlowRow(
                             modifier = Modifier.padding(
                                 horizontal = PlayerTrayGeometry.TRAY_PADDING_DP.dp,
-                                vertical = if (isLandscape) {
-                                    0.dp
+                                vertical = if (isLandscape || !audioOnly) {
+                                    2.dp
                                 } else {
                                     PlayerTrayGeometry.TRAY_PADDING_DP.dp
                                 }
@@ -924,7 +925,17 @@ fun PlayerControls(
                             }
                         ) {
                             trayButtons.forEach { button ->
-                                TopRowButton(button, compact = isLandscape)
+                                // vc278 (Note 79): portrait VIDEO
+                                // trays use the slim compact cells
+                                // too — top/bottom trays covered
+                                // much of a portrait reel. Audio
+                                // band untouched. Auto-hide is
+                                // MediaPlayer's existing chrome
+                                // timer.
+                                TopRowButton(
+                                    button,
+                                    compact = isLandscape || !audioOnly
+                                )
                             }
                         }
                     }
@@ -998,7 +1009,7 @@ fun PlayerControls(
                     // AUDIO_CONTROLS_BAND_DP constant, so the portrait
                     // raise is folded into that constant (0 here); the
                     // VIDEO band keeps its exact vc189 Note 23 raise.
-                    .padding(bottom = if (!audioOnly && !isLandscape) 12.dp else 0.dp)
+                    .padding(bottom = if (!audioOnly && !isLandscape) 4.dp else 0.dp)
                     // vc191 Note 8: the audio stage reserves exactly this
                     // stack's measured height (see onAudioControlsBandChanged)
                     // — the two overlays no longer share unowned space.
@@ -1089,7 +1100,7 @@ fun PlayerControls(
                     )
                 }
                 TransportRow(
-                    compact = isLandscape && !audioOnly,
+                    compact = !audioOnly,
                     tokens = tokens,
                     playerTheme = playerTheme,
                     pillEnabled = pillEnabled,
@@ -1114,7 +1125,7 @@ fun PlayerControls(
                     }
                 )
                 SeekControlsRow(
-                    compact = isLandscape && !audioOnly,
+                    compact = !audioOnly,
                     tokens = tokens,
                     playerTheme = playerTheme,
                     audioOnly = audioOnly,
@@ -2577,17 +2588,29 @@ private fun SeekControlsRow(
                 )
             }
         }
+        // vc278 (Notes 8/53): unknown-duration contract, same
+        // as Arc/mini — disabled, thumb at start, "--:--" total.
+        val seekDisplay = videoSeekDisplay(
+            positionMs = position,
+            rawDurationMs = duration,
+            scrubMs = scrubTarget?.toLong()
+        )
         Text(
-            text = Formatters.duration(scrubTarget?.toLong() ?: position),
+            text = seekDisplay.elapsedLabel,
             style = timeStyle,
             color = playerContentColor(tokens, playerTheme),
             modifier = Modifier.padding(start = 6.dp)
         )
         Slider(
-            value = scrubTarget ?: position.toFloat(),
-            onValueChange = onScrubChange,
+            value = seekDisplay.fraction,
+            enabled = seekDisplay.enabled,
+            onValueChange = { fraction ->
+                onScrubChange(
+                    fraction * seekDisplay.durationMs.toFloat()
+                )
+            },
             onValueChangeFinished = onScrubFinished,
-            valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
+            valueRange = 0f..1f,
             colors = SliderDefaults.colors(
                 thumbColor = tokens.seekThumb,
                 activeTrackColor = tokens.accent,
@@ -2620,7 +2643,7 @@ private fun SeekControlsRow(
             )
         }
         Text(
-            text = Formatters.duration(duration),
+            text = seekDisplay.totalLabel,
             style = timeStyle,
             color = playerSecondaryColor(tokens, playerTheme)
         )
@@ -3053,12 +3076,19 @@ private fun TransportRow(
             ),
             modifier = Modifier.size(if (compact) 48.dp else PLAY_BUTTON_SIZE)
         ) {
-            if (waiting) {
-                LoadingIndicator(
-                    color = LocalContentColor.current,
-                    modifier = Modifier.size(if (compact) 28.dp else PLAY_ICON_SIZE)
-                )
-            } else {
+            // vc278: buffering ring around the glyph, never
+            // morphing the play/pause icon into a spinner.
+            Box(contentAlignment = Alignment.Center) {
+                if (waiting) {
+                    androidx.compose.material3
+                        .CircularProgressIndicator(
+                            color = LocalContentColor.current,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(
+                                if (compact) 42.dp else 52.dp
+                            )
+                        )
+                }
                 Icon(
                     imageVector = when {
                         ended -> Icons.Filled.Replay
@@ -3078,8 +3108,11 @@ private fun TransportRow(
             onClick = {
                 onInteraction()
                 val limit = player.duration.coerceAtLeast(0)
+                val target = player.currentPosition +
+                    seekStepMillis(seekStepSeconds)
                 player.seekTo(
-                    (player.currentPosition + seekStepMillis(seekStepSeconds)).coerceAtMost(limit)
+                    if (limit > 0L) target.coerceAtMost(limit)
+                    else target.coerceAtLeast(0L)
                 )
             },
             colors = IconButtonDefaults.filledTonalIconButtonColors(

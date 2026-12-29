@@ -20,6 +20,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionResult
 import com.drdisagree.teledrive.R
+import com.drdisagree.teledrive.core.common.AppNotifications
 import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.presentation.MainActivity
 import org.koin.core.component.KoinComponent
@@ -133,7 +134,13 @@ class PlaybackForegroundService : Service(), KoinComponent {
         foregroundStarted = true
         val title = controller.active?.title ?: controller.parked?.title
             ?: "Pranto Drive"
-        startForegroundCompat(buildNotification(title, isPlaying = false, isBuffering = false))
+        startForegroundCompat(
+            buildNotification(
+                title, isPlaying = false, isBuffering = false,
+                fileId = controller.active?.fileId
+                    ?: controller.parked?.fileId
+            )
+        )
         // Force the next refresh to post the real title/state/style.
         lastNotificationKey = null
     }
@@ -165,6 +172,7 @@ class PlaybackForegroundService : Service(), KoinComponent {
             return false
         }
         val title = active?.title ?: parked?.title ?: "Pranto Drive"
+        val fileId = active?.fileId ?: parked?.fileId
         val player = (active?.player ?: parked?.player) as? Player
         updateSession(player)
         // vc260 slice D: hold CPU/Wi-Fi across the advance until the
@@ -187,13 +195,15 @@ class PlaybackForegroundService : Service(), KoinComponent {
         val advancePending = controller.advancePending
         val hasNext = controller.canAdvanceNext()
         val hasPrevious = controller.canAdvancePrevious()
-        val key = "$title|$isPlaying|$isBuffering|${mediaSession != null}" +
+        val key = "$title|$fileId|$isPlaying|$isBuffering|" +
+            "${mediaSession != null}" +
             "|$advancePending|$hasNext|$hasPrevious"
         if (key != lastNotificationKey) {
             lastNotificationKey = key
             startForegroundCompat(
                 buildNotification(
                     title = title,
+                    fileId = fileId,
                     isPlaying = isPlaying,
                     // An advance in flight is loading the next song.
                     isBuffering = isBuffering || advancePending,
@@ -241,6 +251,39 @@ class PlaybackForegroundService : Service(), KoinComponent {
             mediaSession = runCatching {
                 MediaSession.Builder(this, player)
                     .setId(SESSION_ID)
+                    // vc278 (Note 85): QS/lock-screen tap opens
+                    // inside the player too, same destination.
+                    .setSessionActivity(
+                        PendingIntent.getActivity(
+                            this,
+                            REQUEST_OPEN,
+                            Intent(
+                                this, MainActivity::class.java
+                            ).apply {
+                                val destination =
+                                    playbackNotificationDestination(
+                                        controller.active?.fileId
+                                            ?: controller.parked
+                                                ?.fileId
+                                    )
+                                if (destination != null) {
+                                    action = AppNotifications
+                                        .ACTION_OPEN_DESTINATION
+                                    putExtra(
+                                        AppNotifications
+                                            .EXTRA_DESTINATION,
+                                        destination
+                                    )
+                                }
+                                flags =
+                                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            },
+                            PendingIntent.FLAG_UPDATE_CURRENT or
+                                PendingIntent.FLAG_IMMUTABLE
+                        )
+                    )
                     // vc260 slice D: the player holds one item, so
                     // seek-to-next/previous are not player commands
                     // by default. Advertise them and route them to
@@ -351,16 +394,37 @@ class PlaybackForegroundService : Service(), KoinComponent {
         isPlaying: Boolean,
         isBuffering: Boolean,
         hasNext: Boolean = false,
-        hasPrevious: Boolean = false
+        hasPrevious: Boolean = false,
+        fileId: String? = null
     ): Notification {
         ensureChannel()
+        // vc278 (Note 85): tap opens INSIDE the player for the
+        // live file (audio/video), cold/background/locked —
+        // the preview destination MainActivity/TeleDriveApp
+        // already route, reclaiming the parked player. The old
+        // bare CLEAR_TOP open landed wherever the app was (or
+        // nowhere visible) and read as "tap does nothing".
+        val destination = playbackNotificationDestination(fileId)
         val openIntent = PendingIntent.getActivity(
             this,
             REQUEST_OPEN,
             Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                if (destination != null) {
+                    action = AppNotifications.ACTION_OPEN_DESTINATION
+                    putExtra(
+                        AppNotifications.EXTRA_DESTINATION,
+                        destination
+                    )
+                    data = android.net.Uri.parse(
+                        "teledrive://playback/$fileId"
+                    )
+                }
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
             },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE
         )
         // Platform Notification + MediaStyle carrying the Media3
         // session's platform token, so lock-screen/QS media controls
