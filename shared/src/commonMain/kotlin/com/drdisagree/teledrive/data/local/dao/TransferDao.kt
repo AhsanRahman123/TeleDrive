@@ -475,6 +475,17 @@ interface TransferDao {
     /** vc240 item 9: any transfer whose working files must survive a cache clear. */
     @Query("SELECT COUNT(*) FROM transfers WHERE state IN ('QUEUED', 'RUNNING', 'PAUSED')")
     suspend fun unfinishedTransferCount(): Int
+
+    /**
+     * vc278 Note 50: the exact local paths unfinished transfers own,
+     * so one running upload no longer blocks listing/auto-clearing
+     * every other stranded copy on the phone.
+     */
+    @Query(
+        "SELECT localPath FROM transfers WHERE localPath IS NOT NULL " +
+            "AND state IN ('QUEUED', 'RUNNING', 'PAUSED')"
+    )
+    suspend fun unfinishedLocalPaths(): List<String>
 }
 
 /** Room row for [TransferDao.observeUnfinishedTotals]; column aliases match the field names. */

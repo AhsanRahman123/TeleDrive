@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -580,6 +581,31 @@ internal fun LocalArchiveBrowser(
                 },
                 adaptColorsToArtwork = prefs.adaptColorsToArtwork
             )
+            // vc278 Note 72: image thumbnail strip in the archive
+            // viewer, gated by the same filmstrip setting as the
+            // main image viewer.
+            if (archiveImageStripVisible(
+                    settingEnabled = prefs.imageFilmstripEnabled,
+                    previewIsImage = current is ArchiveEntryPreview.Image,
+                    imageCount = archiveImageStripPositions(
+                        pagerIndices, listing.map { it.name }
+                    ).size
+                )
+            ) {
+                ArchiveImageStrip(
+                    listing = listing,
+                    pagerIndices = pagerIndices,
+                    pagerPosition = pagerPosition,
+                    source = LocalArchiveThumbSource(localPath, format),
+                    onSelectPosition = { position ->
+                        val entryIndex = pagerIndices.getOrNull(position)
+                        if (entryIndex != null && position != pagerPosition) {
+                            loadPreview(entryIndex, pagerIndices, position)
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
+            }
         }
     }
 

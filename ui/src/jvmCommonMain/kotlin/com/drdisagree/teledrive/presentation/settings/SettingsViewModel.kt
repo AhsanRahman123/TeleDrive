@@ -18,6 +18,8 @@ import com.drdisagree.teledrive.domain.model.BackupTrigger
 import com.drdisagree.teledrive.domain.model.UserPreferences
 import com.drdisagree.teledrive.domain.repository.BackupRepository
 import com.drdisagree.teledrive.domain.repository.CacheRepository
+import com.drdisagree.teledrive.domain.repository.honestClearMessage
+import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.domain.repository.ChannelRepository
 import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.domain.repository.KeyBackupRepository
@@ -358,8 +360,20 @@ class SettingsViewModel(
 
     fun clearCache(onCompleted: () -> Unit = {}) {
         viewModelScope.launch {
-            cacheRepository.clearAll()
-            _messages.tryEmit(UiText.Resource(Res.string.message_cache_cleared))
+            // vc278 Note 50: report measured freed/remaining; the old
+            // unconditional "Cache cleared" was a fake clear.
+            val result = cacheRepository.clearAll()
+            _messages.tryEmit(
+                UiText.Plain(
+                    honestClearMessage(
+                        label = "Cache",
+                        freedBytes = result.removedBytes,
+                        remainingBytes = result.remainingBytes,
+                        skippedReason = result.skippedReason,
+                        formatBytes = Formatters::bytes
+                    )
+                )
+            )
             onCompleted()
         }
     }
@@ -391,8 +405,18 @@ class SettingsViewModel(
 
     fun clearThumbnails(onCompleted: () -> Unit = {}) {
         viewModelScope.launch {
-            cacheRepository.clearThumbnails()
-            _messages.tryEmit(UiText.Resource(Res.string.message_thumbnails_cleared))
+            val result = cacheRepository.clearThumbnails()
+            _messages.tryEmit(
+                UiText.Plain(
+                    honestClearMessage(
+                        label = "Thumbnail cache",
+                        freedBytes = result.removedBytes,
+                        remainingBytes = result.remainingBytes,
+                        skippedReason = result.skippedReason,
+                        formatBytes = Formatters::bytes
+                    )
+                )
+            )
             onCompleted()
         }
     }

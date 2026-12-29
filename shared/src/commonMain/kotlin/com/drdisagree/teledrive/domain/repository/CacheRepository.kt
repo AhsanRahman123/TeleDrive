@@ -11,13 +11,20 @@ interface CacheRepository {
 
     suspend fun refreshStats()
 
-    suspend fun clearThumbnails()
+    /** vc278 Note 50: measured freed/remaining, never a bare "cleared". */
+    suspend fun clearThumbnails(): CacheRemovalResult
 
     suspend fun clearLinkThumbnails()
 
-    suspend fun clearTemp()
+    suspend fun clearTemp(): CacheRemovalResult
 
-    suspend fun clearAll()
+    /**
+     * vc278 Note 50: clears every clearable cache pile (preview,
+     * stream, temp, downloaded, other, code) and reports measured
+     * freed/remaining — never a bare "cleared". Thumbnails and
+     * local copies keep their own routes and stay in remaining.
+     */
+    suspend fun clearAll(): CacheRemovalResult
 
     suspend fun enforceLimit(maxBytes: Long)
 

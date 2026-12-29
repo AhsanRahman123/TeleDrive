@@ -44,6 +44,7 @@ import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.SortDirection
 import com.drdisagree.teledrive.domain.model.UserPreferences
 import com.drdisagree.teledrive.domain.repository.FileRepository
+import com.drdisagree.teledrive.domain.repository.nextSelectAllSelection
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.components.FileThumbnail
@@ -361,7 +362,21 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
         // vc246: selected count on its own line so the two long action
         // labels never squeeze it at phone width.
         Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-            Text("${selectedIds.size} selected", maxLines = 1)
+            // vc278 Note 50: say how many CAN be selected; the rest
+            // are unverified/offline and named, not silently missing.
+            val selectableCount = rows.count {
+                it.managedByTeleDrive && !it.file.isAvailableOffline
+            }
+            Text(
+                "${selectedIds.size} selected of $selectableCount selectable" +
+                    if (rows.size > selectableCount) {
+                        " (${rows.size - selectableCount} kept: not verified " +
+                            "backed up, or Available Offline)"
+                    } else {
+                        ""
+                    },
+                maxLines = 2
+            )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
@@ -373,7 +388,10 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                     val removable = rows.filter {
                         it.managedByTeleDrive && !it.file.isAvailableOffline
                     }.mapNotNull { it.path }.toSet()
-                    selectedIds = if (selectedIds == removable) emptySet() else removable
+                    // vc278 Note 50: never drop 170 -> 0 on a second tap.
+                    selectedIds = nextSelectAllSelection(
+                        selectedIds, removable, rows.size
+                    )
                 }
             ) { Text("Select all copies", maxLines = 1) }
             Button(
@@ -409,9 +427,14 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                     .collectionCommandShortcuts(
                         focusRequester = commandFocusRequester,
                         onSelectAll = {
-                            selectedIds = rows.filter {
-                                it.managedByTeleDrive && !it.file.isAvailableOffline
-                            }.mapNotNull { it.path }.toSet()
+                            selectedIds = nextSelectAllSelection(
+                                selectedIds,
+                                rows.filter {
+                                    it.managedByTeleDrive &&
+                                        !it.file.isAvailableOffline
+                                }.mapNotNull { it.path }.toSet(),
+                                rows.size
+                            )
                             true
                         },
                         onCopy = {

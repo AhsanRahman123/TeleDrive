@@ -807,6 +807,18 @@ interface FileDao {
     )
     suspend fun backedUpLocalPaths(): List<String>
 
+    /**
+     * vc278 Note 50: confirmed-upload local copies with their file
+     * ids, so auto-clear can respect Available Offline pins and
+     * clear the DB path after deleting the app-owned copy.
+     */
+    @Query(
+        "SELECT id, localPath, sizeBytes FROM files WHERE localPath IS NOT NULL " +
+            "AND backupState = 'BACKED_UP' AND messageId IS NOT NULL " +
+            "AND remoteFileId IS NOT NULL AND trashedAt IS NULL"
+    )
+    suspend fun backedUpLocalCopyRefs(): List<BackedUpLocalCopyRef>
+
     @Query(
         """WITH RECURSIVE offline_folders(id) AS (
                SELECT id FROM folders WHERE isAvailableOffline = 1
@@ -1015,3 +1027,10 @@ interface FileDao {
     )
     suspend fun propertiesNoDriveTotal(): PropertiesDriveRow
 }
+
+/** Room row for [FileDao.backedUpLocalCopyRefs]. */
+data class BackedUpLocalCopyRef(
+    val id: String,
+    val localPath: String,
+    val sizeBytes: Long
+)

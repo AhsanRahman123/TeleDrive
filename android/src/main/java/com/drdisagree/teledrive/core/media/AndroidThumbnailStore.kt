@@ -30,6 +30,7 @@ import com.drdisagree.teledrive.data.local.entity.ThumbnailEntity
 import com.drdisagree.teledrive.data.local.entity.ThumbnailPolicyEntity
 import com.drdisagree.teledrive.data.local.entity.ThumbnailJobEntity
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
+import com.drdisagree.teledrive.domain.repository.thumbnailWorkerCount
 import com.drdisagree.teledrive.domain.model.ThumbnailPolicy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +45,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.onJoin
+import kotlinx.coroutines.coroutineScope
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipFile
@@ -71,7 +74,17 @@ class AndroidThumbnailStore(
     // the shared FIFO Semaphore(3). Visible tiles (on-demand) jump
     // queued background/upload work; remote fetches are deadline-
     // bounded inside generate().
-    private val generationGate = ThumbnailGenerationGate(permits = 3, scope = jobScope)
+    // vc278 Note 51: parallel generation (was serial 1: "107 waiting,
+    // 1 generating"). Workers below feed this gate; on-demand tiles
+    // still jump the background lane inside it.
+    private val workerCount =
+        thumbnailWorkerCount(Runtime.getRuntime().availableProcessors())
+    private val generationGate =
+        ThumbnailGenerationGate(permits = workerCount + 2, scope = jobScope)
+    // Running background workers by fileId, so pause/cancel of one
+    // item actually stops its generation (they were no-ops before).
+    private val activeWorkers =
+        java.util.concurrent.ConcurrentHashMap<String, Job>()
 
     // vc235 item 18: kinds that cannot produce a thumbnail must not retry a
     // ranged fetch on every tile bind. Proven no-thumbnail failures rest
@@ -124,6 +137,23 @@ class AndroidThumbnailStore(
         schedulingPaused = false
         ensureQueueConsumer()
         jobWakeups.trySend(Unit)
+    }
+
+    override suspend fun pauseJobs(fileIds: List<String>) {
+        // The pause policy row (written by the repository) keeps the
+        // job out of nextReady; cancelling the worker stops the
+        // generation already running. The row stays queued.
+        fileIds.forEach { activeWorkers[it]?.cancel() }
+    }
+
+    override suspend fun cancelJobs(fileIds: List<String>) {
+        // Repository already deleted the durable rows; stop any
+        // generation still running for them.
+        fileIds.forEach { activeWorkers[it]?.cancel() }
+    }
+
+    override suspend fun cancelAllJobs() {
+        activeWorkers.values.forEach { it.cancel() }
     }
 
     override suspend fun retryJobs(fileIds: List<String>) {
@@ -241,83 +271,113 @@ class AndroidThumbnailStore(
         }
     }
 
-    private suspend fun processPendingJobs() {
+    private suspend fun processPendingJobs() = coroutineScope {
+        // vc278 Note 51: up to workerCount jobs generate at once and
+        // the queue count visibly drops. The old loop took nextReady(1)
+        // and awaited it — serial however large the queue, and one
+        // slow remote fetch froze all 107 behind it.
         while (true) {
-            // Global pause (C1): the manager's "Pause all" writes a QUEUE/GLOBAL/PAUSED
-            // policy row; honour it here the way DesktopThumbnailStore does, otherwise
-            // generation continues while the UI claims the queue is paused. Durable job
-            // rows are left untouched and resume when the pause is cleared.
-            if (schedulingPaused || thumbnailPolicyDao.isQueuePaused()) return
-            val now = System.currentTimeMillis()
-            val job = thumbnailJobDao.nextReady(1, now, MAX_BACKGROUND_ATTEMPTS).firstOrNull()
-            if (job == null) {
-                val nextAttemptAt = thumbnailJobDao.nextQueuedAt(MAX_BACKGROUND_ATTEMPTS)
-                    ?: return
-                // Cap the wait: timeout backoff can park the next job
-                // minutes out, and this single consumer must not
-                // sleep through newly enqueued ready jobs meanwhile
-                // (their wakeup only queues in the channel).
-                delay(
-                    (nextAttemptAt - System.currentTimeMillis())
-                        .coerceIn(1L, BACKGROUND_RETRY_DELAY_MS)
-                )
-                continue
+            if (schedulingPaused || thumbnailPolicyDao.isQueuePaused()) {
+                activeWorkers.values.forEach { it.cancel() }
+                return@coroutineScope
             }
-
-            val entity = fileDao.byId(job.fileId)
-            if (entity == null || entity.trashedAt != null) {
-                thumbnailJobDao.delete(job.fileId)
-                continue
-            }
-            val cached = thumbnailDao.byFileId(job.fileId)?.let { File(it.path).exists() } == true
-            if (cached || (!job.force && effectivePolicy(job.fileId) != ThumbnailPolicy.AUTOMATIC)) {
-                thumbnailJobDao.delete(job.fileId)
-                continue
-            }
-            // Generation proceeds immediately: the pause/trashed/cached/policy
-            // checks above run on every pass, so no interaction wait is needed
-            // here. (The F2 PublishInteractionGate wait that used to sit at
-            // this point starved the queue during browsing — the gate is busy
-            // almost continuously while the user scrolls — and its own
-            // measurement showed no jank benefit, so it was removed. The
-            // publish outbox keeps its own F1 gate, untouched.)
-            _activeJobs.update { it + job.fileId }
-            val result = try {
-                generationGate.run(job.fileId, ThumbnailLane.BACKGROUND) {
-                    generate(job.fileId)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                ThumbnailGenerateResult.NoThumbnail
-            } finally {
-                _activeJobs.update { it - job.fileId }
-            }
-            if (result is ThumbnailGenerateResult.Bytes) {
-                timeoutBackoff.clear(job.fileId)
-                thumbnailJobDao.delete(job.fileId)
-                continue
-            }
-            if (result == ThumbnailGenerateResult.TimedOut) {
-                // A timeout is not proof there is no thumbnail: it
-                // reschedules with backoff WITHOUT consuming a
-                // durable attempt, up to the timeout-only cap.
-                val backoffMs = timeoutBackoff.onTimeout(job.fileId)
-                if (backoffMs != null) {
-                    thumbnailJobDao.reschedule(
-                        job.fileId,
-                        System.currentTimeMillis() + backoffMs
+            val freeSlots = workerCount - activeWorkers.size
+            if (freeSlots > 0) {
+                val now = System.currentTimeMillis()
+                val ready = thumbnailJobDao.nextReady(
+                    workerCount * 4, now, MAX_BACKGROUND_ATTEMPTS
+                ).filter { it.fileId !in activeWorkers }
+                if (ready.isEmpty() && activeWorkers.isEmpty()) {
+                    val nextAttemptAt =
+                        thumbnailJobDao.nextQueuedAt(MAX_BACKGROUND_ATTEMPTS)
+                            ?: return@coroutineScope
+                    delay(
+                        (nextAttemptAt - System.currentTimeMillis())
+                            .coerceIn(1L, BACKGROUND_RETRY_DELAY_MS)
                     )
                     continue
                 }
+                for (job in ready.take(freeSlots)) {
+                    lateinit var worker: Job
+                    worker = launch {
+                        try {
+                            processOneJob(job)
+                        } catch (cancelled: CancellationException) {
+                            // Pause/cancel of this item, or pause-all:
+                            // the durable row stays for resume, unless
+                            // cancel already deleted it.
+                            throw cancelled
+                        } finally {
+                            activeWorkers.remove(job.fileId, worker)
+                            _activeJobs.update { it - job.fileId }
+                            jobWakeups.trySend(Unit)
+                        }
+                    }
+                    activeWorkers[job.fileId] = worker
+                    // A worker that finished before registration still
+                    // unregisters (invokeOnCompletion fires at once).
+                    worker.invokeOnCompletion {
+                        activeWorkers.remove(job.fileId, worker)
+                    }
+                }
             }
+            if (activeWorkers.isEmpty()) {
+                // Everything ready was skipped inside processOneJob
+                // synchronously-fast; avoid a busy spin.
+                delay(50L)
+            } else {
+                // Wait for at least one worker to finish, then refill.
+                val snapshot = activeWorkers.values.toList()
+                kotlinx.coroutines.selects.select {
+                    snapshot.forEach { worker ->
+                        worker.onJoin { }
+                    }
+                }
+            }
+        }
+    }
 
-            val retryAt = System.currentTimeMillis() + BACKGROUND_RETRY_DELAY_MS
-            thumbnailJobDao.recordAttempt(job.fileId, retryAt)
-            if (job.attempts + 1 >= MAX_BACKGROUND_ATTEMPTS) {
-                timeoutBackoff.clear(job.fileId)
-                thumbnailJobDao.delete(job.fileId)
+    private suspend fun processOneJob(job: ThumbnailJobEntity) {
+        val entity = fileDao.byId(job.fileId)
+        if (entity == null || entity.trashedAt != null) {
+            thumbnailJobDao.delete(job.fileId)
+            return
+        }
+        val cached = thumbnailDao.byFileId(job.fileId)?.let { File(it.path).exists() } == true
+        if (cached || (!job.force && effectivePolicy(job.fileId) != ThumbnailPolicy.AUTOMATIC)) {
+            thumbnailJobDao.delete(job.fileId)
+            return
+        }
+        _activeJobs.update { it + job.fileId }
+        val result = try {
+            generationGate.run(job.fileId, ThumbnailLane.BACKGROUND) {
+                generate(job.fileId)
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            ThumbnailGenerateResult.NoThumbnail
+        }
+        if (result is ThumbnailGenerateResult.Bytes) {
+            timeoutBackoff.clear(job.fileId)
+            thumbnailJobDao.delete(job.fileId)
+            return
+        }
+        if (result == ThumbnailGenerateResult.TimedOut) {
+            val backoffMs = timeoutBackoff.onTimeout(job.fileId)
+            if (backoffMs != null) {
+                thumbnailJobDao.reschedule(
+                    job.fileId,
+                    System.currentTimeMillis() + backoffMs
+                )
+                return
+            }
+        }
+        val retryAt = System.currentTimeMillis() + BACKGROUND_RETRY_DELAY_MS
+        thumbnailJobDao.recordAttempt(job.fileId, retryAt)
+        if (job.attempts + 1 >= MAX_BACKGROUND_ATTEMPTS) {
+            timeoutBackoff.clear(job.fileId)
+            thumbnailJobDao.delete(job.fileId)
         }
     }
 
