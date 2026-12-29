@@ -182,7 +182,9 @@ class TransferTruthEngineTest {
         val full = engine.update(
             listOf(row(transferred = 1_000L, updatedAt = 0L)), 0, 1, 0L
         )
-        assertEquals(100, full.aggregatePercent)
+        // Guardian defect 1: bytes complete but left=1
+        // (finishing) caps the aggregate at 99, never 100.
+        assertEquals(99, full.aggregatePercent)
         // Worker early-returned on empty active, so no idle
         // update was ever observed; a disjoint new batch at
         // 10% must read 10, not the stale latch.

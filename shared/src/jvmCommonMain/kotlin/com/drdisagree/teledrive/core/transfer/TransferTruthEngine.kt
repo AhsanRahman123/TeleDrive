@@ -19,7 +19,10 @@ import com.drdisagree.teledrive.domain.model.TransferType
  * aggregate percent is the raw true byte percent over the DB
  * totals plus pending-import bytes (vc276 Note 48: the vc275
  * high-water latch over a growing denominator was the false
- * 100%), capped below 100 while bytes or picked files remain;
+ * 100%), capped at 99 whenever anything is left — bytes,
+ * picked files, or a bytes-complete file still finishing
+ * (guardian defect 1: "100% · 4/5 done · 1 left"); 100 only
+ * at leftCount=0;
  * aggregate speed is the SUM of per-file speeds so a completion
  * can never spike it.
  */
@@ -135,13 +138,11 @@ class TransferTruthEngine {
         }) + pendingBytes.coerceAtLeast(0L)
         val remainingBytes =
             (totalBytes - doneBytes).coerceAtLeast(0L)
-        val anyBytesComplete = unfinished.any {
-            it.sizeBytes > 0L && it.transferredBytes >= it.sizeBytes
-        }
-        // Raw true percent, no latch. 100 only when every byte
-        // is done and no picked file is still preparing; a
-        // finishing file (bytes complete, left>0) may read 100
-        // beside its Finishing words, matching its row.
+        // Raw true percent, no latch. Guardian defect 1: cap
+        // at 99 whenever leftCount>0 — including the finishing
+        // case where every byte is done but send/finishing/
+        // pacer wait remains. 100 only when nothing is left,
+        // no bytes remain and no picked file is preparing.
         val rawPercent = if (totalBytes > 0L) {
             (doneBytes.coerceIn(0L, totalBytes) * 100L / totalBytes)
                 .toInt()
@@ -150,8 +151,8 @@ class TransferTruthEngine {
         }
         val aggregatePercent = when {
             rawPercent < 100 -> rawPercent
-            remainingBytes > 0L || pendingCount > 0 -> 99
-            leftCount > 0 && !anyBytesComplete -> 99
+            leftCount > 0 || remainingBytes > 0L ||
+                pendingCount > 0 -> 99
             else -> 100
         }
         val aggregateSpeed = perTransfer.values
