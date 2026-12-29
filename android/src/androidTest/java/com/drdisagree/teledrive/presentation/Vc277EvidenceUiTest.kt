@@ -484,7 +484,10 @@ class Vc277EvidenceUiTest {
             composeRule.onAllNodesWithText("alpha.mp4")
                 .fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Videos").assertIsDisplayed()
+        // The Videos chip sits in the horizontally scrolling filter
+        // row and may rest off-screen; existence + the VIDEO query
+        // spec asserted below pin the section.
+        composeRule.onNodeWithText("Videos").assertExists()
         composeRule.onNodeWithText("alpha.mp4").assertIsDisplayed()
         composeRule.onNodeWithText("zebra.mp4").assertIsDisplayed()
         composeRule.onNodeWithText("song.mp3").assertDoesNotExist()
