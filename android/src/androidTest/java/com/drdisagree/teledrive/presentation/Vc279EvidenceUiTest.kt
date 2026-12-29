@@ -171,6 +171,8 @@ class Vc279EvidenceUiTest {
         composeRule.onNodeWithTag("island-preset-Preset 1")
             .assertIsDisplayed()
         composeRule.onNodeWithTag("island-preset-delete-Preset 1")
+            .performScrollTo()
+        composeRule.onNodeWithTag("island-preset-delete-Preset 1")
             .assertIsDisplayed()
         composeRule.waitForIdle()
         shot("03-preset-saved.png")
