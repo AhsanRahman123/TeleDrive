@@ -657,6 +657,7 @@ internal class IslandDragController {
         private set
     internal var onDelta: ((Float, Float) -> Unit)? = null
     internal var onFinish: (() -> Unit)? = null
+    internal var onCancel: (() -> Unit)? = null
 
     fun begin() {
         if (dragging) return
@@ -673,6 +674,15 @@ internal class IslandDragController {
         dragging = false
         IslandMoveDragOwnership.moveEnd()
         onFinish?.invoke()
+    }
+
+    /** vc277 integrator: gesture was a swipe-up hide, not a
+     * move — drop the live anchor, persist nothing. */
+    fun cancel() {
+        if (!dragging) return
+        dragging = false
+        IslandMoveDragOwnership.moveEnd()
+        onCancel?.invoke()
     }
 }
 
@@ -694,12 +704,63 @@ internal val LocalIslandDragController =
 private fun Modifier.islandMoveDrag(
     longPress: Boolean = false,
     onTap: (() -> Unit)? = null,
-    onPickup: () -> Unit = {}
+    onPickup: () -> Unit = {},
+    onSwipeUp: (() -> Unit)? = null
 ): Modifier {
     val controller = LocalIslandDragController.current
-        ?: return this
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnPickup by rememberUpdatedState(onPickup)
+    val currentOnSwipeUp by rememberUpdatedState(onSwipeUp)
+    // vc277 integrator: outside the shell there is no drag
+    // controller, but tap (dot, handle) and swipe-up hide
+    // (card header, vc272) must still work — the drag slice
+    // removed their clickable/islandGestures, so returning
+    // `this` left them dead on every non-shell surface.
+    if (controller == null) {
+        if (longPress || (onTap == null && onSwipeUp == null)) {
+            return this
+        }
+        return pointerInput(Unit) {
+            coroutineScope {
+                if (currentOnTap != null) {
+                    launch {
+                        detectTapGestures(
+                            onTap = { currentOnTap?.invoke() }
+                        )
+                    }
+                }
+                if (currentOnSwipeUp != null) {
+                    launch {
+                        var totalX = 0f
+                        var totalY = 0f
+                        var startMs = 0L
+                        detectDragGestures(
+                            onDragStart = {
+                                totalX = 0f; totalY = 0f
+                                startMs = System
+                                    .currentTimeMillis()
+                            },
+                            onDragEnd = {
+                                if (islandSwipeUpHide(
+                                        totalX, totalY,
+                                        System.currentTimeMillis() -
+                                            startMs
+                                    )
+                                ) {
+                                    currentOnSwipeUp?.invoke()
+                                }
+                            },
+                            onDragCancel = {}
+                        ) { change, amount ->
+                            change.consume()
+                            totalX += amount.x
+                            totalY += amount.y
+                        }
+                    }
+                }
+            }
+        }
+    }
     return pointerInput(controller, longPress) {
         if (longPress) {
             detectDragGesturesAfterLongPress(
@@ -723,15 +784,39 @@ private fun Modifier.islandMoveDrag(
                     }
                 }
                 launch {
+                    var totalX = 0f
+                    var totalY = 0f
+                    var startMs = 0L
                     detectDragGestures(
                         onDragStart = {
+                            totalX = 0f; totalY = 0f
+                            startMs = System.currentTimeMillis()
                             controller.begin()
                             currentOnPickup()
                         },
-                        onDragEnd = { controller.finish() },
+                        onDragEnd = {
+                            // vc277 integrator: a quick
+                            // swipe up on the card header is
+                            // the vc272 hide gesture, never a
+                            // move; a deliberate drag moves.
+                            if (currentOnSwipeUp != null &&
+                                islandSwipeUpHide(
+                                    totalX, totalY,
+                                    System.currentTimeMillis() -
+                                        startMs
+                                )
+                            ) {
+                                controller.cancel()
+                                currentOnSwipeUp?.invoke()
+                            } else {
+                                controller.finish()
+                            }
+                        },
                         onDragCancel = { controller.finish() }
                     ) { change, amount ->
                         change.consume()
+                        totalX += amount.x
+                        totalY += amount.y
                         controller.dragBy(amount.x, amount.y)
                     }
                 }
@@ -739,6 +824,15 @@ private fun Modifier.islandMoveDrag(
         }
     }
 }
+
+/** Quick, mostly-vertical upward flick = hide (vc272). */
+private fun islandSwipeUpHide(
+    totalX: Float,
+    totalY: Float,
+    elapsedMs: Long
+): Boolean = totalY < -60f &&
+    kotlin.math.abs(totalY) > kotlin.math.abs(totalX) * 1.6f &&
+    elapsedMs < 400L
 
 /**
  * vc271 guardian fix: THE one reserved-space owner. Island in
@@ -835,7 +929,11 @@ internal fun IslandReservedShell(
                     (cutoutStart + 4.dp).toPx()
                 },
                 safeTopPx = with(density) {
-                    (maxOf(statusTop, cutoutTop) + 4.dp).toPx()
+                    // 20dp floor: fixtures/edge-to-edge with
+                    // no status inset still keep the island
+                    // clear of the notch zone.
+                    (maxOf(statusTop, cutoutTop, 20.dp) + 4.dp)
+                        .toPx()
                 },
                 safeEndPx = containerWidthPx - with(density) {
                     (cutoutEnd + 4.dp).toPx()
@@ -855,11 +953,22 @@ internal fun IslandReservedShell(
                         verticalOffsetDp.dp).toPx()
                 }
             )
-            val restingAnchor = islandDragAnchorFor(
-                islandSettings.dragPosition,
-                bounds,
+            // vc277 integrator: the UNPLACED default anchor
+            // is never clamped — in landscape the card is
+            // taller than the safe area and clamping pulled
+            // it up over the header (vc276 Note 47 break).
+            // Only a place he dragged to is clamped.
+            val restingAnchor = if (
+                islandSettings.dragPlaced
+            ) {
+                islandDragAnchorFor(
+                    islandSettings.dragPosition,
+                    bounds,
+                    defaultAnchor
+                )
+            } else {
                 defaultAnchor
-            )
+            }
             // Live anchor while the finger is down; null at
             // rest so the stored/default place rules.
             val liveAnchorState = remember {
@@ -897,9 +1006,13 @@ internal fun IslandReservedShell(
                         )
                     }
                 }
+                dragController.onCancel = {
+                    liveAnchorState.value = null
+                }
                 onDispose {
                     dragController.onDelta = null
                     dragController.onFinish = null
+                    dragController.onCancel = null
                 }
             }
             val targetAnchor = liveAnchorState.value ?: restingAnchor
@@ -1863,7 +1976,14 @@ internal fun TransferIsland(
                         // vc277 DRAG: drag the card by its
                         // header; the collapse chevron and
                         // every control below keep their taps.
-                        .islandMoveDrag()
+                        // Quick swipe up still hides (vc272).
+                        .islandMoveDrag(
+                            onSwipeUp = {
+                                hiddenBySwipe = true
+                                expanded = false
+                                showIdleCard = false
+                            }
+                        )
                         .semantics {
                             contentDescription =
                                 "Drag to move island"
