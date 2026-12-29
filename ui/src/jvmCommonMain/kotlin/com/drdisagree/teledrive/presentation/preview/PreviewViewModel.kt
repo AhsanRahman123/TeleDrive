@@ -3480,12 +3480,17 @@ class PreviewViewModel(
         }
     }
 
-    suspend fun childFolders(parentId: String?): List<DriveFolder> =
-        fileRepository.observeFolders(
+    // vc277 (Notes 82/2): picker folders follow the remembered Files sort.
+    suspend fun childFolders(parentId: String?): List<DriveFolder> {
+        val prefs = settingsRepository.preferences.first()
+        return fileRepository.observeFolders(
             parentId = parentId,
             showHidden = true,
-            showArchived = true
+            showArchived = true,
+            sortField = prefs.sortField,
+            sortDirection = prefs.sortDirection
         ).first()
+    }
 
     suspend fun createFolderIn(parentId: String?, name: String): DriveFolder? =
         (fileRepository.createFolder(parentId, name) as? AppResult.Success)?.value

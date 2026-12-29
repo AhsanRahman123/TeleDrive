@@ -27,6 +27,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.drdisagree.teledrive.BuildConfig
 import com.drdisagree.teledrive.R
+import com.drdisagree.teledrive.core.files.BrowsingState
 import com.drdisagree.teledrive.core.files.DocumentTreePaths
 import com.drdisagree.teledrive.core.files.StandardBackupFolder
 import com.drdisagree.teledrive.core.permissions.manifestPermission
@@ -366,6 +367,19 @@ fun ProvidePlatformActions(
             TransferWidgetOverlay(transferBubbleStore, onOpenTransfers)
         }
 
+        // vc277: picker memory writes land in the persisted
+        // BrowsingState string in one atomic settings update, so a
+        // sort/place/scroll change can never clobber a neighbour key.
+        val rememberPickerState: (Map<String, String?>) -> Unit = { entries ->
+            scope.launch {
+                settingsRepository.update { prefs ->
+                    var raw = prefs.browsingState
+                    entries.forEach { (key, value) -> raw = BrowsingState.put(raw, key, value) }
+                    prefs.copy(browsingState = raw)
+                }
+            }
+        }
+
         activeUploadPickerCallback?.let { callback ->
             TeleDriveTheme(
                 darkTheme = darkTheme,
@@ -402,7 +416,10 @@ fun ProvidePlatformActions(
                     onDismiss = {
                         activeUploadPickerCallback = null
                         callback(emptyList())
-                    }
+                    },
+                    memorySurface = "picker.file",
+                    rememberedState = prefs.browsingState,
+                    onRememberState = rememberPickerState
                 )
             }
         }
@@ -443,7 +460,10 @@ fun ProvidePlatformActions(
                     onDismiss = {
                         activeFolderPickerCallback = null
                         callback(PickResult.Canceled)
-                    }
+                    },
+                    memorySurface = "picker.folder",
+                    rememberedState = prefs.browsingState,
+                    onRememberState = rememberPickerState
                 )
             }
         }
@@ -498,7 +518,10 @@ fun ProvidePlatformActions(
                     onDismiss = {
                         activeMultiFolderPickerCallback = null
                         callback(emptyList())
-                    }
+                    },
+                    memorySurface = "picker.multifolder",
+                    rememberedState = prefs.browsingState,
+                    onRememberState = rememberPickerState
                 )
             }
         }

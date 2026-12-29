@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.domain.model.DriveFolder
 import com.drdisagree.teledrive.presentation.common.AppBackHandler
+import com.drdisagree.teledrive.presentation.common.rememberPosition
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_cancel
 import com.drdisagree.teledrive.resources.common_create
@@ -61,31 +62,55 @@ fun FolderPickerDialog(
     confirmLabel: String,
     childrenOf: (String?) -> List<DriveFolder>,
     nameOf: (String) -> String,
-    parentOf: (String) -> String?,
     excludedFolderIds: Set<String> = emptySet(),
     onCreateFolder: (suspend (parentId: String?, name: String) -> DriveFolder?)? = null,
     onConfirm: (String?) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    // vc277 (Notes 82/2): reopen where he left this picker — the folder
+    // chain from the root (validated by the host, so a deleted folder
+    // lands in its parent) and the scroll place inside it. Every move
+    // is reported through [onPlaceChange] for persistence.
+    initialPath: List<String> = emptyList(),
+    initialScroll: Pair<Int, Int> = 0 to 0,
+    onPlaceChange: (path: List<String>, index: Int, offset: Int) -> Unit = { _, _, _ -> }
 ) {
-    var currentId by remember { mutableStateOf<String?>(null) }
+    var path by remember { mutableStateOf(initialPath) }
+    val currentId: String? = path.lastOrNull()
     var naming by remember { mutableStateOf(false) }
     val children = childrenOf(currentId).filterNot { it.id in excludedFolderIds }
+    val listState = remember { LazyListState() }
+    listState.rememberPosition(
+        initial = initialScroll,
+        itemCount = children.size,
+        onRemember = { index, offset -> onPlaceChange(path, index, offset) },
+        endOfPagination = true
+    )
+    // Navigating to another folder starts at its top (the remembered
+    // scroll belongs to the folder he left the picker in).
+    var firstFolder by remember { mutableStateOf(true) }
+    androidx.compose.runtime.LaunchedEffect(currentId) {
+        if (firstFolder) {
+            firstFolder = false
+        } else {
+            listState.scrollToItem(0)
+            onPlaceChange(path, 0, 0)
+        }
+    }
 
     // vc259: back = one folder level, everywhere. System back/gesture
     // and dialog dismiss go to the parent folder while deep; only at
     // the picker root do they close the picker. Cancel still closes.
     val goBackOneLevel: () -> Unit = {
-        val id = currentId
-        if (id != null) currentId = parentOf(id) else onDismiss()
+        if (path.isNotEmpty()) path = path.dropLast(1) else onDismiss()
     }
     AppBackHandler(enabled = currentId != null) { goBackOneLevel() }
     AlertDialog(
         onDismissRequest = goBackOneLevel,
-        modifier = Modifier.backspaceUp(currentId?.let { id -> { currentId = parentOf(id) } }),
+        modifier = Modifier.backspaceUp(if (path.isNotEmpty()) ({ path = path.dropLast(1) }) else null),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (currentId != null) {
-                    IconButton(onClick = { currentId = parentOf(currentId!!) }) {
+                    IconButton(onClick = { path = path.dropLast(1) }) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(Res.string.common_one_level)
@@ -145,7 +170,6 @@ fun FolderPickerDialog(
                         )
                     }
                 } else {
-                    val listState = remember(currentId) { LazyListState() }
                     val keyboard = rememberKeyboardCollection(listState)
                     Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                         LazyColumn(
@@ -160,7 +184,7 @@ fun FolderPickerDialog(
                                 modifier = Modifier
                                     .keyboardCollectionItem(keyboard, index)
                                     .fillMaxWidth()
-                                    .clickable(role = Role.Button) { currentId = folder.id }
+                                    .clickable(role = Role.Button) { path = path + folder.id }
                                     .padding(vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -238,7 +262,7 @@ fun FolderPickerDialog(
                             // navigation.
                             val created = onCreateFolder(currentId, name.trim())
                             if (created != null) {
-                                currentId = created.id
+                                path = path + created.id
                                 naming = false
                             }
                         }

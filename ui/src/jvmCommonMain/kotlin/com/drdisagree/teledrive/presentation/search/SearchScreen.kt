@@ -54,6 +54,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import com.drdisagree.teledrive.presentation.common.rememberPosition
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -196,6 +197,21 @@ fun SearchScreen(
         0
     }
     val fileIdAt: (Int) -> String? = { index -> state.results.getOrNull(index - fileStart)?.id }
+
+    // vc277 (Notes 82/64): resume this section's last scroll place and
+    // keep writing it back (debounced in the ViewModel) until he moves
+    // it himself. Gated on the memory having loaded so a fast first
+    // result page cannot cement the top as the remembered place.
+    val savedScrollLoaded by viewModel.savedScrollLoaded.collectAsStateWithLifecycle()
+    val savedScroll by viewModel.savedScroll.collectAsStateWithLifecycle()
+    if (savedScrollLoaded) {
+        listState.rememberPosition(
+            initial = savedScroll ?: (0 to 0),
+            itemCount = fileStart + state.results.size,
+            onRemember = viewModel::saveScroll,
+            endOfPagination = !state.searching
+        )
+    }
     // vc244 fault 7, mirroring Files/Gallery: on touch platforms the
     // container drag-select owns the long-press, so a file row's own
     // long-click must not also toggle — the two actors raced and the

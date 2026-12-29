@@ -1,5 +1,7 @@
 package com.drdisagree.teledrive.presentation.settings
 
+import com.drdisagree.teledrive.presentation.components.rememberRememberedSort
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -149,8 +151,8 @@ fun ThumbnailManagerScreen(
     var cacheFilter by remember { mutableStateOf(ThumbnailCacheFilter.ALL) }
     var policyFilter by remember { mutableStateOf(ThumbnailPolicyFilter.ALL) }
     var effectivePolicyFilter by remember { mutableStateOf(ThumbnailEffectivePolicyFilter.ALL) }
-    var sortOrder by remember { mutableStateOf(ThumbnailFileSort.THUMBNAIL_LARGEST) }
-    var folderSortOrder by remember { mutableStateOf(ThumbnailFolderSort.MOST_MISSING) }
+    var sortOrder by rememberRememberedSort("thumbnails.files", ThumbnailFileSort.THUMBNAIL_LARGEST, ThumbnailFileSort.entries)
+    var folderSortOrder by rememberRememberedSort("thumbnails.folders", ThumbnailFolderSort.MOST_MISSING, ThumbnailFolderSort.entries)
     var searchInput by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
     var rangeSelectionBase by remember { mutableStateOf(emptySet<String>()) }

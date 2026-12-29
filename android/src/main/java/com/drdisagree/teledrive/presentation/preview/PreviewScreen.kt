@@ -1553,6 +1553,7 @@ fun PreviewScreen(
             confirmLabel = stringResource(Res.string.files_copy_here),
             loadChildren = viewModel::childFolders,
             createFolder = viewModel::createFolderIn,
+            memoryKey = "preview.copy",
             onConfirm = { target ->
                 viewModel.copyTo(file, target)
                 copyTarget = null
@@ -1566,6 +1567,7 @@ fun PreviewScreen(
             confirmLabel = stringResource(Res.string.files_move_here),
             loadChildren = viewModel::childFolders,
             createFolder = viewModel::createFolderIn,
+            memoryKey = "preview.move",
             onConfirm = { target ->
                 viewModel.moveTo(file, target, pagerState.currentPage)
                 moveTarget = null

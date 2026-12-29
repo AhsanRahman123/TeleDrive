@@ -1,5 +1,7 @@
 package com.drdisagree.teledrive.presentation.settings
 
+import com.drdisagree.teledrive.presentation.components.rememberRememberedSort
+
 import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -138,7 +140,7 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
     var currentPath by remember { mutableStateOf("") }
     var showAllFiles by remember { mutableStateOf(true) }
     var filter by remember { mutableStateOf(StorageExplorerFilter.ALL) }
-    var sort by remember { mutableStateOf(StorageExplorerSort.LARGEST) }
+    var sort by rememberRememberedSort("storageExplorer", StorageExplorerSort.LARGEST, StorageExplorerSort.entries)
     var sorting by remember { mutableStateOf(false) }
     var filteredEntries by remember { mutableStateOf(emptyList<StorageExplorerEntry>()) }
     var selectedPaths by remember { mutableStateOf(emptySet<String>()) }

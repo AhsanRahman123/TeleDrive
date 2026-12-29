@@ -90,6 +90,10 @@ private val SYSTEM_FOLDER_NAMES = setOf(
     "system volume information",
     "recycler",
     "lost+found",
+    // vc277 (Notes 25/81): the Android system folder and LOST.DIR led
+    // the picker root with Show hidden off.
+    "android",
+    "lost.dir",
     "\$recycle.bin",
     "\$recycle_bin\$",
     "\$trash\$"

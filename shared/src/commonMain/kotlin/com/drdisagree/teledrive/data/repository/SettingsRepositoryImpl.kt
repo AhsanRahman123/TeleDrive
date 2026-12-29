@@ -12,6 +12,7 @@ import com.drdisagree.teledrive.domain.model.AudioGalleryMode
 import com.drdisagree.teledrive.domain.model.AppLanguage
 import com.drdisagree.teledrive.domain.model.UserPreferences
 import com.drdisagree.teledrive.domain.model.migrateCacheLimitOnce
+import com.drdisagree.teledrive.domain.model.migrateShowHiddenDefaultOnce
 import com.drdisagree.teledrive.domain.model.PdfEngine
 import com.drdisagree.teledrive.domain.model.PlayerBackingStrength
 import com.drdisagree.teledrive.domain.model.PlayerTheme
@@ -77,7 +78,10 @@ class SettingsRepositoryImpl(
         // slider and the cleanup worker can never act on the old 1024
         // even before migrateCacheLimitOnce() persists the flag. The
         // next write (any settings save) persists clamp + flag + note.
-        return migrateCacheLimitOnce(UserPreferences(
+        // vc277: same read-side pattern for the show-hidden default —
+        // a stored pre-vc277 true reads as off until the next write
+        // persists the migration flag; his toggle then wins forever.
+        return migrateShowHiddenDefaultOnce(migrateCacheLimitOnce(UserPreferences(
             onboardingComplete = this[PreferenceKeys.ONBOARDING_COMPLETE]
                 ?: defaults.onboardingComplete,
             storageChatId = this[PreferenceKeys.STORAGE_CHAT_ID],
@@ -140,6 +144,9 @@ class SettingsRepositoryImpl(
                 defaults.layoutDensity
             ),
             showHiddenFiles = this[PreferenceKeys.SHOW_HIDDEN_FILES] ?: defaults.showHiddenFiles,
+            showHiddenDefaultMigrationDone =
+                this[PreferenceKeys.SHOW_HIDDEN_DEFAULT_MIGRATION_DONE]
+                    ?: defaults.showHiddenDefaultMigrationDone,
             showArchivedFiles = this[PreferenceKeys.SHOW_ARCHIVED_FILES]
                 ?: defaults.showArchivedFiles,
             showRecentFiles = this[PreferenceKeys.SHOW_RECENT_FILES] ?: defaults.showRecentFiles,
@@ -305,7 +312,7 @@ class SettingsRepositoryImpl(
             allowMeteredTransfers = this[PreferenceKeys.ALLOW_METERED_TRANSFERS]
                 ?: defaults.allowMeteredTransfers,
             debugLogging = this[PreferenceKeys.DEBUG_LOGGING] ?: defaults.debugLogging
-        )).preferences
+        )).preferences)
     }
 
     private fun androidx.datastore.preferences.core.MutablePreferences.write(prefs: UserPreferences) {
@@ -348,6 +355,8 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.GALLERY_HEADER_COLLAPSED] = prefs.galleryHeaderCollapsed
         this[PreferenceKeys.LAYOUT_DENSITY] = prefs.layoutDensity.name
         this[PreferenceKeys.SHOW_HIDDEN_FILES] = prefs.showHiddenFiles
+        this[PreferenceKeys.SHOW_HIDDEN_DEFAULT_MIGRATION_DONE] =
+            prefs.showHiddenDefaultMigrationDone
         this[PreferenceKeys.SHOW_ARCHIVED_FILES] = prefs.showArchivedFiles
         this[PreferenceKeys.SHOW_RECENT_FILES] = prefs.showRecentFiles
         this[PreferenceKeys.LINK_PREVIEWS] = prefs.linkPreviews

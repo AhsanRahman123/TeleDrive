@@ -1282,8 +1282,19 @@ class FilesViewModel(
         }
     }
 
-    suspend fun childFolders(parentId: String?): List<DriveFolder> =
-        fileRepository.observeFolders(parentId, showHidden = true, showArchived = true).first()
+    // vc277 (Notes 82/2): the Move/Copy picker lists folders in the
+    // remembered Files sort (field + direction), not always Name —
+    // the picker's order resumes until he changes the Files sort.
+    suspend fun childFolders(parentId: String?): List<DriveFolder> {
+        val prefs = settingsRepository.preferences.first()
+        return fileRepository.observeFolders(
+            parentId,
+            showHidden = true,
+            showArchived = true,
+            sortField = prefs.sortField,
+            sortDirection = prefs.sortDirection
+        ).first()
+    }
 
     suspend fun folderName(id: String): String =
         fileRepository.getFolder(id)?.name.orEmpty()

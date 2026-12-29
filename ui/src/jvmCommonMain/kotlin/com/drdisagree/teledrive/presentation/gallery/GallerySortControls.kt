@@ -78,7 +78,13 @@ fun AlbumSortMenu(
     onDismiss: () -> Unit,
     onSelect: (AlbumSortField, SortDirection) -> Unit
 ) {
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+    // vc277 (Note 69): opaque menu — no list ghosting through it.
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shadowElevation = 8.dp
+    ) {
         ALBUM_SORT_FIELDS.forEach { field ->
             DropdownMenuItem(
                 text = {

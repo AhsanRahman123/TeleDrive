@@ -5,7 +5,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import com.drdisagree.teledrive.core.files.SortMemory
 import com.drdisagree.teledrive.desktop.BuildInfo
+import com.drdisagree.teledrive.domain.repository.SettingsRepository
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import com.drdisagree.teledrive.desktop.files.DesktopFileRevealer
 import com.drdisagree.teledrive.presentation.platform.BackupFileActions
 import com.drdisagree.teledrive.presentation.platform.DeleteConsentLauncher
@@ -51,6 +55,28 @@ import kotlin.concurrent.thread
 @Composable
 fun ProvideDesktopPlatformActions(content: @Composable () -> Unit) {
     val capabilities = koinInject<PlatformCapabilities>()
+    val settingsRepository = koinInject<SettingsRepository>()
+    // vc277 (Note 2, PC parity): native pickers reopen in the last
+    // folder he left them in, persisted in BrowsingState. Read/write
+    // happen on the picker thread, never the UI thread.
+    fun rememberedDir(surface: String): File? = runCatching {
+        val raw = runBlocking { settingsRepository.preferences.first().browsingState }
+        SortMemory.place(raw, surface)
+            ?.let { File(it) }
+            ?.takeIf { it.isDirectory }
+    }.getOrNull()
+    fun rememberDir(surface: String, dir: File?) {
+        val path = dir?.takeIf { it.isDirectory }?.absolutePath ?: return
+        runCatching {
+            runBlocking {
+                settingsRepository.update { prefs ->
+                    prefs.copy(
+                        browsingState = SortMemory.putPlace(prefs.browsingState, surface, path)
+                    )
+                }
+            }
+        }
+    }
     val urlOpener = remember {
         UrlOpener { url ->
             runCatching { Desktop.getDesktop().browse(URI(url)) }
@@ -62,12 +88,18 @@ fun ProvideDesktopPlatformActions(content: @Composable () -> Unit) {
                 thread {
                     val chooser = JFileChooser().apply {
                         fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+                        rememberedDir("desktop.folder")?.let { currentDirectory = it }
                     }
                     val result = if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                         PickResult.Picked(chooser.selectedFile.absolutePath)
                     } else {
                         PickResult.Canceled
                     }
+                    rememberDir(
+                        "desktop.folder",
+                        (result as? PickResult.Picked)?.let { File(it.path) }
+                            ?: chooser.currentDirectory
+                    )
                     onPicked(result)
                 }
             }
@@ -77,12 +109,17 @@ fun ProvideDesktopPlatformActions(content: @Composable () -> Unit) {
                     val chooser = JFileChooser().apply {
                         fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
                         isMultiSelectionEnabled = true
+                        rememberedDir("desktop.multifolder")?.let { currentDirectory = it }
                     }
                     val paths = if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                         chooser.selectedFiles.orEmpty().map { it.absolutePath }
                     } else {
                         emptyList()
                     }
+                    rememberDir(
+                        "desktop.multifolder",
+                        paths.firstOrNull()?.let { File(it) } ?: chooser.currentDirectory
+                    )
                     onPicked(paths)
                 }
             }
@@ -92,6 +129,7 @@ fun ProvideDesktopPlatformActions(content: @Composable () -> Unit) {
         FilePicker { onPicked ->
             thread {
                 val dialog = FileDialog(null as Frame?, "", FileDialog.LOAD)
+                rememberedDir("desktop.file")?.let { dialog.directory = it.absolutePath }
                 dialog.isVisible = true
                 val file = dialog.file
                 val result = if (file == null) {
@@ -99,6 +137,7 @@ fun ProvideDesktopPlatformActions(content: @Composable () -> Unit) {
                 } else {
                     PickResult.Picked(File(dialog.directory, file).absolutePath)
                 }
+                if (file != null) rememberDir("desktop.file", File(dialog.directory))
                 onPicked(result)
             }
         }
@@ -108,8 +147,11 @@ fun ProvideDesktopPlatformActions(content: @Composable () -> Unit) {
             thread {
                 val dialog = FileDialog(null as Frame?, "", FileDialog.LOAD)
                 dialog.isMultipleMode = true
+                rememberedDir("desktop.multifile")?.let { dialog.directory = it.absolutePath }
                 dialog.isVisible = true
-                onPicked(dialog.files.orEmpty().map { it.absolutePath })
+                val files = dialog.files.orEmpty()
+                files.firstOrNull()?.parentFile?.let { rememberDir("desktop.multifile", it) }
+                onPicked(files.map { it.absolutePath })
             }
         }
     }

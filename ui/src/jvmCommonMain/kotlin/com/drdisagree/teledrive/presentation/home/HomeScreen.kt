@@ -202,6 +202,15 @@ import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
 import com.drdisagree.teledrive.presentation.components.NumberPillOverlay
 
+/**
+ * vc277 (Note 82): which homepage category tiles jump into Gallery.
+ * Only Photos does. Videos shows a list like Audio/Documents (same
+ * section behaviour, sorting and memory) instead of jumping straight
+ * to Gallery videos. Pure, pinned by HomeCategoryRouteTest.
+ */
+internal fun homeCategoryOpensGallery(category: FileCategory): Boolean =
+    category == FileCategory.IMAGE
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
@@ -407,16 +416,17 @@ fun HomeScreen(
                         // files section now, not the offline-files collection.
                         onOpenDownloads = onOpenTransfers,
                         onOpenCategory = { category ->
-                            when (category) {
-                                // vc190 Note 2: Photos/Videos open Gallery
-                                // on their own tab (previously both landed
-                                // on All because the tab was never carried).
-                                FileCategory.IMAGE -> onOpenGallery(GalleryTab.PHOTOS)
-                                FileCategory.VIDEO -> onOpenGallery(GalleryTab.VIDEOS)
-                                // Every other tile opens Search with that
-                                // category's filter pre-applied, so the tile
-                                // lands on the populated category section.
-                                else -> onOpenSearchCategory(category)
+                            if (homeCategoryOpensGallery(category)) {
+                                // vc190 Note 2: Photos opens Gallery on
+                                // its own tab.
+                                onOpenGallery(GalleryTab.PHOTOS)
+                            } else {
+                                // vc277 Note 82: Videos (like Documents/
+                                // Audio/Archives) opens its list section
+                                // with that category's filter pre-applied,
+                                // same sorting/memory as Audio — no jump
+                                // straight into Gallery.
+                                onOpenSearchCategory(category)
                             }
                         }
                     )
