@@ -168,6 +168,23 @@ internal fun parkedPlaybackFor(
     BackgroundPlaybackController.ParkedPlayback(
         fileId = fileId,
         title = title,
+        // vc278 Note 78: island/notification read the same tag
+        // identity the full player shows, live from the player so
+        // metadata arriving after parking still lands.
+        displayTitle = {
+            resolveTrackDisplay(
+                player.mediaMetadata.title?.toString(),
+                player.mediaMetadata.artist?.toString(),
+                title
+            ).first
+        },
+        displayArtist = {
+            resolveTrackDisplay(
+                player.mediaMetadata.title?.toString(),
+                player.mediaMetadata.artist?.toString(),
+                title
+            ).second
+        },
         isAudio = isAudio,
         player = player,
         isPlaying = { player.isPlaying },
@@ -224,6 +241,20 @@ internal fun activePlaybackFor(
     BackgroundPlaybackController.ActivePlayback(
         fileId = fileId,
         title = title,
+        displayTitle = {
+            resolveTrackDisplay(
+                player.mediaMetadata.title?.toString(),
+                player.mediaMetadata.artist?.toString(),
+                title
+            ).first
+        },
+        displayArtist = {
+            resolveTrackDisplay(
+                player.mediaMetadata.title?.toString(),
+                player.mediaMetadata.artist?.toString(),
+                title
+            ).second
+        },
         isAudio = true,
         player = player,
         isPlaying = { player.isPlaying },
@@ -426,7 +457,12 @@ internal suspend fun executeQueueAdvance(
                 controller.noteAdvanceResolveTimedOut(targetIndex, target.id)
                 if (isStarted()) {
                     controller.consumePendingPagerTarget()
-                    syncPager(targetIndex, true)
+                    syncPager(
+                        targetIndex,
+                        advancePagerAnimate(
+                            target.category == FileCategory.AUDIO
+                        )
+                    )
                 }
             }
             return AdvanceOutcome.FAILED
@@ -455,7 +491,12 @@ internal suspend fun executeQueueAdvance(
         controller.noteAdvanceNotAudio(player, targetIndex, target.id)
         if (isStarted()) {
             controller.consumePendingPagerTarget()
-            syncPager(targetIndex, true)
+            syncPager(
+                        targetIndex,
+                        advancePagerAnimate(
+                            target.category == FileCategory.AUDIO
+                        )
+                    )
         }
         return AdvanceOutcome.NOT_AUDIO
     }
@@ -534,7 +575,12 @@ internal suspend fun executeQueueAdvance(
     )
     if (isStarted()) {
         controller.consumePendingPagerTarget()
-        syncPager(targetIndex, true)
+        syncPager(
+                        targetIndex,
+                        advancePagerAnimate(
+                            target.category == FileCategory.AUDIO
+                        )
+                    )
     }
     return AdvanceOutcome.ADVANCED
 }

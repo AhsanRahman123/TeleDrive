@@ -209,6 +209,10 @@ class BackgroundPlaybackController(
     class ActivePlayback(
         val fileId: String,
         val title: String,
+        /** vc278 Note 78: live tag identity (title/artist) resolved
+         * through resolveTrackDisplay; defaults keep fakes honest. */
+        val displayTitle: () -> String = { title },
+        val displayArtist: () -> String = { "" },
         val isAudio: Boolean,
         val player: Any,
         val isPlaying: () -> Boolean,
@@ -245,7 +249,7 @@ class BackgroundPlaybackController(
         active?.takeIf { it !== playback }?.let { detachEndedWatcher(it) }
         active = playback
         attachEndedWatcher(playback)
-        if (toggleOn) serviceStarter?.start(playback.title, playback.isAudio)
+        if (toggleOn) serviceStarter?.start(playback.displayTitle(), playback.isAudio)
     }
 
     /** The full player left; stop the service unless a parked
@@ -262,6 +266,9 @@ class BackgroundPlaybackController(
     class ParkedPlayback(
         val fileId: String,
         val title: String,
+        /** vc278 Note 78: see ActivePlayback.displayTitle. */
+        val displayTitle: () -> String = { title },
+        val displayArtist: () -> String = { "" },
         val isAudio: Boolean,
         val player: Any,
         val isPlaying: () -> Boolean,
@@ -967,6 +974,8 @@ class BackgroundPlaybackController(
             active = ActivePlayback(
                 fileId = fileId,
                 title = title,
+                displayTitle = parkedPlayback.displayTitle,
+                displayArtist = parkedPlayback.displayArtist,
                 isAudio = old.isAudio,
                 player = old.player,
                 isPlaying = old.isPlaying,

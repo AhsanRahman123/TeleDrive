@@ -285,6 +285,14 @@ class SettingsRepositoryImpl(
                 ?: defaults.audioMiniBar,
             lyricsTextScale = this[PreferenceKeys.LYRICS_TEXT_SCALE]
                 ?: defaults.lyricsTextScale,
+            lyricsFontWeight = this[PreferenceKeys.LYRICS_FONT_WEIGHT]
+                ?: defaults.lyricsFontWeight,
+            lyricsFontFamily = this[PreferenceKeys.LYRICS_FONT_FAMILY]
+                ?: defaults.lyricsFontFamily,
+            playbackShuffle = this[PreferenceKeys.PLAYBACK_SHUFFLE]
+                ?: defaults.playbackShuffle,
+            playbackRepeatAll = this[PreferenceKeys.PLAYBACK_REPEAT_ALL]
+                ?: defaults.playbackRepeatAll,
             queueAutoplay = this[PreferenceKeys.QUEUE_AUTOPLAY]
                 ?: defaults.queueAutoplay,
             adaptColorsToArtwork = this[
@@ -413,6 +421,10 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.FLOATING_WINDOW] = prefs.floatingWindow
         this[PreferenceKeys.AUDIO_MINI_BAR] = prefs.audioMiniBar
         this[PreferenceKeys.LYRICS_TEXT_SCALE] = prefs.lyricsTextScale
+        this[PreferenceKeys.LYRICS_FONT_WEIGHT] = prefs.lyricsFontWeight
+        this[PreferenceKeys.LYRICS_FONT_FAMILY] = prefs.lyricsFontFamily
+        this[PreferenceKeys.PLAYBACK_SHUFFLE] = prefs.playbackShuffle
+        this[PreferenceKeys.PLAYBACK_REPEAT_ALL] = prefs.playbackRepeatAll
         this[PreferenceKeys.QUEUE_AUTOPLAY] = prefs.queueAutoplay
         this[PreferenceKeys.ADAPT_COLORS_TO_ARTWORK] =
             prefs.adaptColorsToArtwork

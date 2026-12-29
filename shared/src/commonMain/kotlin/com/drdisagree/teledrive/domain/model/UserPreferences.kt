@@ -142,6 +142,15 @@ data class UserPreferences(
     val audioMiniBar: Boolean = true,
     /** vc265: lyrics Aa text-size scale (0.85 / 1.0 / 1.15 / 1.3). */
     val lyricsTextScale: Float = 1.0f,
+    /** vc278 Note 52: lyrics line weight choice (Normal/Medium/
+     * SemiBold/Bold), Settings -> Playback -> Lyrics appearance. */
+    val lyricsFontWeight: String = "SemiBold",
+    /** vc278 Note 52: lyrics font choice (Sans/Serif/Mono/Cursive). */
+    val lyricsFontFamily: String = "Sans",
+    /** vc278 Note 20: shuffle/repeat-all persist until he changes
+     * them — navigate/restart must not silently turn them off. */
+    val playbackShuffle: Boolean = false,
+    val playbackRepeatAll: Boolean = false,
     /** vc265: queue Autoplay toggle. ON = the queue advances to the
      * next song on its own; OFF = playback stops at the end of the
      * current song (manual Next still works, repeat-one still

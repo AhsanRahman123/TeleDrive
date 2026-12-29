@@ -2712,8 +2712,9 @@ internal fun IslandPlayer(
                                 .testTag("island-finish-flash")
                         )
                     } else {
-                        val (pillTitle, pillArtist) =
-                            islandTitleArtist(parked.title)
+                        val pillTitle = parked.displayTitle()
+                        val pillArtist = parked.displayArtist()
+                            .ifBlank { null }
                         Text(
                             text = islandEllipsizeWords(pillTitle, 34),
                             style = MaterialTheme.typography
@@ -3090,9 +3091,7 @@ internal fun IslandPlayer(
                                 // mid-word; artist always shown.
                                 Text(
                                     text = islandEllipsizeWords(
-                                        islandTitleArtist(
-                                            parked.title
-                                        ).first,
+                                        parked.displayTitle(),
                                         64
                                     ),
                                     style = MaterialTheme.typography
@@ -3105,7 +3104,8 @@ internal fun IslandPlayer(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = islandTitleArtist(parked.title).second
+                                    text = parked.displayArtist()
+                                        .ifBlank { null }
                                         ?: if (durationMs <= 0L) {
                                             "Preparing\u2026"
                                         } else if (parked.isAudio) {

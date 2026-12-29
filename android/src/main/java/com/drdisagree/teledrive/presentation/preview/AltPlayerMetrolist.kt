@@ -834,10 +834,15 @@ private fun MetrolistQueueSheet(
     val visible = metrolistQueueVisibleIndices(
         state.queueItems.size, state.currentQueueIndex, filter
     )
-    val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = visible
-            .indexOf(state.currentQueueIndex).coerceAtLeast(0)
-    )
+    val listState = androidx.compose.runtime.saveable
+        .rememberSaveable(
+            saver = androidx.compose.foundation.lazy.LazyListState.Saver
+        ) {
+            androidx.compose.foundation.lazy.LazyListState(
+                firstVisibleItemIndex = visible
+                    .indexOf(state.currentQueueIndex).coerceAtLeast(0)
+            )
+        }
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
@@ -1388,7 +1393,13 @@ private fun MetrolistLyricsLines(
                             positionMs = displayMs,
                             textScale = state.lyricsTextScale,
                             brightColor = scheme.onSurface,
-                            dimColor = scheme.onSurface.copy(alpha = 0.45f)
+                            dimColor = scheme.onSurface.copy(alpha = 0.45f),
+                            fontWeight = lyricsComposeFontWeight(
+                                state.lyricsFontWeight
+                            ),
+                            fontFamily = lyricsComposeFontFamily(
+                                state.lyricsFontFamily
+                            )
                         )
                     } else {
                         Text(
@@ -1397,7 +1408,12 @@ private fun MetrolistLyricsLines(
                                 fontSize = lyricsFontSizeSp(state.lyricsTextScale).sp,
                                 lineHeight =
                                     lyricsLineHeightSp(state.lyricsTextScale).sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = lyricsComposeFontWeight(
+                                    state.lyricsFontWeight
+                                ),
+                                fontFamily = lyricsComposeFontFamily(
+                                    state.lyricsFontFamily
+                                ),
                                 textAlign = TextAlign.Center
                             ),
                             color = scheme.onSurface.copy(
@@ -1472,75 +1488,6 @@ private fun MetrolistLyricsLines(
         }
     }
 }
-
-/**
- * One active lyric line as a glyph mask: the text is measured
- * once (cached per text/width/scale), drawn dim, then redrawn
- * bright through a clip that advances across the glyphs in
- * reading order — partial-word fill with no per-frame shaping.
- */
-@Composable
-private fun MetrolistGlyphMaskLine(
-    line: LyricLine,
-    nextLineStartMs: Long?,
-    positionMs: Long,
-    textScale: Float,
-    brightColor: Color,
-    dimColor: Color
-) {
-    val measurer = rememberTextMeasurer()
-    val density = LocalDensity.current
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val widthPx = with(density) { maxWidth.roundToPx() }
-        val style = TextStyle(
-            fontSize = lyricsFontSizeSp(textScale).sp,
-            lineHeight = lyricsLineHeightSp(textScale).sp,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center
-        )
-        val layout = remember(line.text, widthPx, textScale) {
-            measurer.measure(
-                text = line.text,
-                style = style,
-                constraints = Constraints(maxWidth = widthPx)
-            )
-        }
-        val fraction = metrolistLineSweepFraction(
-            line, nextLineStartMs, positionMs
-        )
-        val heightDp = with(density) { layout.size.height.toDp() }
-        Canvas(
-            modifier = Modifier.fillMaxWidth().height(heightDp)
-                .semantics { contentDescription = line.text }
-        ) {
-            drawText(layout, color = dimColor)
-            if (fraction > 0f) {
-                var totalWidth = 0f
-                for (i in 0 until layout.lineCount) {
-                    totalWidth += layout.getLineRight(i) -
-                        layout.getLineLeft(i)
-                }
-                var litRemaining = fraction * totalWidth
-                for (i in 0 until layout.lineCount) {
-                    if (litRemaining <= 0f) break
-                    val left = layout.getLineLeft(i)
-                    val lineWidth = layout.getLineRight(i) - left
-                    val lit = minOf(litRemaining, lineWidth)
-                    clipRect(
-                        left = left,
-                        top = layout.getLineTop(i),
-                        right = left + lit,
-                        bottom = layout.getLineBottom(i)
-                    ) {
-                        drawText(layout, color = brightColor)
-                    }
-                    litRemaining -= lineWidth
-                }
-            }
-        }
-    }
-}
-
 
 /**
  * Pranto Drive parity row in Metrolist's pill language: labelled

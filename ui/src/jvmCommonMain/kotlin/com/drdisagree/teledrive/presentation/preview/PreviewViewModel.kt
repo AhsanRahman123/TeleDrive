@@ -1750,6 +1750,32 @@ class PreviewViewModel(
         }
     }
 
+    /** vc278 Note 52: lyrics weight/font, same prefs Settings edits. */
+    val lyricsFontWeight: StateFlow<String> = settingsRepository.preferences
+        .map { it.lyricsFontWeight }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "SemiBold")
+
+    val lyricsFontFamily: StateFlow<String> = settingsRepository.preferences
+        .map { it.lyricsFontFamily }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "Sans")
+
+    /** vc278 Note 20: persisted shuffle/repeat-all (seed + write-through). */
+    val playbackShuffle: StateFlow<Boolean> = settingsRepository.preferences
+        .map { it.playbackShuffle }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    val playbackRepeatAll: StateFlow<Boolean> = settingsRepository.preferences
+        .map { it.playbackRepeatAll }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    fun setPlaybackModes(shuffle: Boolean, repeatAll: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.update {
+                it.copy(playbackShuffle = shuffle, playbackRepeatAll = repeatAll)
+            }
+        }
+    }
+
     val queueAutoplay: StateFlow<Boolean> = settingsRepository.preferences
         .map { it.queueAutoplay }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)

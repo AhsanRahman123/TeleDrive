@@ -571,6 +571,8 @@ internal fun LocalArchiveBrowser(
                 // Autoplay switch and Aa stepper were dead here and a
                 // finished song always advanced past a global OFF.
                 lyricsTextScale = prefs.lyricsTextScale,
+                lyricsFontWeight = prefs.lyricsFontWeight,
+                lyricsFontFamily = prefs.lyricsFontFamily,
                 onLyricsTextScaleChange = { scale ->
                     onPrefsChange { it.copy(lyricsTextScale = scale) }
                 },
@@ -578,7 +580,17 @@ internal fun LocalArchiveBrowser(
                 onQueueAutoplayChange = { enabled ->
                     onPrefsChange { it.copy(queueAutoplay = enabled) }
                 },
-                adaptColorsToArtwork = prefs.adaptColorsToArtwork
+                adaptColorsToArtwork = prefs.adaptColorsToArtwork,
+                playbackShuffle = prefs.playbackShuffle,
+                playbackRepeatAll = prefs.playbackRepeatAll,
+                onPlaybackModesChange = { shuffle, repeatAll ->
+                    onPrefsChange {
+                        it.copy(
+                            playbackShuffle = shuffle,
+                            playbackRepeatAll = repeatAll
+                        )
+                    }
+                }
             )
         }
     }

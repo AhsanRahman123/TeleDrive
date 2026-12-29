@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -621,6 +622,12 @@ internal fun AltSleepTimerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                // vc278 Note 67: scrollable + IME-aware so the custom
+                // duration row is reachable on small screens and
+                // above the keyboard (it sat below the fold before).
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(bottom = 12.dp)
         ) {
             Text(
@@ -663,7 +670,13 @@ internal fun AltSleepTimerSheet(
                     ),
                     isError = customError,
                     singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text
+                        .KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input
+                                .KeyboardType.Number
+                        ),
                     modifier = Modifier.weight(1f)
+                        .testTag("sleep-custom-minutes")
                 )
                 TextButton(
                     onClick = {
@@ -1275,7 +1288,11 @@ internal fun AltLyricsBody(
                 secondaryColorOverride = secondaryColor,
                 accentColorOverride = accentColor.takeIf { it != Color.Unspecified },
                 surfaceColor = surfaceColor.takeIf { it != Color.Unspecified },
-                textScale = state.lyricsTextScale
+                textScale = state.lyricsTextScale,
+                isPlaying = state.isPlaying,
+                speed = state.speed,
+                fontWeightChoice = state.lyricsFontWeight,
+                fontFamilyChoice = state.lyricsFontFamily
             )
         }
         // vc265 fixed footer: source chip (left) + Aa text size
@@ -1379,10 +1396,19 @@ internal fun AltQueueBody(
             state.queueItems.size, state.currentQueueIndex, queueFilter
         )
     }
-    val queueListState = rememberLazyListState(
-        initialFirstVisibleItemIndex =
-            queueSheetInitialIndex(state.currentQueueIndex, state.queueItems.size)
-    )
+    // vc278 Note 20: his manual queue scroll stays where he put it
+    // across view switches/track changes; first open lands on the
+    // current row, the Now Playing pill returns on demand only.
+    val queueListState = androidx.compose.runtime.saveable
+        .rememberSaveable(
+            saver = androidx.compose.foundation.lazy.LazyListState.Saver
+        ) {
+            androidx.compose.foundation.lazy.LazyListState(
+                firstVisibleItemIndex = queueSheetInitialIndex(
+                    state.currentQueueIndex, state.queueItems.size
+                )
+            )
+        }
     val scope = rememberCoroutineScope()
     Column(modifier = modifier.fillMaxSize().padding(horizontal = sideInset)) {
         if (showHeader) {

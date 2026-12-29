@@ -18,8 +18,39 @@ class PlayerSession {
     var subtitleAppearance by mutableStateOf(SubtitleAppearance())
     var resizeMode by mutableStateOf(PlayerResizeMode.FIT)
     var seekStepSeconds by mutableIntStateOf(10)
-    var shuffle by mutableStateOf(false)
-    var repeatAll by mutableStateOf(false)
+
+    /**
+     * vc278 Note 20: shuffle/repeat-all write through to persisted
+     * preferences the moment they change, so navigating away,
+     * reopening the player or restarting the app never silently
+     * turns them off. Hosts seed the initial values from prefs and
+     * install this callback; null (fakes/local) keeps session-only.
+     */
+    var onPlaybackModesChanged: ((shuffle: Boolean, repeatAll: Boolean) -> Unit)? =
+        null
+
+    private val shuffleState = mutableStateOf(false)
+    var shuffle: Boolean
+        get() = shuffleState.value
+        set(value) {
+            if (shuffleState.value == value) return
+            shuffleState.value = value
+            onPlaybackModesChanged?.invoke(value, repeatAll)
+        }
+    private val repeatAllState = mutableStateOf(false)
+    var repeatAll: Boolean
+        get() = repeatAllState.value
+        set(value) {
+            if (repeatAllState.value == value) return
+            repeatAllState.value = value
+            onPlaybackModesChanged?.invoke(shuffle, value)
+        }
+
+    /** Seeds persisted modes without firing the write-through. */
+    fun seedPlaybackModes(shuffle: Boolean, repeatAll: Boolean) {
+        shuffleState.value = shuffle
+        repeatAllState.value = repeatAll
+    }
     var sleepTimerDeadlineMillis by mutableLongStateOf(0L)
 
     // vc235 Arc video player: session-held like the fields above. Mirror

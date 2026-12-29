@@ -114,6 +114,9 @@ internal data class AltPlayerState(
     val lyricsPositionMs: Long,
     /** vc265: Aa lyrics text-size scale + queue Autoplay toggle. */
     val lyricsTextScale: Float = 1.0f,
+    /** vc278 Note 52: lyrics weight/font choices from Settings. */
+    val lyricsFontWeight: String = "SemiBold",
+    val lyricsFontFamily: String = "Sans",
     val queueAutoplay: Boolean = true,
     /** EFFECTIVE offset (global + per-song): highlight + tap-seek. */
     val lyricsSyncOffsetMs: Long,
@@ -244,6 +247,8 @@ internal fun AltAudioPlayer(
     lyricsGlobalOffsetMs: Long = lyricsSyncOffsetMs,
     lyricsTextScale: Float = 1.0f,
     onLyricsTextScaleChange: (Float) -> Unit = {},
+    lyricsFontWeight: String = "SemiBold",
+    lyricsFontFamily: String = "Sans",
     queueAutoplay: Boolean = true,
     onQueueAutoplayChange: (Boolean) -> Unit = {},
     adaptColorsToArtwork: Boolean = true,
@@ -447,7 +452,20 @@ internal fun AltAudioPlayer(
     var repeatOne by remember(player) {
         mutableStateOf(player?.repeatMode == Player.REPEAT_MODE_ONE)
     }
-    var metadata by remember(player) { mutableStateOf(player?.mediaMetadata) }
+    // vc278 Note 19: never carry the previous track's tags into a
+    // new page (stale title/artist/art on Next). The player's
+    // metadata seeds this page only when it is this file's own
+    // parked playback being reclaimed; a fresh/advanced page starts
+    // from its filename identity and the listener fills real tags.
+    var metadata by remember(player, fileId) {
+        mutableStateOf(
+            if (backgroundController.parked?.fileId == fileId) {
+                player?.mediaMetadata
+            } else {
+                null
+            }
+        )
+    }
     // vc218 D14: the play/pause GLYPH state — the raw isPlaying flag drops
     // transiently while a seek buffers, which made the centre button flash
     // ▶ mid-gesture while the track was playing. The glyph (and the seek
@@ -708,17 +726,14 @@ internal fun AltAudioPlayer(
     // tags carry no artist and the title is a raw "Artist - Title" file
     // name, split it (the Immersive Shameless case); an album that merely
     // repeats the title is dropped (the M3 duplicated sub-line).
-    val rawTitle = metadata?.title?.toString()?.takeIf { it.isNotBlank() } ?: title
-    val rawArtist = metadata?.artist?.toString().orEmpty()
-    val displayTitle: String
-    val displayArtist: String
-    if (rawArtist.isBlank() && rawTitle.contains(" - ")) {
-        displayArtist = rawTitle.substringBefore(" - ").trim()
-        displayTitle = rawTitle.substringAfter(" - ").trim().ifBlank { rawTitle }
-    } else {
-        displayTitle = rawTitle
-        displayArtist = rawArtist
-    }
+    // vc278 Note 78: the ONE display identity (tags over filename,
+    // "Artist - Title" split, no extension) — island/notification
+    // resolve through the same function.
+    val (displayTitle, displayArtist) = resolveTrackDisplay(
+        metadata?.title?.toString(),
+        metadata?.artist?.toString(),
+        title
+    )
     val displayAlbum = metadata?.albumTitle?.toString().orEmpty()
         .takeIf { it.isNotBlank() && it != displayTitle }.orEmpty()
 
@@ -754,6 +769,8 @@ internal fun AltAudioPlayer(
         lyricsState = lyricsState,
         lyricsPositionMs = lyricsDisplayPositionMs(positionMs, lyricsSyncOffsetMs),
         lyricsTextScale = lyricsTextScale,
+        lyricsFontWeight = lyricsFontWeight,
+        lyricsFontFamily = lyricsFontFamily,
         queueAutoplay = queueAutoplay,
         lyricsSyncOffsetMs = lyricsSyncOffsetMs,
         lyricsGlobalOffsetMs = lyricsGlobalOffsetMs,
