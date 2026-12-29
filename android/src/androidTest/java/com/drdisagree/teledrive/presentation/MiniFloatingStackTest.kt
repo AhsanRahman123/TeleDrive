@@ -2598,10 +2598,10 @@ class MiniFloatingStackTest {
             // picks colours instead of scrolling the panel.
             composeRule.onNodeWithTag("island-customize-panel")
                 .performTouchInput {
-                    down(Offset(width * 0.94f, height * 0.55f))
-                    moveBy(Offset(0f, -height * 0.15f))
-                    moveBy(Offset(0f, -height * 0.15f))
-                    moveBy(Offset(0f, -height * 0.15f))
+                    down(Offset(width * 0.85f, height * 0.70f))
+                    moveBy(Offset(0f, -height * 0.2f))
+                    moveBy(Offset(0f, -height * 0.2f))
+                    moveBy(Offset(0f, -height * 0.2f))
                     up()
                 }
             composeRule.waitForIdle()
