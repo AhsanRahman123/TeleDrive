@@ -421,12 +421,25 @@ internal suspend fun executeQueueAdvance(
             if (controller.isCurrentPlaybackPlayer(player) &&
                 controller.playbackFileIdFor(player) == current.id
             ) {
-                player.pause()
-                state.currentIndex = targetIndex
-                controller.noteAdvanceResolveTimedOut(targetIndex, target.id)
-                if (isStarted()) {
-                    controller.consumePendingPagerTarget()
-                    syncPager(targetIndex, true)
+                if (controller.fullPlayerFileId == null &&
+                    direction != AdvanceDirection.FINISHED
+                ) {
+                    // vc278 (Notes 7/54): island advance timeout
+                    // keeps the current media playing in place;
+                    // no pause, no queue move, words in island.
+                    controller.noteAdvanceResolveTimedOut(
+                        targetIndex, target.id
+                    )
+                } else {
+                    player.pause()
+                    state.currentIndex = targetIndex
+                    controller.noteAdvanceResolveTimedOut(
+                        targetIndex, target.id
+                    )
+                    if (isStarted()) {
+                        controller.consumePendingPagerTarget()
+                        syncPager(targetIndex, true)
+                    }
                 }
             }
             return AdvanceOutcome.FAILED
@@ -441,6 +454,19 @@ internal suspend fun executeQueueAdvance(
     }
 
     if (!advanceSwapAllowed(current.category, content)) {
+        // vc278 (Notes 7/54): a manual island advance onto a
+        // cross-kind/non-media item must not kill playback or
+        // vanish the island — stay on the current item, keep
+        // playing, and surface plain words. Full-player and
+        // FINISHED behaviour below is locked ground.
+        if (controller.fullPlayerFileId == null &&
+            direction != AdvanceDirection.FINISHED
+        ) {
+            controller.noteAdvanceNotAudio(
+                player, targetIndex, target.id, target.name
+            )
+            return AdvanceOutcome.NOT_AUDIO
+        }
         // Cross-kind or non-media target: stop here, leave the
         // pager target pending, and let the return sync open it
         // through its ordinary page. Same-kind video swaps below

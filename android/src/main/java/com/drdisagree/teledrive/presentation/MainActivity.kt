@@ -167,6 +167,11 @@ import com.drdisagree.teledrive.presentation.island.IslandSettingsStore
 import com.drdisagree.teledrive.presentation.island.IslandActivity
 import com.drdisagree.teledrive.presentation.island.IslandActivityKind
 import com.drdisagree.teledrive.presentation.island.islandSwipePage
+import com.drdisagree.teledrive.presentation.island.IslandSwipeAction
+import com.drdisagree.teledrive.presentation.island.IslandSwipeZone
+import com.drdisagree.teledrive.presentation.island.IslandTrackSwipeOwnership
+import com.drdisagree.teledrive.presentation.island.islandSwipeAction
+import com.drdisagree.teledrive.presentation.island.islandVideoBoxDp
 import com.drdisagree.teledrive.presentation.island.resolveIsland
 import com.drdisagree.teledrive.presentation.island.IslandColorPickerPanel
 import com.drdisagree.teledrive.presentation.island.IslandExpansion
@@ -1357,10 +1362,17 @@ private fun Modifier.islandBodySwipe(
                 // vc277 DRAG: a move drag from the handle/
                 // header owns this gesture; never also flip
                 // the page or collapse from the same finger.
-                if (kotlin.math.abs(dx) > 90f &&
-                    kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.6f &&
-                    IslandMoveDragOwnership
-                        .swipeAllowed(startMs)
+                if (IslandMoveDragOwnership
+                        .swipeAllowed(startMs) &&
+                    ((kotlin.math.abs(dx) > 90f &&
+                        kotlin.math.abs(dx) >
+                        kotlin.math.abs(dy) * 1.6f) ||
+                        // vc278 (Note 55): swipe-up collapse
+                        // must actually reach the handler; the
+                        // old horizontal-only gate ate it.
+                        (dy < -60f &&
+                            kotlin.math.abs(dy) >
+                            kotlin.math.abs(dx)))
                 ) {
                     currentOnSwipe(dx < 0f, startMs, dx, dy)
                 }
@@ -1508,13 +1520,15 @@ internal fun MiniSeekRow(
 @Composable
 private fun Modifier.islandGestures(
     onTap: () -> Unit,
-    onDragEnd: (dragX: Float, dragY: Float) -> Unit
+    onDragEnd: (dragX: Float, dragY: Float) -> Unit,
+    onDragStart: () -> Unit = {}
 ): Modifier {
     // Callbacks read through rememberUpdatedState: the island
     // recomposes on its 500ms play poll, and a pointerInput keyed
     // on fresh lambdas would restart mid-gesture and eat the tap.
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
     return pointerInput(Unit) {
     coroutineScope {
         launch {
@@ -1528,6 +1542,7 @@ private fun Modifier.islandGestures(
                 onDragStart = {
                     dragX = 0f; dragY = 0f
                     dragStartMs = System.currentTimeMillis()
+                    currentOnDragStart()
                 },
                 onDragEnd = {
                     // vc277 DRAG: a long-press move drag on
@@ -2624,17 +2639,23 @@ internal fun IslandPlayer(
                     .islandGestures(
                         onTap = { islandHaptic(); expanded = true },
                         onDragEnd = { dragX, dragY ->
-                            when {
-                                // vc272 point 7: pill swipe
-                                // switches media<->transfers.
-                                // Track change lives on the
-                                // expanded artwork/title row.
-                                kotlin.math.abs(dragX) > 60f &&
-                                    kotlin.math.abs(dragX) >
-                                    kotlin.math.abs(dragY) ->
-                                    switchIslandPage(dragX < 0f)
-                                dragY < -40f -> controller.hideMiniBar()
-                                dragY > 40f -> expanded = true
+                            // vc278 (Note 55) swipe map: pill
+                            // sideways = media<->transfers,
+                            // up = hide, down = expand. Track
+                            // change lives on the expanded
+                            // artwork/title/video (TRACK zone).
+                            when (islandSwipeAction(
+                                IslandSwipeZone.PILL, dragX, dragY
+                            )) {
+                                IslandSwipeAction.PAGE_FORWARD ->
+                                    switchIslandPage(true)
+                                IslandSwipeAction.PAGE_BACK ->
+                                    switchIslandPage(false)
+                                IslandSwipeAction.HIDE ->
+                                    controller.hideMiniBar()
+                                IslandSwipeAction.EXPAND ->
+                                    expanded = true
+                                else -> Unit
                             }
                         }
                     )
@@ -2764,28 +2785,30 @@ internal fun IslandPlayer(
                     // drags own their gesture (ownership registry). Any
                     // touch re-arms auto-collapse.
                     .islandBodySwipe(
-                        onSwipe = { forward, startMs, _, dy ->
-                            // Swipe up anywhere on the card
-                            // (handle included) collapses. One
-                            // observer only: a second handle
-                            // observer double-switched pages.
-                            if (dy < -60f) {
-                                expanded = false
-                                return@islandBodySwipe
-                            }
-                            // A seek/volume drag during THIS
-                            // swipe must not flip the page; a
-                            // slider touch before it must not
-                            // block a later handle/body swipe.
-                            // vc273 point 6: a slider that
-                            // took this finger-down owns the
-                            // gesture; page swipe only when
-                            // the gesture started outside
-                            // every slider.
-                            if (IslandSliderOwnership
+                        onSwipe = { forward, startMs, dx, dy ->
+                            // vc278 (Note 55) swipe map: card
+                            // body sideways = media<->transfers,
+                            // up = collapse. Slider and track
+                            // (artwork/title/video) gestures own
+                            // their finger-down and never flip
+                            // the page as a side effect.
+                            if (!IslandSliderOwnership
+                                    .bodySwipeAllowed(startMs) ||
+                                !IslandTrackSwipeOwnership
                                     .bodySwipeAllowed(startMs)
                             ) {
-                                switchIslandPage(forward)
+                                return@islandBodySwipe
+                            }
+                            when (islandSwipeAction(
+                                IslandSwipeZone.CARD_BODY, dx, dy
+                            )) {
+                                IslandSwipeAction.PAGE_FORWARD ->
+                                    switchIslandPage(true)
+                                IslandSwipeAction.PAGE_BACK ->
+                                    switchIslandPage(false)
+                                IslandSwipeAction.COLLAPSE ->
+                                    expanded = false
+                                else -> Unit
                             }
                         },
                         onAnyInteraction = {
@@ -2946,13 +2969,22 @@ internal fun IslandPlayer(
                         BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            val videoHeight = minOf(
-                                190.dp, maxWidth / videoAspect
-                            )
-                            val videoWidth = videoHeight * videoAspect
+                            // vc278 (Note 34): compact box that
+                            // scales with card size and fits
+                            // landscape rows without clipping.
+                            val (videoWidthDp, videoHeightDp) =
+                                islandVideoBoxDp(
+                                    maxWidthDp = maxWidth.value,
+                                    aspect = videoAspect,
+                                    scalePercent = islandSettings
+                                        .cardScalePercent,
+                                    compact = islandCompactCard
+                                )
+                            val videoHeight = videoHeightDp.dp
+                            val videoWidth = videoWidthDp.dp
                             Box(
                                 modifier = Modifier
                                     .width(videoWidth)
@@ -2962,10 +2994,29 @@ internal fun IslandPlayer(
                                             .RoundedCornerShape(16.dp)
                                     )
                                     .background(ComposeColor.Black)
-                                    .clickable { returnToFullPlayer() }
+                                    .islandGestures(
+                                        onTap = { returnToFullPlayer() },
+                                        onDragStart = {
+                                            IslandTrackSwipeOwnership
+                                                .trackSwipeDown()
+                                        },
+                                        onDragEnd = { dragX, dragY ->
+                                            when (islandSwipeAction(
+                                                IslandSwipeZone.TRACK,
+                                                dragX, dragY
+                                            )) {
+                                                IslandSwipeAction.NEXT ->
+                                                    controller.requestNext()
+                                                IslandSwipeAction.PREVIOUS ->
+                                                    controller
+                                                        .requestPrevious()
+                                                else -> Unit
+                                            }
+                                        }
+                                    )
                                     .semantics {
                                         contentDescription =
-                                            "Open full player"
+                                            "Open full player. Swipe sideways for next or previous"
                                     }
                                     .testTag("island-video-surface"),
                                 contentAlignment = Alignment.Center
@@ -3045,10 +3096,30 @@ internal fun IslandPlayer(
                                     androidx.compose.foundation.shape
                                         .RoundedCornerShape(16.dp)
                                 )
-                                .clickable { returnToFullPlayer() }
+                                .islandGestures(
+                                    onTap = { returnToFullPlayer() },
+                                    onDragStart = {
+                                        IslandTrackSwipeOwnership
+                                            .trackSwipeDown()
+                                    },
+                                    onDragEnd = { dragX, dragY ->
+                                        // vc278 (Note 55): artwork/
+                                        // title sideways = next/prev.
+                                        when (islandSwipeAction(
+                                            IslandSwipeZone.TRACK,
+                                            dragX, dragY
+                                        )) {
+                                            IslandSwipeAction.NEXT ->
+                                                controller.requestNext()
+                                            IslandSwipeAction.PREVIOUS ->
+                                                controller.requestPrevious()
+                                            else -> Unit
+                                        }
+                                    }
+                                )
                                 .semantics {
                                     contentDescription =
-                                        "Open player. Long-press to stop"
+                                        "Open player. Swipe sideways for next or previous"
                                 }
                                 .testTag("island-title"),
                             verticalAlignment = Alignment.CenterVertically
@@ -3230,7 +3301,16 @@ internal fun IslandPlayer(
                         val islandCanNext = controller.canAdvanceNext()
                         IconButton(
                             onClick = {
-                                controller.requestNext()
+                                val result = controller.requestNext()
+                                if (result != com.drdisagree.teledrive
+                                        .presentation.preview
+                                        .AdvanceRequestResult.ACCEPTED
+                                ) {
+                                    controller.noteAdvanceNotice(
+                                        "Next unavailable here — " +
+                                            "still on this one"
+                                    )
+                                }
                                 playing = parked.isPlaying()
                             },
                             enabled = islandCanNext,
@@ -3257,6 +3337,24 @@ internal fun IslandPlayer(
                                 modifier = Modifier.size(30.dp)
                             )
                         }
+                    }
+                    // vc278 (Notes 7/54): advance that could not
+                    // land says why here; media stays put.
+                    controller.advanceNotice?.let { notice ->
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography
+                                .labelMedium,
+                            color = fg.copy(alpha = 0.85f),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    horizontal = 16.dp,
+                                    vertical = 4.dp
+                                )
+                                .testTag("island-advance-notice")
+                        )
                     }
                     // Compact + customize: panel gets the
                     // height; seek/volume return on close.
@@ -4997,7 +5095,15 @@ internal fun MiniPlayerBar(
             val miniCanNext = controller.canAdvanceNext()
             IconButton(
                 onClick = {
-                    controller.requestNext()
+                    val result = controller.requestNext()
+                    if (result != com.drdisagree.teledrive
+                            .presentation.preview
+                            .AdvanceRequestResult.ACCEPTED
+                    ) {
+                        controller.noteAdvanceNotice(
+                            "Next unavailable here — still on this one"
+                        )
+                    }
                     playing = parked.isPlaying()
                 },
                 enabled = miniCanNext,

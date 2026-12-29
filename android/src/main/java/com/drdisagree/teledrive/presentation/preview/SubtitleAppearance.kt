@@ -3,10 +3,62 @@ package com.drdisagree.teledrive.presentation.preview
 import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.graphics.Typeface
+import android.os.Build
 import android.view.accessibility.CaptioningManager
+import androidx.core.content.res.ResourcesCompat
+import com.drdisagree.teledrive.R
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
+
+/** vc278 (Note 46): bundled Comic Relief (SIL OFL 1.1) behind
+ * the "Casual (Comic)" picker label — the VacuumTube Casual /
+ * Comic Sans look without relying on the device-dependent
+ * Android "casual" mapping. Stored id; remembered like every
+ * other font choice. */
+const val CASUAL_COMIC_FONT_ID: String = "casual-comic"
+
+fun isCasualComicFont(fontFamily: String): Boolean =
+    fontFamily == CASUAL_COMIC_FONT_ID
+
+/** Picker options (stored id to label), one list for the sheet
+ * preview and the real subtitle typeface. */
+fun subtitleFontOptions(): List<Pair<String, String>> = listOf(
+    "sans-serif" to "Sans",
+    "serif" to "Serif",
+    "monospace" to "Mono",
+    CASUAL_COMIC_FONT_ID to "Casual (Comic)",
+    "casual" to "Casual",
+    "cursive" to "Cursive",
+    "sans-serif-condensed" to "Condensed"
+)
+
+/**
+ * Real subtitle typeface for [fontFamily]. Casual (Comic)
+ * resolves the bundled font and, on API 29+, builds an explicit
+ * fallback chain to the system sans so Bangla (and any glyph
+ * Comic Relief lacks) renders clean, never tofu. Older APIs
+ * get the bundled typeface with Android's system fallback.
+ */
+fun subtitleTypeface(context: Context, fontFamily: String): Typeface {
+    if (!isCasualComicFont(fontFamily)) {
+        return Typeface.create(fontFamily, Typeface.NORMAL)
+    }
+    val bundled = runCatching {
+        ResourcesCompat.getFont(context, R.font.casual_comic)
+    }.getOrNull() ?: return Typeface.create("casual", Typeface.NORMAL)
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return bundled
+    return runCatching {
+        val comic = android.graphics.fonts.FontFamily.Builder(
+            android.graphics.fonts.Font.Builder(
+                context.resources, R.font.comic_relief_regular
+            ).build()
+        ).build()
+        Typeface.CustomFallbackBuilder(comic)
+            .setSystemFallback("sans-serif")
+            .build()
+    }.getOrElse { bundled }
+}
 
 data class SubtitleAppearance(
     val useSystemDefaults: Boolean = true,
@@ -104,7 +156,7 @@ fun applySubtitleAppearance(
         foregroundWithOpacity(style.windowColor, style.windowOpacity),
         style.edgeType,
         foregroundWithOpacity(style.edgeColor, style.edgeOpacity),
-        Typeface.create(style.fontFamily, Typeface.NORMAL)
+        subtitleTypeface(context, style.fontFamily)
     )
     subtitleView.setStyle(captionStyle)
     subtitleView.setFractionalTextSize(

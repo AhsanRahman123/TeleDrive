@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- vc278 Note 46: bundled Comic Relief (SIL OFL 1.1, licence in
+     assets/licenses/comic-relief-OFL.txt), the free Comic Sans
+     metric match behind the "Casual (Comic)" subtitle font. -->
+<font-family xmlns:android="http://schemas.android.com/apk/res/android">
+    <font
+        android:fontStyle="normal"
+        android:fontWeight="400"
+        android:font="@font/comic_relief_regular" />
+    <font
+        android:fontStyle="normal"
+        android:fontWeight="700"
+        android:font="@font/comic_relief_bold" />
+</font-family>

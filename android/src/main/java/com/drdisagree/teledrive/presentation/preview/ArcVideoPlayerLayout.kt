@@ -436,8 +436,13 @@ fun ArcVideoControls(
     }
 
     fun seekBy(deltaMs: Long) {
+        // vc278: unknown duration must not clamp a seek to 0.
         val limit = player.duration.coerceAtLeast(0)
-        val target = (player.currentPosition + deltaMs).coerceIn(0L, limit)
+        val target = if (limit > 0L) {
+            (player.currentPosition + deltaMs).coerceIn(0L, limit)
+        } else {
+            (player.currentPosition + deltaMs).coerceAtLeast(0L)
+        }
         pendingSeek = target
         position = target
         player.seekTo(target)
@@ -739,15 +744,25 @@ fun ArcVideoControls(
                     }
                 }
 
-                val shownPosition = scrubTarget?.toLong() ?: position
+                // vc278 (Notes 8/53): unknown-duration contract —
+                // thumb parked at start, seek disabled, remaining
+                // "--:--", never far-right thumb + "-00:00".
+                val seekDisplay = videoSeekDisplay(
+                    positionMs = position,
+                    rawDurationMs = duration,
+                    scrubMs = scrubTarget?.toLong()
+                )
                 // vc238: synchronous pending holder, same tap race
                 // as Arc audio — a tap's finish can run before
                 // recomposition delivers the new scrubTarget.
                 val pendingScrub = remember(player) { PendingScrub() }
                 Slider(
-                    value = scrubTarget ?: position.toFloat(),
-                    onValueChange = { value ->
+                    value = seekDisplay.fraction,
+                    enabled = seekDisplay.enabled,
+                    onValueChange = { fraction ->
                         onInteraction()
+                        val value = fraction *
+                            seekDisplay.durationMs.toFloat()
                         scrubTarget = value
                         pendingScrub.onValueChange(value.toLong())
                     },
@@ -759,7 +774,7 @@ fun ArcVideoControls(
                         }
                         scrubTarget = null
                     },
-                    valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
+                    valueRange = 0f..1f,
                     colors = SliderDefaults.colors(
                         thumbColor = ArcVideoExact.glyph,
                         activeTrackColor = ArcVideoExact.glyph,
@@ -802,14 +817,14 @@ fun ArcVideoControls(
                 )
                 Row(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = formatArcTime(shownPosition),
+                        text = seekDisplay.elapsedLabel,
                         fontSize = ArcVideoExact.timesSp.sp,
                         color = ArcVideoExact.times,
                         style = arcVideoTextShadowStyle()
                     )
                     Spacer(Modifier.weight(1f))
                     Text(
-                        text = "-" + formatArcTime((duration - shownPosition).coerceAtLeast(0)),
+                        text = seekDisplay.remainingLabel,
                         fontSize = ArcVideoExact.timesSp.sp,
                         color = ArcVideoExact.times,
                         style = arcVideoTextShadowStyle()
@@ -907,12 +922,17 @@ fun ArcVideoControls(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
+                            // vc278: buffering is its own ring
+                            // around the glyph; the play/pause
+                            // icon never morphs into a crescent.
                             if (waitingForData) {
                                 CircularProgressIndicator(
                                     color = ArcVideoExact.glyph,
-                                    modifier = Modifier.size(28.dp)
+                                    strokeWidth = 3.dp,
+                                    modifier = Modifier.size(46.dp)
                                 )
-                            } else {
+                            }
+                            run {
                                 ArcShadowIcon(
                                     icon = when {
                                         ended -> Icons.Filled.Replay

@@ -122,6 +122,10 @@ class Vc273VideoAdvanceTest {
         val parked = parkedVideo("vid1", player)
         controller.park(parked, startService = false)
         assertTrue(controller.miniPlayerVisible(toggleOn = true))
+        // vc278 split: pending hides only with a full player on
+        // screen; island-origin advance stays visible (Notes 7/54,
+        // pinned in Vc278VideoTest).
+        controller.noteFullPlayerClaimed("vid1")
         controller.noteAdvanceTransferred(
             player = player,
             fileId = "vid2",
@@ -133,6 +137,7 @@ class Vc273VideoAdvanceTest {
         // Advance landed, page still syncing: no stale pill.
         assertFalse(controller.miniPlayerVisible(toggleOn = true))
         controller.consumePendingPagerTarget()
+        controller.noteFullPlayerGone("vid1")
         assertTrue(controller.miniPlayerVisible(toggleOn = true))
     }
 

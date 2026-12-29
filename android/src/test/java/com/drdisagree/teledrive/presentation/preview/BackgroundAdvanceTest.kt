@@ -480,10 +480,27 @@ class BackgroundAdvanceTest {
     }
 
     @Test
-    fun advanceToNonAudioDropsParkedAndKeepsPendingPager() = runTest {
+    fun advanceToNonAudioFromIslandKeepsParkedAndShowsNotice() = runTest {
+        // vc278 Notes 7/54/84: island Next onto a non-media item must
+        // never make the playing media vanish from the island.
         val controller = BackgroundPlaybackController(scope = this)
         val player = Any()
         var releases = 0
+        controller.park(parked("a", player, released = { releases++ }))
+        controller.noteAdvanceNotAudio(player, pagerIndex = 1, fileId = "v", displayName = "notes.txt")
+        assertEquals(0, releases)
+        assertEquals("a", controller.parked?.fileId)
+        assertNull(controller.pendingPagerFileId)
+        assertTrue(controller.miniPlayerVisible(toggleOn = true))
+        assertTrue(controller.advanceNotice!!.contains("notes.txt"))
+    }
+
+    @Test
+    fun advanceToNonAudioWithFullPlayerDropsParkedAndKeepsPendingPager() = runTest {
+        val controller = BackgroundPlaybackController(scope = this)
+        val player = Any()
+        var releases = 0
+        controller.noteFullPlayerStarted("a")
         controller.park(parked("a", player, released = { releases++ }))
         controller.noteAdvanceNotAudio(player, pagerIndex = 1, fileId = "v")
         assertEquals(1, releases)

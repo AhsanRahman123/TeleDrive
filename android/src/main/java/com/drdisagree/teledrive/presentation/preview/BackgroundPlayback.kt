@@ -106,6 +106,24 @@ object BackgroundPlaybackPolicy {
             (hasActivePlayer && (playWhenReady || isPlaying || isBuffering))
 }
 
+/** vc278 (Notes 7/54): a pending pager target only belongs to
+ * the queue that contains it. A foreign pending target (left by
+ * a dead pager) must be dropped, never freeze queue sync. */
+/** vc278 (Note 85): player-notification tap destination —
+ * inside the player for the live file (audio or video), never
+ * a bare app open. Null only when nothing is playing. */
+internal fun playbackNotificationDestination(
+    fileId: String?
+): String? = fileId?.takeIf { it.isNotBlank() }?.let {
+    com.drdisagree.teledrive.core.common
+        .NotificationDestinations.preview(it)
+}
+
+internal fun pendingPagerBelongsToQueue(
+    pendingFileId: String?,
+    queueFileIds: Set<String>
+): Boolean = pendingFileId != null && pendingFileId in queueFileIds
+
 /**
  * vc258: seam between the controller (host-testable) and the Android
  * media foreground service. Production is
@@ -504,6 +522,7 @@ class BackgroundPlaybackController(
         }
         parked = playback
         miniBarHidden = false
+        advanceNotice = null
         attachEndedWatcher(playback)
         startGuard(playback)
         // vc258: parking implies the toggle was ON; make sure the
@@ -585,8 +604,11 @@ class BackgroundPlaybackController(
         BackgroundPlaybackPolicy.miniPlayerVisible(
             toggleOn = toggleOn,
             hasParkedPlayback = parked != null,
-            fullPlayerOnScreen = fullPlayerFileId != null ||
-                pendingPagerFileId != null
+            // vc278 (Notes 7/54): pending only hides the island
+            // while a full player is on screen to consume it.
+            // An island-origin advance has no pager; hiding the
+            // island there vanished playing media (10:21).
+            fullPlayerOnScreen = fullPlayerFileId != null
         )
 
     // ---- vc260 slice D: controller-owned queue advance ----
@@ -609,6 +631,21 @@ class BackgroundPlaybackController(
      */
     var advancePending: Boolean by mutableStateOf(false)
         private set
+
+    /**
+     * vc278 (Notes 7/54): plain words for the island when an
+     * advance cannot land (next is not playable here, resolve
+     * timed out, failed, end of queue). The media stays; this
+     * is shown in the card instead of the island vanishing or
+     * a dead pressable button. Cleared on a landed transfer,
+     * a new park, or stop.
+     */
+    var advanceNotice: String? by mutableStateOf(null)
+        private set
+
+    fun noteAdvanceNotice(text: String?) {
+        advanceNotice = text
+    }
 
     /**
      * The pager page the advance moved playback to while the preview
@@ -722,13 +759,27 @@ class BackgroundPlaybackController(
     /** Whether a queue handler is registered (notification actions). */
     val hasAdvanceHandler: Boolean get() = advanceHandler != null
 
-    fun canAdvanceNext(): Boolean =
-        currentIdentity(audioOnly = false) != null &&
-            advanceHandler?.hasNext?.invoke() == true
+    // vc278 (Note 7): can-advance mirrors the request guards —
+    // live identity inside the handler queue and no advance
+    // already in flight — so a pressable button never returns
+    // a silent IGNORED/ALREADY_PENDING.
+    fun canAdvanceNext(): Boolean {
+        val handler = advanceHandler ?: return false
+        val identity = currentIdentity(audioOnly = false)?.first
+            ?: return false
+        return !advancePending &&
+            identity.first in handler.queueFileIds &&
+            handler.hasNext()
+    }
 
-    fun canAdvancePrevious(): Boolean =
-        currentIdentity(audioOnly = false) != null &&
-            advanceHandler?.hasPrevious?.invoke() == true
+    fun canAdvancePrevious(): Boolean {
+        val handler = advanceHandler ?: return false
+        val identity = currentIdentity(audioOnly = false)?.first
+            ?: return false
+        return !advancePending &&
+            identity.first in handler.queueFileIds &&
+            handler.hasPrevious()
+    }
 
     /**
      * The live playback identity: (fileId, player, ended) + isAudio.
@@ -855,6 +906,23 @@ class BackgroundPlaybackController(
         val job = guardScope.launch {
             try {
                 val outcome = handler.advance(direction)
+                // vc278: a manual advance that cannot land says
+                // so in the island; media never just vanishes.
+                if (direction != AdvanceDirection.FINISHED) {
+                    advanceNotice = when (outcome) {
+                        AdvanceOutcome.ADVANCED,
+                        AdvanceOutcome.RESTARTED -> null
+                        AdvanceOutcome.NO_TARGET ->
+                            if (direction == AdvanceDirection.NEXT) {
+                                "End of queue — nothing after this"
+                            } else {
+                                "Start of queue — nothing before this"
+                            }
+                        AdvanceOutcome.NOT_AUDIO -> advanceNotice
+                        AdvanceOutcome.FAILED -> advanceNotice
+                            ?: "That one could not load — still here"
+                    }
+                }
                 if (outcome == AdvanceOutcome.ADVANCED) {
                     // Identity moved to the next track; its own end
                     // is a new episode.
@@ -979,8 +1047,17 @@ class BackgroundPlaybackController(
             )
             active?.let { attachEndedWatcher(it) }
         }
-        pendingPagerIndex = pagerIndex
-        pendingPagerFileId = fileId
+        // vc278: pending is a pager-sync note; with no full
+        // player (island advance) there is no pager to sync and
+        // a pending target only hid the island forever.
+        if (fullPlayerFileId != null) {
+            pendingPagerIndex = pagerIndex
+            pendingPagerFileId = fileId
+        } else {
+            pendingPagerIndex = null
+            pendingPagerFileId = null
+        }
+        advanceNotice = null
     }
 
     /**
@@ -989,7 +1066,21 @@ class BackgroundPlaybackController(
      * sync, and the parked record is dropped — released only when no
      * full player still owns the player.
      */
-    fun noteAdvanceNotAudio(player: Any, pagerIndex: Int, fileId: String) {
+    fun noteAdvanceNotAudio(
+        player: Any,
+        pagerIndex: Int,
+        fileId: String,
+        displayName: String = fileId
+    ) {
+        if (fullPlayerFileId == null) {
+            // vc278 (Notes 7/54): island-origin advance onto a
+            // non-playable item keeps the current media playing
+            // and says why, instead of killing playback and
+            // flipping the island to transfers-empty.
+            advanceNotice =
+                "Next is $displayName — open it in the player"
+            return
+        }
         pendingPagerIndex = pagerIndex
         pendingPagerFileId = fileId
         val current = parked
@@ -1010,6 +1101,12 @@ class BackgroundPlaybackController(
      * surface instead of the advance hanging forever.
      */
     fun noteAdvanceResolveTimedOut(pagerIndex: Int, fileId: String) {
+        if (fullPlayerFileId == null) {
+            // Island advance: keep current media + island, say so.
+            advanceNotice =
+                "Next took too long to load — still here"
+            return
+        }
         pendingPagerIndex = pagerIndex
         pendingPagerFileId = fileId
     }

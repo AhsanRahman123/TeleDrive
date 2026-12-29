@@ -21,6 +21,7 @@ import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.draw.clip
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
@@ -653,6 +654,20 @@ fun MediaPlayer(
     }
     var playing by remember(player) { mutableStateOf(player?.isPlaying == true) }
     var sized by remember(player) { mutableStateOf((player?.videoSize?.width ?: 0) > 0) }
+    // vc278 (Notes 8/53): poster holds until the first frame
+    // renders for this file, not until video size arrives.
+    // A reclaimed already-READY player has a frame; a fresh
+    // streamed resume does not, however deep the position.
+    var firstFrameRendered by remember(player, fileId) {
+        mutableStateOf(
+            player?.playbackState == Player.STATE_READY
+        )
+    }
+    var endedState by remember(player, fileId) {
+        mutableStateOf(
+            player?.playbackState == Player.STATE_ENDED
+        )
+    }
     // vc203 Note 10: the selected video track's rotation metadata
     // (Format.rotationDegrees, fed from onTracksChanged below).
     // VideoSize carries no usable rotation in Media3 1.11 — its
@@ -751,6 +766,7 @@ fun MediaPlayer(
         if (player == null) return@DisposableEffect onDispose { }
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                endedState = playbackState == Player.STATE_ENDED
                 if (playbackState == Player.STATE_READY) resumeReady = true
                 buffering = playerShowsBuffering(
                     playbackBuffering = playbackState == Player.STATE_BUFFERING,
@@ -857,6 +873,7 @@ fun MediaPlayer(
             }
 
             override fun onRenderedFirstFrame() {
+                firstFrameRendered = true
                 firstFrameWatchdog.onFirstFrame()
                 SafeLog.w(
                     PlayerPlaybackLog.TAG,
@@ -1492,11 +1509,27 @@ fun MediaPlayer(
             )
             }
         }
-        if (!audioOnly && !sized) {
+        // vc278: poster (crossfading out) until first frame /
+        // on ENDED, with plain loading words — never a pure
+        // black hold while streaming works. Streaming/decoder
+        // paths untouched; this is state-to-UI only.
+        AnimatedVisibility(
+            visible = !audioOnly && videoPosterVisible(
+                sized = sized,
+                firstFrameRendered = firstFrameRendered,
+                ended = endedState,
+                failed = decoderFailed || playbackFailed ||
+                    noMain10Decoder
+            ),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.matchParentSize()
+        ) {
             Box(
                 modifier = Modifier
-                    .matchParentSize()
-                    .background(stageColor)
+                    .fillMaxSize()
+                    .background(stageColor),
+                contentAlignment = Alignment.Center
             ) {
                 AsyncImage(
                     model = ThumbnailModel(fileId),
@@ -1504,6 +1537,36 @@ fun MediaPlayer(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                 )
+                if (!endedState) {
+                    Column(
+                        horizontalAlignment =
+                            Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clip(
+                                androidx.compose.foundation.shape
+                                    .RoundedCornerShape(50.dp)
+                            )
+                            .background(
+                                ComposeColor.Black.copy(alpha = 0.55f)
+                            )
+                            .padding(
+                                horizontal = 18.dp, vertical = 10.dp
+                            )
+                    ) {
+                        androidx.compose.material3
+                            .CircularProgressIndicator(
+                                color = ComposeColor.White,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        Text(
+                            text = "Loading video\u2026",
+                            color = ComposeColor.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
+                    }
+                }
             }
         }
         if (decoderFailed || playbackFailed || noMain10Decoder) {

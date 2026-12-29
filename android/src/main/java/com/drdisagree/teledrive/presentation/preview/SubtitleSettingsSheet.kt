@@ -33,7 +33,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.drdisagree.teledrive.R
 import kotlin.math.roundToInt
 
 private data class SubtitleColorOption(val label: String, val value: Int)
@@ -50,14 +54,29 @@ private val subtitleColors = listOf(
     SubtitleColorOption("Black", AndroidColor.BLACK)
 )
 
-private val subtitleFonts = listOf(
-    "sans-serif" to "Sans",
-    "serif" to "Serif",
-    "monospace" to "Mono",
-    "casual" to "Casual",
-    "cursive" to "Cursive",
-    "sans-serif-condensed" to "Condensed"
-)
+/** vc278 (Note 46): one options list shared with the real
+ * subtitle typeface, incl. bundled Casual (Comic). */
+private val subtitleFonts: List<Pair<String, String>>
+    get() = subtitleFontOptions()
+
+/** Compose preview family matching the real subtitle font:
+ * Casual (Comic) previews in the bundled Comic Relief itself,
+ * so preview and rendered subtitles are identical. */
+@Composable
+private fun subtitlePreviewFamily(fontFamily: String): FontFamily =
+    when {
+        isCasualComicFont(fontFamily) -> FontFamily(
+            Font(R.font.comic_relief_regular),
+            Font(
+                R.font.comic_relief_bold,
+                androidx.compose.ui.text.font.FontWeight.Bold
+            )
+        )
+        fontFamily == "serif" -> FontFamily.Serif
+        fontFamily == "monospace" -> FontFamily.Monospace
+        fontFamily == "cursive" -> FontFamily.Cursive
+        else -> FontFamily.SansSerif
+    }
 
 private val subtitleEdges = listOf(
     0 to "None",
@@ -165,9 +184,35 @@ fun SubtitleSettingsSheet(
                         FilterChip(
                             selected = current.fontFamily == family,
                             onClick = { onAppearanceChange(current.copy(fontFamily = family)) },
-                            label = { Text(label) }
+                            label = {
+                                Text(
+                                    label,
+                                    fontFamily = subtitlePreviewFamily(family)
+                                )
+                            }
                         )
                     }
+                }
+                // Live preview in the chosen font, English +
+                // Bangla (fallback must stay clean, no tofu).
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            ComposeColor.Black.copy(alpha = 0.85f),
+                            androidx.compose.foundation.shape
+                                .RoundedCornerShape(12.dp)
+                        )
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = "Subtitle preview · সাবটাইটেল",
+                        fontFamily = subtitlePreviewFamily(
+                            current.fontFamily
+                        ),
+                        fontSize = (18f * current.textScale).sp,
+                        color = ComposeColor.White
+                    )
                 }
 
                 ColorPalette(
