@@ -1,0 +1,126 @@
+package com.drdisagree.teledrive.core.telegram
+
+/** Network kinds the app declares to TDLib via setNetworkType. */
+enum class DeclaredNetworkKind {
+    WIFI,
+    MOBILE,
+    OTHER,
+    NONE
+}
+
+/** What one network observation should do about declaring. */
+sealed interface NetworkDeclarationDecision {
+
+    /** Declare to TDLib now (forces every connection to reopen). */
+    data object Declare : NetworkDeclarationDecision
+
+    /** Same as already declared; declare nothing. */
+    data object Suppress : NetworkDeclarationDecision
+
+    /** A change is settling; re-observe after [remainingMs]. */
+    data class Wait(val remainingMs: Long) : NetworkDeclarationDecision
+}
+
+/**
+ * vc277 (vc276 upload FAIL, Note 49): when may the app call
+ * TDLib setNetworkType?
+ *
+ * Calling it forces ALL TDLib connections to reopen
+ * (core.telegram.org setNetworkType), which kills in-flight
+ * upload parts. vc276 declared on every computed class flip
+ * from an all-networks callback, so a transient
+ * wifi -> none -> wifi flip mid-upload reopened connections
+ * twice and compounded Telegram's FLOOD_PREMIUM_WAIT part
+ * waits into wait-burst-wait.
+ *
+ * This policy declares only a change that stays true for
+ * [SETTLE_MS]: the first declaration is immediate (start),
+ * a sustained switch (including same type on a new network,
+ * which TDLib still wants declared) declares once after
+ * settling, and a flip that returns inside the window
+ * declares nothing at all. Capability churn on the declared
+ * network is always suppressed.
+ */
+class NetworkTypeDeclarationPolicy {
+
+    private var declaredKind: DeclaredNetworkKind? = null
+    private var declaredKey: String? = null
+    private var candidateKind: DeclaredNetworkKind? = null
+    private var candidateKey: String? = null
+    private var candidateSinceMs: Long = 0L
+
+    @Synchronized
+    fun observe(
+        kind: DeclaredNetworkKind,
+        networkKey: String?,
+        nowMs: Long
+    ): NetworkDeclarationDecision {
+        if (declaredKind == null) {
+            // Start: declare once, immediately.
+            markDeclared(kind, networkKey)
+            return NetworkDeclarationDecision.Declare
+        }
+        if (kind == declaredKind && networkKey == declaredKey) {
+            clearCandidate()
+            return NetworkDeclarationDecision.Suppress
+        }
+        if (kind != candidateKind || networkKey != candidateKey) {
+            candidateKind = kind
+            candidateKey = networkKey
+            candidateSinceMs = nowMs
+            return NetworkDeclarationDecision.Wait(SETTLE_MS)
+        }
+        val settledForMs = nowMs - candidateSinceMs
+        if (settledForMs < SETTLE_MS) {
+            return NetworkDeclarationDecision.Wait(SETTLE_MS - settledForMs)
+        }
+        markDeclared(kind, networkKey)
+        return NetworkDeclarationDecision.Declare
+    }
+
+    /**
+     * A forced declaration (start, proxy change): the caller
+     * wants connections reopened through the new route even
+     * if the type is unchanged. Records the declaration so
+     * the callback stays quiet until a real settled change.
+     */
+    @Synchronized
+    fun declareNow(kind: DeclaredNetworkKind, networkKey: String?) {
+        markDeclared(kind, networkKey)
+    }
+
+    /**
+     * The declaration failed to reach TDLib: forget it, so
+     * the next observation declares immediately instead of
+     * suppressing a type TDLib never heard.
+     */
+    @Synchronized
+    fun reset() {
+        declaredKind = null
+        declaredKey = null
+        clearCandidate()
+    }
+
+    private fun markDeclared(kind: DeclaredNetworkKind, networkKey: String?) {
+        declaredKind = kind
+        declaredKey = networkKey
+        clearCandidate()
+    }
+
+    private fun clearCandidate() {
+        candidateKind = null
+        candidateKey = null
+        candidateSinceMs = 0L
+    }
+
+    companion object {
+        /**
+         * How long a network change must stay true before it
+         * is declared. Long enough to swallow the
+         * none/other blips Android reports while the default
+         * network hands over, short enough that a real
+         * wifi/mobile switch still reconnects promptly.
+         */
+        const val SETTLE_MS: Long = 1_500L
+    }
+}
