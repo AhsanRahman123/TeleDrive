@@ -374,35 +374,69 @@ class TransferExecutor(
         fileDao.setBackupState(entity.id, BackupState.UPLOADING)
         checkControl(transfer.id)
 
-        // vc276 (Note 49): preparation above (hash, thumbnail,
-        // icon, manifest) held no byte slot. Only the byte
-        // phase passes the admission gate: at most
-        // UploadByteGate.MAX_BYTE_SLOTS large uploads move
-        // bytes at once, small files overtake up to the user's
-        // concurrency, running uploads are never preempted.
-        val bytePermit = UploadByteGate.shared.acquire(
-            sizeBytes = uploadSize,
-            userMax = prefs.transferConcurrency
-        ) { checkControl(transfer.id) }
+        // vc276 (Note 49): all preparation above (hash,
+        // thumbnail, icon, manifest) held no byte slot, and
+        // single-file encryption staging is preparation too:
+        // sealing a whole file inside the gate would park a
+        // byte slot with zero network movement and delay the
+        // first byte. Split files still stage one 512 MiB
+        // part at a time inside PartUploader (named limit).
+        val splits = splitsIntoParts(entity, sourceFile, encrypt)
+        var stagingFile: File? = null
+        val (preparedUploadPath, preparedUploadName) =
+            if (encrypt && !splits) {
+                val staging = File(stagingDir(), "${entity.id}.tde")
+                val key = wrappedKeyRepository
+                    .getOrCreate(CryptoKeys.CONTENT)
+                sourceFile.inputStream().use { input ->
+                    staging.outputStream().buffered().use { output ->
+                        streamCrypto.encryptStream(key, input, output)
+                    }
+                }
+                stagingFile = staging
+                staging.absolutePath to "${entity.id}.tde"
+            } else {
+                sourceFile.absolutePath to entity.name
+            }
+        checkControl(transfer.id)
+
+        // Only the byte phase passes the admission gate: at
+        // most UploadByteGate.MAX_BYTE_SLOTS large uploads
+        // move bytes at once, small files overtake up to the
+        // user's concurrency, running uploads are never
+        // preempted. The gate caps in-flight files, never
+        // bytes per second.
         return try {
-            executeUploadBytes(
-                transfer = transfer,
-                entity = entity,
-                localPath = localPath,
-                sourceFile = sourceFile,
-                chatId = chatId,
-                manifest = manifest,
-                encrypt = encrypt,
-                contentHash = contentHash,
-                supersededMessageId = supersededMessageId,
-                previewPath = previewPath,
-                rawIconPath = rawIconPath,
-                iconFileId = iconFileId,
-                caption = caption,
-                uploadSize = uploadSize
-            )
+            val bytePermit = UploadByteGate.shared.acquire(
+                sizeBytes = uploadSize,
+                userMax = prefs.transferConcurrency
+            ) { checkControl(transfer.id) }
+            try {
+                executeUploadBytes(
+                    transfer = transfer,
+                    entity = entity,
+                    localPath = localPath,
+                    sourceFile = sourceFile,
+                    chatId = chatId,
+                    manifest = manifest,
+                    encrypt = encrypt,
+                    contentHash = contentHash,
+                    supersededMessageId = supersededMessageId,
+                    previewPath = previewPath,
+                    rawIconPath = rawIconPath,
+                    iconFileId = iconFileId,
+                    caption = caption,
+                    uploadSize = uploadSize,
+                    splits = splits,
+                    preparedUploadPath = preparedUploadPath,
+                    preparedUploadName = preparedUploadName
+                )
+            } finally {
+                bytePermit.release()
+            }
         } finally {
-            bytePermit.release()
+            stagingFile?.delete()
+            rawIconPath?.let { File(it).delete() }
         }
     }
 
@@ -421,9 +455,12 @@ class TransferExecutor(
         rawIconPath: String?,
         iconFileId: String?,
         caption: String,
-        uploadSize: Long
+        uploadSize: Long,
+        splits: Boolean,
+        preparedUploadPath: String,
+        preparedUploadName: String
     ): TransferOutcome {
-        if (splitsIntoParts(entity, sourceFile, encrypt)) {
+        if (splits) {
             try {
                 val result = uploadInParts(
                     transfer = transfer,
@@ -447,20 +484,9 @@ class TransferExecutor(
         }
 
         checkControl(transfer.id)
-        var stagingFile: File? = null
-        val (uploadPath, uploadName) = if (encrypt) {
-            val staging = File(stagingDir(), "${entity.id}.tde")
-            val key = wrappedKeyRepository.getOrCreate(CryptoKeys.CONTENT)
-            sourceFile.inputStream().use { input ->
-                staging.outputStream().buffered().use { output ->
-                    streamCrypto.encryptStream(key, input, output)
-                }
-            }
-            stagingFile = staging
-            staging.absolutePath to "${entity.id}.tde"
-        } else {
-            sourceFile.absolutePath to entity.name
-        }
+        // Encryption staging already happened before the gate.
+        val uploadPath = preparedUploadPath
+        val uploadName = preparedUploadName
 
         val ticker = ProgressTicker()
         val writeGate = ProgressWriteGate()
@@ -673,7 +699,8 @@ class TransferExecutor(
             fileDao.setBackupStateIfLocalOnly(entity.id, BackupState.FAILED)
             TransferOutcome.Failed(e.message, e.retryAfterSeconds)
         } finally {
-            stagingFile?.delete()
+            // Staging cleanup is owned by executeUploadBody,
+            // which created it before the byte gate.
             rawIconPath?.let { File(it).delete() }
         }
     }

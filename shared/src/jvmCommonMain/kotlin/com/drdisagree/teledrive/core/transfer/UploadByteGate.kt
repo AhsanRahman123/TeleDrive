@@ -12,9 +12,11 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Preparation (hash, thumbnail, icon, staging) runs in the
  * drainer's claimed slots without holding a byte slot. Only
  * the byte phase passes this gate, capped at [byteCap] large
- * uploads moving at once — enough to saturate the network
- * through TDLib's own per-file parallelism without six files
- * oversubscribing it into wait-burst-wait. A small file may
+ * uploads moving at once. The cap is an in-flight count, never
+ * a byte-rate limit: three preliminary files give TDLib's own
+ * per-file part parallelism headroom to saturate Pranto's
+ * 10–11 MB/s network class without six files oversubscribing
+ * it into wait-burst-wait. A small file may
  * overtake up to the user's own concurrency maximum, so it
  * finishes in seconds beside a running big file; a running
  * upload is never preempted, so the big file's movement stays
@@ -114,7 +116,7 @@ class UploadByteGate {
         val shared: UploadByteGate = UploadByteGate()
 
         /** Large uploads moving bytes at once, at most. */
-        const val MAX_BYTE_SLOTS: Int = 2
+        const val MAX_BYTE_SLOTS: Int = 3
 
         /** At or below this, a file may overtake the byte cap. */
         const val SMALL_FILE_BYTES: Long = 10L * 1024 * 1024
@@ -122,13 +124,12 @@ class UploadByteGate {
         private const val CONTROL_POLL_MS: Long = 250L
 
         fun byteCap(userMax: Int): Int =
-            // Reserve one of the user's slots for a small file
-            // to overtake beside a running big file. At user
-            // max 1 the single slot is necessarily the big file;
-            // at max 2 only one large file moves bytes, leaving
-            // the second slot for small files; from max 3 up,
-            // two large files may move together.
-            (userMax - 1).coerceIn(1, MAX_BYTE_SLOTS)
+            // Respect the user's own maximum exactly at low
+            // settings: max 1 is serial by their choice, max 2
+            // lets both claimed large files move, and from max
+            // 4 up the large-file cap leaves room for small
+            // files to overtake beside them.
+            userMax.coerceIn(1, MAX_BYTE_SLOTS)
 
         fun canAdmit(
             active: Int,

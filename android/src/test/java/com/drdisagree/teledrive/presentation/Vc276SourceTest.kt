@@ -88,6 +88,32 @@ class Vc276SourceTest {
         assertTrue(folderState.contains("uploadInternalDocument"))
     }
 
+    // Speed target (Pranto 2026-12-29): his network uploads
+    // in the 10–11 MB/s class; no 1 MB/s-class limit may be
+    // baked in. Admission caps in-flight large files at 3,
+    // never bytes per second, and single-file encryption
+    // staging happens before a byte slot is taken.
+    @Test
+    fun t1SpeedTargetNoBakedRateCap() {
+        val gate = source(
+            "shared/src/jvmCommonMain/kotlin/com/drdisagree/" +
+                "teledrive/core/transfer/UploadByteGate.kt"
+        )
+        assertTrue(gate.contains("MAX_BYTE_SLOTS: Int = 3"))
+        assertTrue(gate.contains("10–11 MB/s"))
+        assertFalse(gate.contains("bytesPerSecond"))
+        val executor = source(
+            "shared/src/jvmCommonMain/kotlin/com/drdisagree/" +
+                "teledrive/core/transfer/TransferExecutor.kt"
+        )
+        assertTrue(
+            executor.indexOf("streamCrypto.encryptStream") <
+                executor.indexOf("UploadByteGate.shared.acquire")
+        )
+        val tdlib = main("core/telegram/TdLibTelegramClient.kt")
+        assertFalse(tdlib.contains("SetOption"))
+    }
+
     // T1: progress delivery is conflated latest-bytes, the
     // upload session logs Telegram's speed limit, and the
     // network type is declared at start/on change.
