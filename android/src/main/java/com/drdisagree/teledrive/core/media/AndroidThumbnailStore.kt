@@ -45,7 +45,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.onJoin
+import kotlinx.coroutines.selects.onJoin
 import kotlinx.coroutines.coroutineScope
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -286,7 +286,7 @@ class AndroidThumbnailStore(
                 val now = System.currentTimeMillis()
                 val ready = thumbnailJobDao.nextReady(
                     workerCount * 4, now, MAX_BACKGROUND_ATTEMPTS
-                ).filter { it.fileId !in activeWorkers }
+                ).filter { !activeWorkers.containsKey(it.fileId) }
                 if (ready.isEmpty() && activeWorkers.isEmpty()) {
                     val nextAttemptAt =
                         thumbnailJobDao.nextQueuedAt(MAX_BACKGROUND_ATTEMPTS)
