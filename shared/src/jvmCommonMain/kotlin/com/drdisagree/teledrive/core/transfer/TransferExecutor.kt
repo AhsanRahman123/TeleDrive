@@ -420,7 +420,7 @@ class TransferExecutor(
         transferDao.setStage(
             transfer.id, TransferStage.WAITING_SLOT, preparedAtMs
         )
-        SafeLog.d(
+        SafeLog.w(
             "TransferDiagnostics",
             "UPLOAD_PREPARED transferId=${transfer.id} " +
                 "preparationMs=${preparedAtMs - preparationStartedAtMs} " +
@@ -432,7 +432,7 @@ class TransferExecutor(
                 userMax = prefs.transferConcurrency
             ) { checkControl(transfer.id) }
             val slotAdmittedAtMs = System.currentTimeMillis()
-            SafeLog.d(
+            SafeLog.w(
                 "TransferDiagnostics",
                 "UPLOAD_SLOT_ADMITTED transferId=${transfer.id} " +
                     "slotWaitMs=${slotAdmittedAtMs - preparedAtMs} " +
@@ -527,7 +527,6 @@ class TransferExecutor(
         val stallWatchdog = StallWatchdog()
         var tickerStarted = false
         var lastControlCheckAt = 0L
-        var lastProgressEventAt = 0L
         var lastWaitReason: UploadWaitReason? = null
         var stageIsWaiting = false
         var stageIsFinishing = false
@@ -597,27 +596,34 @@ class TransferExecutor(
                     }
                     is TelegramUploadEvent.Progress -> {
                         val now = System.currentTimeMillis()
-                        // vc276: timed byte-movement record. A
-                        // gap over 3 s between progress events
-                        // is logged with its length, so a stall
-                        // on device is measurable, not guessed.
-                        if (lastProgressEventAt > 0L &&
-                            now - lastProgressEventAt > 3_000L
-                        ) {
-                            SafeLog.d(
+                        // vc278 (Note 83): gap evidence at
+                        // warning level, so it reaches the
+                        // exported log without debug logging
+                        // having been on (SafeLog.d did not).
+                        // The recorder measures between byte
+                        // increases and stamps the newest
+                        // Telegram signal's age beside the gap,
+                        // so blame is checkable per pause.
+                        UploadEvidenceRecorder.shared.recordProgress(
+                            transfer.id, event.transferredBytes, now
+                        )?.let { gap ->
+                            SafeLog.w(
                                 "TransferDiagnostics",
                                 "UPLOAD_GAP transferId=${transfer.id} " +
-                                    "gapMs=${now - lastProgressEventAt} " +
+                                    "gapMs=${gap.gapMs} " +
                                     "bytes=${event.transferredBytes} " +
-                                    "total=$uploadSize"
+                                    "total=$uploadSize " +
+                                    "lastUploadSignalAgeMs=" +
+                                    "${gap.lastUploadSignalAgeMs ?: "never"} " +
+                                    "networkDeclarations=" +
+                                    "${gap.networkDeclarations}"
                             )
                         }
-                        lastProgressEventAt = now
                         if (!firstByteLogged &&
                             event.transferredBytes > 0L
                         ) {
                             firstByteLogged = true
-                            SafeLog.d(
+                            SafeLog.w(
                                 "TransferDiagnostics",
                                 "UPLOAD_FIRST_BYTE " +
                                     "transferId=${transfer.id} " +
@@ -732,6 +738,16 @@ class TransferExecutor(
                             }
                         releaseLocalCopy(transfer.type, entity, localPath, contentHash)
                         transferDao.setCompleted(transfer.id, System.currentTimeMillis())
+                        // vc278: one exportable evidence summary
+                        // per finished upload (signals, gaps,
+                        // peak vs average), then drop the track.
+                        SafeLog.w(
+                            "TransferDiagnostics",
+                            "UPLOAD_DONE transferId=${transfer.id} " +
+                                UploadEvidenceRecorder.shared.snapshot()
+                                    .summaryLine(System.currentTimeMillis())
+                        )
+                        UploadEvidenceRecorder.shared.forget(transfer.id)
                         outcome = TransferOutcome.Completed
                     }
                 }
@@ -822,11 +838,26 @@ class TransferExecutor(
                     when (event) {
                         is PartUploadEvent.Progress -> {
                             val now = System.currentTimeMillis()
+                            UploadEvidenceRecorder.shared.recordProgress(
+                                transfer.id, event.transferredBytes, now
+                            )?.let { gap ->
+                                SafeLog.w(
+                                    "TransferDiagnostics",
+                                    "UPLOAD_GAP transferId=${transfer.id} " +
+                                        "gapMs=${gap.gapMs} " +
+                                        "bytes=${event.transferredBytes} " +
+                                        "total=${entity.sizeBytes} parts=true " +
+                                        "lastUploadSignalAgeMs=" +
+                                        "${gap.lastUploadSignalAgeMs ?: "never"} " +
+                                        "networkDeclarations=" +
+                                        "${gap.networkDeclarations}"
+                                )
+                            }
                             if (!firstByteLogged &&
                                 event.transferredBytes > 0L
                             ) {
                                 firstByteLogged = true
-                                SafeLog.d(
+                                SafeLog.w(
                                     "TransferDiagnostics",
                                     "UPLOAD_FIRST_BYTE " +
                                         "transferId=${transfer.id} " +

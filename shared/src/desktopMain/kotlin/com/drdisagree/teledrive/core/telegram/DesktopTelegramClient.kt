@@ -140,9 +140,14 @@ class DesktopTelegramClient(
 
     private fun handleUpdate(generation: Int, update: TdApi.Object) {
         if (update is TdApi.UpdateSpeedLimitNotification) {
+            val receivedAtMs = System.currentTimeMillis()
+            val signalCount = com.drdisagree.teledrive.core.transfer
+                .UploadEvidenceRecorder.shared
+                .recordSignal(update.isUpload, receivedAtMs)
             val notice = SpeedLimitNotice(
                 isUpload = update.isUpload,
-                receivedAtMs = System.currentTimeMillis()
+                receivedAtMs = receivedAtMs,
+                signalCount = signalCount
             )
             _speedLimitNotifications.value = notice
             speedLimitExpiryJob?.cancel()
@@ -156,8 +161,43 @@ class DesktopTelegramClient(
                 "TransferDiagnostics",
                 "TELEGRAM_SPEED_LIMIT direction=" +
                     (if (update.isUpload) "UPLOAD" else "DOWNLOAD") +
-                    " atMs=${notice.receivedAtMs}"
+                    " atMs=${notice.receivedAtMs}" +
+                    " signalCount=$signalCount"
             )
+            // vc278 parity with Android: read the read-only
+            // speedup option so the banner magnitude is
+            // TDLib's number on both platforms.
+            scope.launch {
+                val optionName = if (update.isUpload) {
+                    "premium_upload_speedup"
+                } else {
+                    "premium_download_speedup"
+                }
+                val speedup = runCatching {
+                    send<TdApi.OptionValue>(TdApi.GetOption(optionName))
+                }.getOrNull()
+                val speedupValue = (speedup as? TdApi.OptionValueInteger)
+                    ?.value
+                com.drdisagree.teledrive.core.transfer
+                    .UploadEvidenceRecorder.shared
+                    .recordSpeedup(update.isUpload, speedupValue)
+                if (speedupValue != null &&
+                    _speedLimitNotifications.value?.receivedAtMs ==
+                    notice.receivedAtMs
+                ) {
+                    _speedLimitNotifications.value =
+                        notice.copy(premiumSpeedup = speedupValue)
+                }
+                SafeLog.w(
+                    "TransferDiagnostics",
+                    "TELEGRAM_SPEED_LIMIT_SPEEDUP option=$optionName" +
+                        " value=${speedupValue ?: "unknown"} " +
+                        com.drdisagree.teledrive.core.transfer
+                            .UploadEvidenceRecorder.shared
+                            .snapshot()
+                            .summaryLine(System.currentTimeMillis())
+                )
+            }
         }
         if (update is TdApi.UpdateMessageSendSucceeded) {
             ownWrites.wroteCaption(update.message.id, update.message.content.captionText().orEmpty())

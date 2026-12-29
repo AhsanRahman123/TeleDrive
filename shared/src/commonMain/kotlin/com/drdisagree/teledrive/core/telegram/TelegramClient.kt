@@ -37,7 +37,11 @@ data class TelegramDocumentCopyResult(
  */
 data class SpeedLimitNotice(
     val isUpload: Boolean,
-    val receivedAtMs: Long
+    val receivedAtMs: Long,
+    /** Signals in this direction this session, including this one (vc278). */
+    val signalCount: Int = 1,
+    /** Read-only premium_*_speedup option value, once TDLib answers. */
+    val premiumSpeedup: Long? = null
 ) {
     fun isFresh(nowMs: Long): Boolean =
         nowMs - receivedAtMs in 0 until TTL_MS

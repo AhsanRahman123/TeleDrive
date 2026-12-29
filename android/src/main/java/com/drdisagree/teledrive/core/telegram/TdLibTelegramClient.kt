@@ -41,7 +41,6 @@ import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onSubscription
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -170,9 +169,14 @@ class TdLibTelegramClient(
             // frozen byte pattern; the app cannot remove the
             // wait, only avoid compounding it and report it
             // truthfully while it is fresh.
+            val receivedAtMs = System.currentTimeMillis()
+            val signalCount = com.drdisagree.teledrive.core.transfer
+                .UploadEvidenceRecorder.shared
+                .recordSignal(update.isUpload, receivedAtMs)
             val notice = SpeedLimitNotice(
                 isUpload = update.isUpload,
-                receivedAtMs = System.currentTimeMillis()
+                receivedAtMs = receivedAtMs,
+                signalCount = signalCount
             )
             _speedLimitNotifications.value = notice
             speedLimitExpiryJob?.cancel()
@@ -203,6 +207,20 @@ class TdLibTelegramClient(
                 val speedup = runCatching {
                     send<TdApi.OptionValue>(TdApi.GetOption(optionName))
                 }.getOrNull()
+                val speedupValue = (speedup as? TdApi.OptionValueInteger)
+                    ?.value
+                com.drdisagree.teledrive.core.transfer
+                    .UploadEvidenceRecorder.shared
+                    .recordSpeedup(update.isUpload, speedupValue)
+                // vc278: the banner shows the magnitude TDLib
+                // itself reports, not a bare Premium claim.
+                if (speedupValue != null &&
+                    _speedLimitNotifications.value?.receivedAtMs ==
+                    notice.receivedAtMs
+                ) {
+                    _speedLimitNotifications.value =
+                        notice.copy(premiumSpeedup = speedupValue)
+                }
                 SafeLog.w(
                     "TransferDiagnostics",
                     "TELEGRAM_SPEED_LIMIT_SPEEDUP option=$optionName" +
@@ -210,7 +228,10 @@ class TdLibTelegramClient(
                             is TdApi.OptionValueInteger -> speedup.value
                             is TdApi.OptionValueBoolean -> speedup.value
                             else -> "unknown"
-                        }
+                        } + " " + com.drdisagree.teledrive.core.transfer
+                        .UploadEvidenceRecorder.shared
+                        .snapshot()
+                        .summaryLine(System.currentTimeMillis())
                 )
             }
         }
@@ -626,6 +647,9 @@ class TdLibTelegramClient(
         runCatching { send<TdApi.Ok>(TdApi.SetNetworkType(type)) }
             .onSuccess {
                 lastDeclaredNetworkType = type.javaClass.name
+                com.drdisagree.teledrive.core.transfer
+                    .UploadEvidenceRecorder.shared
+                    .recordNetworkDeclaration(System.currentTimeMillis())
                 SafeLog.d(
                     "TransferDiagnostics",
                     "NETWORK_TYPE_DECLARED kind=$kind" +
@@ -2079,15 +2103,10 @@ class TdLibTelegramClient(
         val downloadedFileId = CompletableDeferred<Int>()
 
         val job = launch {
+            // vc278: speed-limit signals are recorded once, timed,
+            // in handleUpdate; a second untimed copy here made the
+            // exported log double-count them.
             updates.onSubscription { subscribed.complete(Unit) }
-                .onEach { update ->
-                    if (update is TdApi.UpdateSpeedLimitNotification) {
-                        SafeLog.w(
-                            "TransferDiagnostics",
-                            "TELEGRAM_SPEED_LIMIT direction=${if (update.isUpload) "UPLOAD" else "DOWNLOAD"}"
-                        )
-                    }
-                }
                 .filterIsInstance<TdApi.UpdateFile>()
                 .filter { it.file.id == downloadedFileId.await() }
                 .collect { update ->

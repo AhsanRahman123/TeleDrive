@@ -1,0 +1,290 @@
+package com.drdisagree.teledrive.core.transfer
+
+/**
+ * vc278 (Note 83): upload evidence, not upload blame.
+ *
+ * vc277 showed "Telegram is limiting this account's upload
+ * speed... Telegram Premium lifts it" while Pranto's status
+ * bar showed real 6.2/6.0 MB/s bursts with zero between and
+ * a 1.2 MB/s average. The banner's only trigger was a real
+ * TDLib updateSpeedLimitNotification, but the wording
+ * claimed more than that signal proves (that every pause is
+ * Telegram's, that Premium lifts it, that the app is not
+ * involved) and showed no timestamp, count, or magnitude,
+ * so he could not check it. The gap/sample diagnostics that
+ * could have settled it were SafeLog.d, which the exported
+ * log only contains when debug logging was already on.
+ *
+ * This recorder is the evidence chain both surfaces read:
+ * every speed-limit signal with its time and the read-only
+ * premium_*_speedup option value, every no-movement gap
+ * over [GAP_MS] between byte increases (histogram, longest,
+ * total), the peak interval rate beside the average (burst
+ * vs sustained, in numbers), and network-type declarations
+ * (each one reopens every TDLib connection). The banner
+ * text below states only what those records prove; with no
+ * signal recorded there is no Telegram blame to show.
+ *
+ * TDLib exposes no part size, DC, session, or connection
+ * count to the app, and no writable speed/connection option
+ * exists (premium_upload_speedup is read-only), so those
+ * fields are recorded as unavailable, never invented.
+ */
+class UploadEvidenceRecorder {
+
+    data class Gap(
+        val gapMs: Long,
+        val endedAtMs: Long,
+        /** Age of the newest upload signal at gap end, or null if none ever. */
+        val lastUploadSignalAgeMs: Long?,
+        val networkDeclarations: Int
+    )
+
+    data class Snapshot(
+        val uploadSignals: Int,
+        val downloadSignals: Int,
+        val lastUploadSignalAtMs: Long?,
+        val lastDownloadSignalAtMs: Long?,
+        val premiumUploadSpeedup: Long?,
+        val premiumDownloadSpeedup: Long?,
+        val gaps: Int,
+        val gapHistogram: Map<String, Int>,
+        val longestGapMs: Long,
+        val totalGapMs: Long,
+        val peakBytesPerSecond: Long,
+        val averageBytesPerSecond: Long,
+        val progressEvents: Long,
+        val networkDeclarations: Int,
+        val lastNetworkDeclarationAtMs: Long?
+    ) {
+        /** One exportable log line; every field is measured or explicitly unknown. */
+        fun summaryLine(nowMs: Long): String {
+            fun age(atMs: Long?): String =
+                atMs?.let { (nowMs - it).coerceAtLeast(0L).toString() }
+                    ?: "never"
+            val hist = GAP_BUCKETS.joinToString(",") { bucket ->
+                "$bucket=${gapHistogram[bucket] ?: 0}"
+            }
+            return "UPLOAD_EVIDENCE" +
+                " uploadSignals=$uploadSignals" +
+                " lastUploadSignalAgeMs=${age(lastUploadSignalAtMs)}" +
+                " downloadSignals=$downloadSignals" +
+                " lastDownloadSignalAgeMs=${age(lastDownloadSignalAtMs)}" +
+                " premiumUploadSpeedup=${premiumUploadSpeedup ?: "unknown"}" +
+                " premiumDownloadSpeedup=${premiumDownloadSpeedup ?: "unknown"}" +
+                " gapsOver${GAP_MS}ms=$gaps" +
+                " gapHistogram[$hist]" +
+                " longestGapMs=$longestGapMs" +
+                " totalGapMs=$totalGapMs" +
+                " peakBytesPerSecond=$peakBytesPerSecond" +
+                " averageBytesPerSecond=$averageBytesPerSecond" +
+                " progressEvents=$progressEvents" +
+                " networkDeclarations=$networkDeclarations" +
+                " lastNetworkDeclarationAgeMs=${age(lastNetworkDeclarationAtMs)}" +
+                " partSizeDcSessions=not-exposed-by-tdlib"
+        }
+    }
+
+    private class Track {
+        var lastBytes: Long = -1L
+        var lastIncreaseAtMs: Long = 0L
+        var firstBytes: Long = -1L
+        var firstAtMs: Long = 0L
+    }
+
+    private var uploadSignals = 0
+    private var downloadSignals = 0
+    private var lastUploadSignalAtMs: Long? = null
+    private var lastDownloadSignalAtMs: Long? = null
+    private var premiumUploadSpeedup: Long? = null
+    private var premiumDownloadSpeedup: Long? = null
+    private var gaps = 0
+    private val gapHistogram = mutableMapOf<String, Int>()
+    private var longestGapMs = 0L
+    private var totalGapMs = 0L
+    private var peakBytesPerSecond = 0L
+    private var progressEvents = 0L
+    private var networkDeclarations = 0
+    private var lastNetworkDeclarationAtMs: Long? = null
+    private val tracks = mutableMapOf<String, Track>()
+
+    /** Returns the running count for that direction (1 = first signal this session). */
+    @Synchronized
+    fun recordSignal(isUpload: Boolean, atMs: Long): Int =
+        if (isUpload) {
+            uploadSignals++
+            lastUploadSignalAtMs = atMs
+            uploadSignals
+        } else {
+            downloadSignals++
+            lastDownloadSignalAtMs = atMs
+            downloadSignals
+        }
+
+    @Synchronized
+    fun recordSpeedup(isUpload: Boolean, speedup: Long?) {
+        if (speedup == null) return
+        if (isUpload) premiumUploadSpeedup = speedup
+        else premiumDownloadSpeedup = speedup
+    }
+
+    @Synchronized
+    fun recordNetworkDeclaration(atMs: Long) {
+        networkDeclarations++
+        lastNetworkDeclarationAtMs = atMs
+    }
+
+    /**
+     * One progress observation for [key] (a transfer id).
+     * Returns the [Gap] when bytes resume after more than
+     * [GAP_MS] without an increase; same-byte repeats never
+     * reset the gap clock, so a frozen counter cannot hide
+     * its own stall.
+     */
+    @Synchronized
+    fun recordProgress(
+        key: String,
+        transferredBytes: Long,
+        nowMs: Long
+    ): Gap? {
+        progressEvents++
+        val track = tracks.getOrPut(key) { Track() }
+        if (track.firstBytes < 0L) {
+            track.firstBytes = transferredBytes
+            track.firstAtMs = nowMs
+            track.lastBytes = transferredBytes
+            track.lastIncreaseAtMs = nowMs
+            return null
+        }
+        if (transferredBytes <= track.lastBytes) return null
+        val deltaBytes = transferredBytes - track.lastBytes
+        val deltaMs = nowMs - track.lastIncreaseAtMs
+        var gap: Gap? = null
+        if (deltaMs > GAP_MS) {
+            gaps++
+            totalGapMs += deltaMs
+            if (deltaMs > longestGapMs) longestGapMs = deltaMs
+            val bucket = bucketOf(deltaMs)
+            gapHistogram[bucket] = (gapHistogram[bucket] ?: 0) + 1
+            gap = Gap(
+                gapMs = deltaMs,
+                endedAtMs = nowMs,
+                lastUploadSignalAgeMs = lastUploadSignalAtMs
+                    ?.let { (nowMs - it).coerceAtLeast(0L) },
+                networkDeclarations = networkDeclarations
+            )
+        } else if (deltaMs in PEAK_MIN_MS..GAP_MS) {
+            val rate = deltaBytes * 1_000L / deltaMs
+            if (rate > peakBytesPerSecond) peakBytesPerSecond = rate
+        }
+        track.lastBytes = transferredBytes
+        track.lastIncreaseAtMs = nowMs
+        return gap
+    }
+
+    @Synchronized
+    fun forget(key: String) {
+        tracks.remove(key)
+    }
+
+    @Synchronized
+    fun snapshot(): Snapshot {
+        var movedBytes = 0L
+        var spanMs = 0L
+        for (track in tracks.values) {
+            if (track.firstBytes >= 0L && track.lastBytes > track.firstBytes) {
+                movedBytes += track.lastBytes - track.firstBytes
+                spanMs = maxOf(spanMs, track.lastIncreaseAtMs - track.firstAtMs)
+            }
+        }
+        return Snapshot(
+            uploadSignals = uploadSignals,
+            downloadSignals = downloadSignals,
+            lastUploadSignalAtMs = lastUploadSignalAtMs,
+            lastDownloadSignalAtMs = lastDownloadSignalAtMs,
+            premiumUploadSpeedup = premiumUploadSpeedup,
+            premiumDownloadSpeedup = premiumDownloadSpeedup,
+            gaps = gaps,
+            gapHistogram = gapHistogram.toMap(),
+            longestGapMs = longestGapMs,
+            totalGapMs = totalGapMs,
+            peakBytesPerSecond = peakBytesPerSecond,
+            averageBytesPerSecond =
+                if (spanMs > 0L) movedBytes * 1_000L / spanMs else 0L,
+            progressEvents = progressEvents,
+            networkDeclarations = networkDeclarations,
+            lastNetworkDeclarationAtMs = lastNetworkDeclarationAtMs
+        )
+    }
+
+    companion object {
+        /** The one recorder every client, executor, and surface reads. */
+        val shared: UploadEvidenceRecorder = UploadEvidenceRecorder()
+
+        /** No byte increase for longer than this is a recorded gap. */
+        const val GAP_MS: Long = 3_000L
+
+        private const val PEAK_MIN_MS: Long = 100L
+
+        val GAP_BUCKETS: List<String> =
+            listOf("3-5s", "5-10s", "10-20s", "20-60s", "60s+")
+
+        fun bucketOf(gapMs: Long): String = when {
+            gapMs < 5_000L -> "3-5s"
+            gapMs < 10_000L -> "5-10s"
+            gapMs < 20_000L -> "10-20s"
+            gapMs < 60_000L -> "20-60s"
+            else -> "60s+"
+        }
+    }
+}
+
+/**
+ * Banner wording bounded by the evidence: a signal was
+ * received, when, how many this session, and the speedup
+ * TDLib itself reports. It never claims every pause is
+ * Telegram's or that the app is proven innocent; the gap
+ * record is what separates those, and it is in the log.
+ */
+fun speedLimitBannerText(
+    isUpload: Boolean,
+    receivedAtMs: Long,
+    signalCount: Int,
+    premiumSpeedup: Long?,
+    nowMs: Long
+): String {
+    val direction = if (isUpload) "upload" else "download"
+    val ageSeconds = ((nowMs - receivedAtMs).coerceAtLeast(0L)) / 1_000L
+    val countText = if (signalCount > 1) {
+        " ($signalCount signals this session)"
+    } else {
+        ""
+    }
+    val speedupText = premiumSpeedup?.takeIf { it > 1L }?.let {
+        " TDLib reports Premium would make ${direction}s about ${it}x faster."
+    } ?: ""
+    val article = if (isUpload) "an" else "a"
+    return "Telegram sent $article $direction speed-limit signal " +
+        "${ageSeconds}s ago$countText.$speedupText " +
+        "Each no-movement gap is recorded in the app log with " +
+        "the signal times, so a pause with no signal near it " +
+        "is not blamed on Telegram."
+}
+
+/**
+ * Truthful waiting text when bytes are not moving. With no
+ * upload signal this session the cause is stated as
+ * unproven, never assigned to Telegram.
+ */
+fun noMovementText(noMovementMs: Long, uploadSignalCount: Int): String {
+    val seconds = (noMovementMs.coerceAtLeast(0L)) / 1_000L
+    return if (uploadSignalCount > 0) {
+        "No movement for ${seconds}s. Telegram has sent " +
+            "$uploadSignalCount upload speed-limit signal(s) " +
+            "this session; the log shows whether one matches this pause."
+    } else {
+        "No movement for ${seconds}s. No Telegram speed-limit " +
+            "signal has been received this session, so the cause " +
+            "of this pause is not proven yet."
+    }
+}

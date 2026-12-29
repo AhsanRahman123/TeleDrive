@@ -89,7 +89,7 @@ class TransfersOverlapRenderTest {
                     ) {
                         item(key = "transfer-toolbar") {
                             TransfersToolbar(
-                                speedLimitDirection = -1,
+                                speedLimitBanner = null,
                                 searchQuery = "",
                                 onSearchQueryChange = {},
                                 typeFilter = TransferTypeFilter.ALL,
