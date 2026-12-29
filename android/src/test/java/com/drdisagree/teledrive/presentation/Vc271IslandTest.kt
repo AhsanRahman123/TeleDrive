@@ -151,4 +151,22 @@ class Vc271IslandTest {
         assertFalse(words, words.contains("↑"))
         assertFalse(words, words.contains("↓"))
     }
+
+    @Test
+    fun pillWordsFitWithCountsAtNetworkSpeed() {
+        // vc276 visual gate: default pill must show speed and
+        // counts whole, not "Uploading 9.9 MB/s av…" with the
+        // 4/5 counts truncated away.
+        val pill = islandTransferPillWords(
+            summary(
+                counts = TransferProgressCounts(
+                    uploading = TransferDirectionCounts(
+                        done = 4, left = 1
+                    )
+                ),
+                uploadingSpeed = 10_400_000
+            )
+        )
+        assertEquals("Up 9.9 MB/s avg · 4/5", pill)
+    }
 }

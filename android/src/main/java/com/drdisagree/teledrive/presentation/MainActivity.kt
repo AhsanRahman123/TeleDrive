@@ -1254,6 +1254,53 @@ internal fun islandTransferWords(
     }
 }
 
+/**
+ * vc276 visual gate: collapsed pill words must fit whole at
+ * the default 220 dp pill width beside the percent ring.
+ * Full words stay in the expanded card; the pill carries the
+ * same speed truth and done/total counts in short form, so
+ * percent + counts agree without truncation (Note 48).
+ */
+internal fun islandTransferPillWords(
+    summary: com.drdisagree.teledrive.presentation.transfers
+        .TransferBubbleSummary
+): String {
+    val up = summary.uploadingSpeedBytesPerSecond
+    val down = summary.downloadingSpeedBytesPerSecond
+    val base = when {
+        summary.anyFinishing -> "Finishing"
+        summary.anyStalled && up > 0 ->
+            "No movement · ${islandSpeed(up)} avg"
+        summary.anyStalled -> "No movement"
+        up > 0 && down > 0 ->
+            "Up ${islandSpeed(up)} · Down ${islandSpeed(down)}"
+        up > 0 -> "Up ${islandSpeed(up)} avg"
+        down > 0 -> "Down ${islandSpeed(down)} avg"
+        summary.preparingCount > 0 || summary.pendingCount > 0 ->
+            "Preparing"
+        summary.stageLabel?.contains("free upload slot") == true ->
+            "Waiting for slot"
+        summary.stageLabel?.contains("reconnecting") == true ->
+            "Reconnecting"
+        summary.stageLabel?.contains("asked us to wait") == true ->
+            "Telegram wait"
+        summary.stageLabel?.contains("Waiting for Telegram") == true ->
+            "Waiting Telegram"
+        summary.stageLabel != null -> summary.stageLabel
+        summary.queuedCount > 0 -> "Waiting in queue"
+        summary.pausedCount > 0 -> "Paused"
+        summary.uploadingActive > 0 -> "Uploading"
+        summary.downloadingActive > 0 -> "Downloading"
+        else -> "Waiting"
+    }
+    val overall = summary.counts.overall
+    return if (overall.total > 1) {
+        "$base · ${overall.done}/${overall.total}"
+    } else {
+        base
+    }
+}
+
 /** vc271 transfer-only island: no media parked, transfers live
  * at the top. Collapsed pill: ring with a moving percent +
  * readable Up/Down words. Tap EXPANDS to a card (vc270's tap
@@ -1498,7 +1545,7 @@ internal fun TransferIsland(
                     }
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = islandTransferWords(summary),
+                        text = islandTransferPillWords(summary),
                         style = MaterialTheme.typography.labelLarge,
                         color = fg,
                         maxLines = 1,
@@ -2248,7 +2295,7 @@ internal fun IslandPlayer(
                     ) {
                         Text(
                             text = "${(islandTransferProgress(transferSummary) * 100).toInt()}%  ·  " +
-                                islandTransferWords(transferSummary),
+                                islandTransferPillWords(transferSummary),
                             style = MaterialTheme.typography.labelLarge,
                             color = fg,
                             maxLines = 1,

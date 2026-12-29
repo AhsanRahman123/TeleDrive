@@ -227,6 +227,8 @@ class Vc276IslandTruthUiTest {
         composeRule.onNodeWithTag("transfer-island")
             .assertIsDisplayed()
         composeRule.onNodeWithText("40").assertIsDisplayed()
+        composeRule.onNodeWithText("Up 9.9 MB/s avg · 4/5")
+            .assertIsDisplayed()
         composeRule.waitForIdle()
         assertIslandBelow("home-title")
         shot("03-pill-40pct-home-expanded.png")
