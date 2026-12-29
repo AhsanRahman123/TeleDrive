@@ -242,8 +242,14 @@ class TransfersOverlapRenderTest {
         val base = "ui/src/jvmCommonMain/kotlin/com/drdisagree/teledrive/presentation"
         val transfers = source("$base/transfers/TransfersScreen.kt")
         assertTrue(transfers.contains(".padding(top = padding.calculateTopPadding())"))
+        // vc276: clearance is the 64 dp pill floor, growing
+        // animatedly when the expanded island card needs room.
+        assertTrue(transfers.contains("top = islandTopClearance"))
         assertTrue(
-            transfers.contains("top = TRANSFERS_SCROLL_PILL_TOP_CLEARANCE")
+            transfers.contains(
+                "TRANSFERS_SCROLL_PILL_TOP_CLEARANCE,\n" +
+                    "            islandClearance.expandedClearanceDp.dp"
+            )
         )
         assertTrue(transfers.contains("internal val TRANSFERS_SCROLL_PILL_TOP_CLEARANCE = 64.dp"))
         // The old double-counting pattern must not come back.
