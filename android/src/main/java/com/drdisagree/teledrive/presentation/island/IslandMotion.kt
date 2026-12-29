@@ -275,3 +275,145 @@ fun islandFileDisplayName(name: String, maxChars: Int = 40): String {
     val stem = clean.removeSuffix(extension)
     return stem.take(head) + "…" + stem.takeLast(tail) + extension
 }
+
+/**
+ * vc277 DRAG (Notes 42/62/44/45): island placement. The
+ * anchor is centre-x + top-y in px; the stored place is
+ * fractions of the container, so hide/show, restart and
+ * rotation all restore the same relative spot and the
+ * dot -> pill -> card morph grows from the dragged centre.
+ * Unplaced = the default header-clearance anchor (Note 47).
+ */
+data class IslandDragPosition(
+    val placed: Boolean = false,
+    val centerXFraction: Float = 0.5f,
+    val topYFraction: Float = 0f
+)
+
+/** Safe area the whole island must stay inside (px). */
+data class IslandDragBounds(
+    val containerWidthPx: Float,
+    val containerHeightPx: Float,
+    val islandWidthPx: Float,
+    val islandHeightPx: Float,
+    /** Cutout-safe left edge. */
+    val safeStartPx: Float,
+    /** Below status bar + notch. */
+    val safeTopPx: Float,
+    /** Cutout-safe right edge. */
+    val safeEndPx: Float,
+    /** Top edge of the bottom-nav reserve. */
+    val bottomLimitPx: Float
+)
+
+data class IslandDragAnchor(
+    val centerXPx: Float,
+    val topYPx: Float
+)
+
+/**
+ * Clamp an anchor so the WHOLE island (dot, pill or card,
+ * by its measured size) stays clear of notch/status bar,
+ * side cutouts and the bottom nav. An island wider than
+ * the safe area centres in it; taller pins to the safe top.
+ */
+fun islandDragClampAnchor(
+    anchor: IslandDragAnchor,
+    bounds: IslandDragBounds
+): IslandDragAnchor {
+    val halfWidth = bounds.islandWidthPx / 2f
+    val minCenter = bounds.safeStartPx + halfWidth
+    val maxCenter = bounds.safeEndPx - halfWidth
+    val centerX = if (minCenter > maxCenter) {
+        (bounds.safeStartPx + bounds.safeEndPx) / 2f
+    } else {
+        anchor.centerXPx.coerceIn(minCenter, maxCenter)
+    }
+    val maxTop = bounds.bottomLimitPx - bounds.islandHeightPx
+    val topY = if (maxTop < bounds.safeTopPx) {
+        bounds.safeTopPx
+    } else {
+        anchor.topYPx.coerceIn(bounds.safeTopPx, maxTop)
+    }
+    return IslandDragAnchor(centerX, topY)
+}
+
+/** Anchor for a stored place (or the default), clamped. */
+fun islandDragAnchorFor(
+    position: IslandDragPosition,
+    bounds: IslandDragBounds,
+    defaultAnchor: IslandDragAnchor
+): IslandDragAnchor {
+    val raw = if (position.placed) {
+        IslandDragAnchor(
+            centerXPx = position.centerXFraction
+                .coerceIn(0f, 1f) * bounds.containerWidthPx,
+            topYPx = position.topYFraction
+                .coerceIn(0f, 1f) * bounds.containerHeightPx
+        )
+    } else {
+        defaultAnchor
+    }
+    return islandDragClampAnchor(raw, bounds)
+}
+
+/** Stored fractions for a (clamped) anchor after a drag. */
+fun islandDragPositionFor(
+    anchor: IslandDragAnchor,
+    bounds: IslandDragBounds
+): IslandDragPosition {
+    val clamped = islandDragClampAnchor(anchor, bounds)
+    return IslandDragPosition(
+        placed = true,
+        centerXFraction = if (bounds.containerWidthPx > 0f) {
+            (clamped.centerXPx / bounds.containerWidthPx)
+                .coerceIn(0f, 1f)
+        } else {
+            0.5f
+        },
+        topYFraction = if (bounds.containerHeightPx > 0f) {
+            (clamped.topYPx / bounds.containerHeightPx)
+                .coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+    )
+}
+
+/**
+ * Move-drag ownership (Notes 42/55): while a drag moves the
+ * island, the pill/body swipe observers stand down for that
+ * same gesture, so one finger never both moves the island
+ * and flips a page / hides it. Later gestures swipe again.
+ * Sliders keep their own ownership registry untouched.
+ */
+class IslandMoveOwnership {
+    private var moveActive: Boolean = false
+    private var lastMoveEndMillis: Long = Long.MIN_VALUE
+
+    fun onMoveDragStart(nowMillis: Long) {
+        moveActive = true
+        @Suppress("UNUSED_EXPRESSION") nowMillis
+    }
+
+    fun onMoveDragEnd(nowMillis: Long) {
+        moveActive = false
+        lastMoveEndMillis = nowMillis
+    }
+
+    /** True when a swipe starting at [gestureStartMillis]
+     * may act (no move drag carried this gesture). */
+    fun swipeAllowed(gestureStartMillis: Long): Boolean =
+        !moveActive && lastMoveEndMillis < gestureStartMillis
+}
+
+/** Process-wide move ownership: one island, one registry. */
+object IslandMoveDragOwnership {
+    val ownership = IslandMoveOwnership()
+    fun moveStart(nowMillis: Long = System.currentTimeMillis()) =
+        ownership.onMoveDragStart(nowMillis)
+    fun moveEnd(nowMillis: Long = System.currentTimeMillis()) =
+        ownership.onMoveDragEnd(nowMillis)
+    fun swipeAllowed(gestureStartMillis: Long): Boolean =
+        ownership.swipeAllowed(gestureStartMillis)
+}

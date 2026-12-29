@@ -23,6 +23,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
@@ -37,6 +38,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateIntOffsetAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -87,6 +89,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -97,6 +100,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Modifier
@@ -110,6 +114,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -123,6 +128,7 @@ import com.drdisagree.teledrive.presentation.components.LoadingStage
 import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
 import com.drdisagree.teledrive.presentation.components.LocalReducedMotion
 import com.drdisagree.teledrive.presentation.components.miniShowsLoading
+import com.drdisagree.teledrive.presentation.navigation.BottomBarHeight
 import com.drdisagree.teledrive.presentation.navigation.IslandClearanceState
 import com.drdisagree.teledrive.presentation.navigation.LocalIslandClearance
 import com.drdisagree.teledrive.presentation.navigation.MiniPlayerHeight
@@ -173,6 +179,12 @@ import com.drdisagree.teledrive.presentation.island.islandEllipsizeWords
 import com.drdisagree.teledrive.presentation.island.islandReadableTextOn
 import com.drdisagree.teledrive.presentation.island.islandSliderReadout
 import com.drdisagree.teledrive.presentation.island.islandSurfaceAlpha
+import com.drdisagree.teledrive.presentation.island.IslandDragAnchor
+import com.drdisagree.teledrive.presentation.island.IslandDragBounds
+import com.drdisagree.teledrive.presentation.island.IslandMoveDragOwnership
+import com.drdisagree.teledrive.presentation.island.islandDragAnchorFor
+import com.drdisagree.teledrive.presentation.island.islandDragClampAnchor
+import com.drdisagree.teledrive.presentation.island.islandDragPositionFor
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_expand
 import com.drdisagree.teledrive.resources.player_pause
@@ -636,6 +648,99 @@ class MainActivity : FragmentActivity() {
 
 
 /**
+ * vc277 DRAG (Notes 42/62/44/45): move-drag controller the
+ * shell provides to the dot / pill / card handle. One owner
+ * for the live anchor; the shell clamps and persists.
+ */
+internal class IslandDragController {
+    var dragging by mutableStateOf(false)
+        private set
+    internal var onDelta: ((Float, Float) -> Unit)? = null
+    internal var onFinish: (() -> Unit)? = null
+
+    fun begin() {
+        if (dragging) return
+        dragging = true
+        IslandMoveDragOwnership.moveStart()
+    }
+
+    fun dragBy(deltaX: Float, deltaY: Float) {
+        if (dragging) onDelta?.invoke(deltaX, deltaY)
+    }
+
+    fun finish() {
+        if (!dragging) return
+        dragging = false
+        IslandMoveDragOwnership.moveEnd()
+        onFinish?.invoke()
+    }
+}
+
+internal val LocalIslandDragController =
+    compositionLocalOf<IslandDragController?> { null }
+
+/**
+ * vc277 DRAG: move the island by dragging its background.
+ * Direct (dot, card handle/header): tap still taps, drag
+ * past touch slop moves and cancels the tap — the proven
+ * islandGestures pairing. Long-press (pill): tap and the
+ * swipe map keep working; a held pill picks up with a
+ * haptic and then follows the finger, so drag never fights
+ * sliders, swipes or taps inside the island. No clickable
+ * here, so no rectangular tap highlight ever; pressed tint
+ * stays with each surface's own clipped shape.
+ */
+@Composable
+private fun Modifier.islandMoveDrag(
+    longPress: Boolean = false,
+    onTap: (() -> Unit)? = null,
+    onPickup: () -> Unit = {}
+): Modifier {
+    val controller = LocalIslandDragController.current
+        ?: return this
+    val currentOnTap by rememberUpdatedState(onTap)
+    val currentOnPickup by rememberUpdatedState(onPickup)
+    return pointerInput(controller, longPress) {
+        if (longPress) {
+            detectDragGesturesAfterLongPress(
+                onDragStart = {
+                    controller.begin()
+                    currentOnPickup()
+                },
+                onDragEnd = { controller.finish() },
+                onDragCancel = { controller.finish() }
+            ) { change, amount ->
+                change.consume()
+                controller.dragBy(amount.x, amount.y)
+            }
+        } else {
+            coroutineScope {
+                if (currentOnTap != null) {
+                    launch {
+                        detectTapGestures(
+                            onTap = { currentOnTap?.invoke() }
+                        )
+                    }
+                }
+                launch {
+                    detectDragGestures(
+                        onDragStart = {
+                            controller.begin()
+                            currentOnPickup()
+                        },
+                        onDragEnd = { controller.finish() },
+                        onDragCancel = { controller.finish() }
+                    ) { change, amount ->
+                        change.consume()
+                        controller.dragBy(amount.x, amount.y)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * vc271 guardian fix: THE one reserved-space owner. Island in
  * layout flow above the app; status bar AND display cutout
  * (portrait top notch, landscape side notch) insets both
@@ -666,11 +771,28 @@ internal fun IslandReservedShell(
     // it collapses), not a hard-coded 64 dp that put the pill
     // over the "Pranto Drive" title. Dot/pill/card share this
     // one anchor and glide with the header.
+    // vc277 DRAG (Notes 42/62/44/45): that anchor is now the
+    // DEFAULT place only. Dragging the dot (direct), the
+    // pill (long-press pickup) or the card handle/header
+    // (direct) moves the whole island anywhere above the
+    // bottom nav; the place is stored as container fractions
+    // in IslandSettings, so hide/show, restart and rotation
+    // restore it, and the morph grows from the dragged
+    // centre. Clamp keeps the whole measured island clear of
+    // status bar/notch, side cutouts and the bottom nav.
+    // Customize carries the reset-position path.
     val clearance = remember { IslandClearanceState() }
+    val dragController = remember { IslandDragController() }
+    val islandSettings by IslandSettingsStore.settings
+        .collectAsStateWithLifecycle()
+    val shellContext =
+        androidx.compose.ui.platform.LocalContext.current
+    val reducedMotion = LocalReducedMotion.current
     CompositionLocalProvider(
-        LocalIslandClearance provides clearance
+        LocalIslandClearance provides clearance,
+        LocalIslandDragController provides dragController
     ) {
-    Box(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) { content() }
         // vc275: the shell always composes its island box;
         // content decides dot vs pill vs card. islandPresent /
@@ -678,6 +800,7 @@ internal fun IslandReservedShell(
         @Suppress("UNUSED_EXPRESSION") islandPresent
         @Suppress("UNUSED_EXPRESSION") hidden
         if (true) {
+            val density = LocalDensity.current
             val statusTop = WindowInsets.statusBars
                 .asPaddingValues().calculateTopPadding()
             val cutout = WindowInsets.displayCutout
@@ -689,25 +812,145 @@ internal fun IslandReservedShell(
             val cutoutEnd = cutout.calculateRightPadding(
                 androidx.compose.ui.unit.LayoutDirection.Ltr
             )
-            val islandTop by animateDpAsState(
-                targetValue = maxOf(statusTop, cutoutTop, 24.dp) +
-                    clearance.headerBottomDp.dp + 6.dp +
-                    verticalOffsetDp.dp,
-                animationSpec = spring(
-                    dampingRatio = dampingRatio,
-                    stiffness = stiffness
-                ),
-                label = "island-header-clearance"
+            val navBottom = WindowInsets.navigationBars
+                .asPaddingValues().calculateBottomPadding()
+            val containerWidthPx = with(density) {
+                maxWidth.toPx()
+            }
+            val containerHeightPx = with(density) {
+                maxHeight.toPx()
+            }
+            var islandWidthPx by remember {
+                mutableFloatStateOf(0f)
+            }
+            var islandHeightPx by remember {
+                mutableFloatStateOf(0f)
+            }
+            val bounds = IslandDragBounds(
+                containerWidthPx = containerWidthPx,
+                containerHeightPx = containerHeightPx,
+                islandWidthPx = islandWidthPx,
+                islandHeightPx = islandHeightPx,
+                safeStartPx = with(density) {
+                    (cutoutStart + 4.dp).toPx()
+                },
+                safeTopPx = with(density) {
+                    (maxOf(statusTop, cutoutTop) + 4.dp).toPx()
+                },
+                safeEndPx = containerWidthPx - with(density) {
+                    (cutoutEnd + 4.dp).toPx()
+                },
+                // Anywhere above the bottom nav pill: its
+                // full reserve plus the system nav inset.
+                bottomLimitPx = containerHeightPx -
+                    with(density) {
+                        (BottomBarHeight + navBottom).toPx()
+                    }
             )
+            val defaultAnchor = IslandDragAnchor(
+                centerXPx = containerWidthPx / 2f,
+                topYPx = with(density) {
+                    (maxOf(statusTop, cutoutTop, 24.dp) +
+                        clearance.headerBottomDp.dp + 6.dp +
+                        verticalOffsetDp.dp).toPx()
+                }
+            )
+            val restingAnchor = islandDragAnchorFor(
+                islandSettings.dragPosition,
+                bounds,
+                defaultAnchor
+            )
+            // Live anchor while the finger is down; null at
+            // rest so the stored/default place rules.
+            val liveAnchorState = remember {
+                mutableStateOf<IslandDragAnchor?>(null)
+            }
+            val currentBounds by rememberUpdatedState(bounds)
+            val currentResting by rememberUpdatedState(
+                restingAnchor
+            )
+            val currentSettings by rememberUpdatedState(
+                islandSettings
+            )
+            DisposableEffect(dragController) {
+                dragController.onDelta = { deltaX, deltaY ->
+                    val base = liveAnchorState.value ?: currentResting
+                    liveAnchorState.value = islandDragClampAnchor(
+                        IslandDragAnchor(
+                            base.centerXPx + deltaX,
+                            base.topYPx + deltaY
+                        ),
+                        currentBounds
+                    )
+                }
+                dragController.onFinish = {
+                    val dropped = liveAnchorState.value
+                    liveAnchorState.value = null
+                    if (dropped != null) {
+                        IslandSettingsStore.update(
+                            shellContext,
+                            currentSettings.withDragPosition(
+                                islandDragPositionFor(
+                                    dropped, currentBounds
+                                )
+                            )
+                        )
+                    }
+                }
+                onDispose {
+                    dragController.onDelta = null
+                    dragController.onFinish = null
+                }
+            }
+            val targetAnchor = liveAnchorState.value ?: restingAnchor
+            // One spring for header glide, morph re-centre,
+            // rotation and reset; the finger itself is never
+            // spring-lagged (dragging = direct follow).
+            val animatedOffset by animateIntOffsetAsState(
+                targetValue = IntOffset(
+                    x = (targetAnchor.centerXPx -
+                        containerWidthPx / 2f).toInt(),
+                    y = targetAnchor.topYPx.toInt()
+                ),
+                animationSpec = if (
+                    dragController.dragging || reducedMotion
+                ) {
+                    tween(0)
+                } else {
+                    spring(
+                        dampingRatio = dampingRatio,
+                        stiffness = stiffness
+                    )
+                },
+                label = "island-drag-anchor"
+            )
+            val liftScale by androidx.compose.animation.core
+                .animateFloatAsState(
+                    targetValue = if (dragController.dragging) {
+                        1.03f
+                    } else {
+                        1f
+                    },
+                    animationSpec = tween(
+                        if (reducedMotion) 0 else 140
+                    ),
+                    label = "island-drag-lift"
+                )
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(
-                        top = islandTop,
-                        start = cutoutStart,
-                        end = cutoutEnd
-                    )
+                    .offset { animatedOffset }
+                    .graphicsLayer {
+                        scaleX = liftScale
+                        scaleY = liftScale
+                        transformOrigin =
+                            androidx.compose.ui.graphics
+                                .TransformOrigin(0.5f, 0.5f)
+                    }
+                    .onSizeChanged { size ->
+                        islandWidthPx = size.width.toFloat()
+                        islandHeightPx = size.height.toFloat()
+                    }
                     // vc273 point 1/5: NO animateContentSize
                     // here. The shell animating AND the island
                     // animating was the double-spring flicker,
@@ -998,8 +1241,13 @@ private fun Modifier.islandBodySwipe(
                 // Vertical is NEVER page/hide here: sliders and
                 // the customize scroll own vertical drags; hide
                 // lives on pill/handle only.
+                // vc277 DRAG: a move drag from the handle/
+                // header owns this gesture; never also flip
+                // the page or collapse from the same finger.
                 if (kotlin.math.abs(dx) > 90f &&
-                    kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.6f
+                    kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.6f &&
+                    IslandMoveDragOwnership
+                        .swipeAllowed(startMs)
                 ) {
                     currentOnSwipe(dx < 0f, startMs, dx, dy)
                 }
@@ -1162,9 +1410,22 @@ private fun Modifier.islandGestures(
         launch {
             var dragX = 0f
             var dragY = 0f
+            var dragStartMs = 0L
             detectDragGestures(
-                onDragStart = { dragX = 0f; dragY = 0f },
-                onDragEnd = { currentOnDragEnd(dragX, dragY) },
+                onDragStart = {
+                    dragX = 0f; dragY = 0f
+                    dragStartMs = System.currentTimeMillis()
+                },
+                onDragEnd = {
+                    // vc277 DRAG: a long-press move drag on
+                    // the pill owns this gesture; the swipe
+                    // map (page/hide/expand) stands down.
+                    if (IslandMoveDragOwnership
+                            .swipeAllowed(dragStartMs)
+                    ) {
+                        currentOnDragEnd(dragX, dragY)
+                    }
+                },
                 onDragCancel = { dragX = 0f; dragY = 0f }
             ) { change, amount ->
                 change.consume()
@@ -1458,8 +1719,14 @@ internal fun TransferIsland(
     val islandClearance = LocalIslandClearance.current
     val islandDensity = LocalDensity.current
     var islandHeightDp by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(expanded, islandHeightDp) {
-        islandClearance.expandedClearanceDp = if (expanded) {
+    LaunchedEffect(
+        expanded, islandHeightDp, islandSettings.dragPlaced
+    ) {
+        // vc277 DRAG: a dragged-away card no longer sits over
+        // the header, so it must not push list content down.
+        islandClearance.expandedClearanceDp = if (
+            expanded && !islandSettings.dragPlaced
+        ) {
             islandHeightDp + 22f
         } else {
             IslandClearanceState.STANDARD_HEADER_DP
@@ -1521,6 +1788,9 @@ internal fun TransferIsland(
                             if (dragY < -40f) hiddenBySwipe = true
                         }
                     )
+                    // vc277 DRAG: hold the pill to pick it up
+                    // and move it; tap/swipe above unchanged.
+                    .islandMoveDrag(longPress = true)
                     .semantics {
                         contentDescription = "Expand transfers island"
                     }
@@ -1590,16 +1860,14 @@ internal fun TransferIsland(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .islandGestures(
-                            onTap = {},
-                            onDragEnd = { _, dragY ->
-                                if (dragY < -40f) {
-                                    hiddenBySwipe = true
-                                    expanded = false
-                                    showIdleCard = false
-                                }
-                            }
-                        )
+                        // vc277 DRAG: drag the card by its
+                        // header; the collapse chevron and
+                        // every control below keep their taps.
+                        .islandMoveDrag()
+                        .semantics {
+                            contentDescription =
+                                "Drag to move island"
+                        }
                         .testTag("transfer-island-header")
                 ) {
                     Text(
@@ -2204,8 +2472,9 @@ internal fun IslandPlayer(
         verticalAlignment = Alignment.Top,
         horizontalArrangement = androidx.compose.foundation.layout
             .Arrangement.Center,
+        // vc277 DRAG: wrap the island itself (was fillMaxWidth)
+        // so the shell anchor centres the real pill/card.
         modifier = modifier
-            .fillMaxWidth()
             .padding(horizontal = islandSettings.cardMarginDp.dp)
     ) {
     val islandColorsNow = islandColors(islandSettings)
@@ -2248,6 +2517,12 @@ internal fun IslandPlayer(
                                 dragY > 40f -> expanded = true
                             }
                         }
+                    )
+                    // vc277 DRAG: hold the pill to pick it up
+                    // and move it; tap/swipe above unchanged.
+                    .islandMoveDrag(
+                        longPress = true,
+                        onPickup = { islandHaptic() }
                     )
                     .semantics {
                         contentDescription = "Expand player island"
@@ -2408,6 +2683,9 @@ internal fun IslandPlayer(
                 // horizontal swipe switches tabs. It is its own
                 // strip so no drag detector ever wraps the
                 // buttons/slider below (vc270 dead-control class).
+                val handleDragging =
+                    LocalIslandDragController.current
+                        ?.dragging == true
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2416,9 +2694,31 @@ internal fun IslandPlayer(
                             androidx.compose.foundation.shape
                                 .RoundedCornerShape(50.dp)
                         )
-                        .clickable { expanded = false }
+                        // vc277 DRAG: tap collapses, drag moves
+                        // the card. Pressed/dragging tint is
+                        // clipped to the handle pill shape —
+                        // never a rectangular box.
+                        .background(
+                            if (handleDragging) {
+                                fg.copy(alpha = 0.14f)
+                            } else {
+                                ComposeColor.Transparent
+                            },
+                            androidx.compose.foundation.shape
+                                .RoundedCornerShape(50.dp)
+                        )
+                        .islandMoveDrag(
+                            onTap = { expanded = false },
+                            onPickup = { islandHaptic() }
+                        )
                         .semantics {
-                            contentDescription = "Collapse player island"
+                            contentDescription =
+                                "Collapse player island. " +
+                                    "Drag to move island"
+                            onClick {
+                                expanded = false
+                                true
+                            }
                         }
                         .testTag("island-collapse-handle"),
                     contentAlignment = Alignment.Center
@@ -3431,6 +3731,27 @@ internal fun IslandCustomizePanel() {
             range = 0f..24f,
             tag = "island-set-offset"
         ) { apply(settings.copy(verticalOffsetDp = it)) }
+        // vc277 DRAG (Notes 42/62): how to move it, and the
+        // way back. The place itself is set by dragging.
+        Text(
+            text = "Drag the red dot or the card handle to " +
+                "move the island. Hold the pill to move it. " +
+                "The place is remembered.",
+            style = MaterialTheme.typography.labelMedium,
+            color = ComposeColor(islandColors(settings).text)
+                .copy(alpha = 0.8f),
+            modifier = Modifier
+                .padding(vertical = 4.dp)
+                .testTag("island-set-drag-hint")
+        )
+        IslandSettingToggle(
+            label = "Reset island position",
+            tag = "island-set-reset-position"
+        ) {
+            apply(settings.withDragPositionReset())
+            feedback = "Island position reset"
+        }
+        Spacer(Modifier.height(8.dp))
         IslandSettingSlider(
             label = "Bounce", unit = "%", decimals = 0,
             value = settings.bouncePercent,
@@ -3989,6 +4310,19 @@ internal fun IslandDot(
             )
         }
     }
+    // vc277 DRAG (Note 42/62): the dot itself drags directly
+    // anywhere above the bottom nav; a clean tap still opens
+    // the island at the dragged place. Pressed tint is
+    // clipped to the circle — never a rectangular box.
+    var dotPressed by remember { mutableStateOf(false) }
+    val dotPressAlpha by androidx.compose.animation.core
+        .animateFloatAsState(
+            targetValue = if (dotPressed) 0.14f else 0f,
+            animationSpec = tween(
+                if (reducedMotion) 0 else 120
+            ),
+            label = "island-dot-pressed"
+        )
     Box(
         modifier = modifier
             .size(IslandHiddenDot.TAP_DP.dp)
@@ -3999,8 +4333,32 @@ internal fun IslandDot(
                     androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
             }
             .clip(androidx.compose.foundation.shape.CircleShape)
-            .clickable { onTap() }
-            .semantics { this.contentDescription = contentDescription }
+            .background(
+                ComposeColor(colors.dot)
+                    .copy(alpha = dotPressAlpha),
+                androidx.compose.foundation.shape.CircleShape
+            )
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(
+                            androidx.compose.ui.input.pointer
+                                .PointerEventPass.Initial
+                        )
+                        dotPressed = event.changes
+                            .any { it.pressed }
+                    }
+                }
+            }
+            .islandMoveDrag(onTap = onTap)
+            .semantics {
+                this.contentDescription =
+                    "$contentDescription. Drag to move island"
+                onClick {
+                    onTap()
+                    true
+                }
+            }
             .testTag("island-hidden-dot"),
         contentAlignment = Alignment.Center
     ) {
@@ -4044,9 +4402,16 @@ internal fun MiniPlayerShowPill(
         modifier = Modifier
             .size(IslandHiddenDot.TAP_DP.dp)
             .clip(androidx.compose.foundation.shape.CircleShape)
-            .clickable { controller.showMiniBar() }
+            .islandMoveDrag(
+                onTap = { controller.showMiniBar() }
+            )
             .semantics {
-                contentDescription = "Show player island"
+                contentDescription =
+                    "Show player island. Drag to move island"
+                onClick {
+                    controller.showMiniBar()
+                    true
+                }
             }
             .testTag("island-hidden-dot"),
         contentAlignment = Alignment.Center

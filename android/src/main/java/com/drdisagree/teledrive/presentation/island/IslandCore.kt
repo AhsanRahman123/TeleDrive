@@ -149,7 +149,14 @@ data class IslandSettings(
     val hideInLandscape: Boolean = false,
     val mediaActivityEnabled: Boolean = true,
     val transfersActivityEnabled: Boolean = true,
-    val sleepTimerEnabled: Boolean = true
+    val sleepTimerEnabled: Boolean = true,
+    // vc277 DRAG (Notes 42/62): dragged place as container
+    // fractions (centre-x, top-y); unplaced = default
+    // header-clearance anchor. Survives hide/show, restart
+    // and rotation through this same stored JSON.
+    val dragPlaced: Boolean = false,
+    val dragCenterXFraction: Float = 0.5f,
+    val dragTopYFraction: Float = 0f
 ) {
     fun clamped(): IslandSettings = copy(
         pillThicknessDp = pillThicknessDp.coerceIn(40f, 60f),
@@ -165,7 +172,33 @@ data class IslandSettings(
         opacityPercent = opacityPercent.coerceIn(35f, 100f),
         cardWidthPercent = cardWidthPercent.coerceIn(55f, 100f),
         cardScalePercent = cardScalePercent.coerceIn(60f, 100f),
-        bubbleEnabled = false
+        bubbleEnabled = false,
+        dragCenterXFraction = dragCenterXFraction
+            .coerceIn(0f, 1f),
+        dragTopYFraction = dragTopYFraction.coerceIn(0f, 1f)
+    )
+
+    /** vc277: stored drag place for the shell anchor maths. */
+    val dragPosition: IslandDragPosition
+        get() = IslandDragPosition(
+            placed = dragPlaced,
+            centerXFraction = dragCenterXFraction,
+            topYFraction = dragTopYFraction
+        )
+
+    fun withDragPosition(
+        position: IslandDragPosition
+    ): IslandSettings = copy(
+        dragPlaced = position.placed,
+        dragCenterXFraction = position.centerXFraction,
+        dragTopYFraction = position.topYFraction
+    ).clamped()
+
+    /** Customize reset path: back to the default anchor. */
+    fun withDragPositionReset(): IslandSettings = copy(
+        dragPlaced = false,
+        dragCenterXFraction = DEFAULT.dragCenterXFraction,
+        dragTopYFraction = DEFAULT.dragTopYFraction
     )
 
     /** Recent picker colours, most recent first. */
@@ -232,7 +265,10 @@ data class IslandSettings(
         append("\"dotArgb\":$dotArgb,")
         append("\"progressArgb\":$progressArgb,")
         append("\"buttonsArgb\":$buttonsArgb,")
-        append("\"recentColorsCsv\":\"$recentColorsCsv\"")
+        append("\"recentColorsCsv\":\"$recentColorsCsv\",")
+        append("\"dragPlaced\":$dragPlaced,")
+        append("\"dragCenterXFraction\":$dragCenterXFraction,")
+        append("\"dragTopYFraction\":$dragTopYFraction")
         append("}")
     }
 
@@ -257,7 +293,9 @@ data class IslandSettings(
                 "transfersActivityEnabled", "sleepTimerEnabled",
                 "opacityPercent", "cardWidthPercent",
                 "cardScalePercent", "dotArgb", "progressArgb",
-                "buttonsArgb", "recentColorsCsv"
+                "buttonsArgb", "recentColorsCsv",
+                "dragPlaced", "dragCenterXFraction",
+                "dragTopYFraction"
             )
             val trimmed = json.trim()
             if (!trimmed.startsWith("{") ||
@@ -369,7 +407,17 @@ data class IslandSettings(
                 recentColorsCsv = Regex(
                     "\"recentColorsCsv\"\\s*:\\s*\"([0-9,\\-]*)\""
                 ).find(json)?.groupValues?.get(1)
-                    ?: DEFAULT.recentColorsCsv
+                    ?: DEFAULT.recentColorsCsv,
+                dragPlaced = boolOf(
+                    "dragPlaced", DEFAULT.dragPlaced
+                ),
+                dragCenterXFraction = floatOf(
+                    "dragCenterXFraction",
+                    DEFAULT.dragCenterXFraction
+                ),
+                dragTopYFraction = floatOf(
+                    "dragTopYFraction", DEFAULT.dragTopYFraction
+                )
             ).clamped()
         }
     }
