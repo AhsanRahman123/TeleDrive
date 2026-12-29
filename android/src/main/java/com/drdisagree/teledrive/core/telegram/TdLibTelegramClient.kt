@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -92,23 +93,36 @@ class TdLibTelegramClient(
     // vc276 (Note 49): Telegram premium speed-limit notices
     // were only logged inside the download collector, so an
     // upload-only session never knew. Surface both directions.
+    // vc277: a notice expires (SpeedLimitNotice.TTL_MS). The
+    // vc276 replay=1 Boolean latched one signal forever and
+    // replayed it to every Transfers visit, long after the
+    // limit window it described had passed.
     private val _speedLimitNotifications =
-        MutableSharedFlow<Boolean>(replay = 1, extraBufferCapacity = 8)
-    override val speedLimitNotifications: Flow<Boolean> =
-        _speedLimitNotifications
+        MutableStateFlow<SpeedLimitNotice?>(null)
+    override val speedLimitNotifications: Flow<SpeedLimitNotice?> =
+        _speedLimitNotifications.asStateFlow()
+    @Volatile
+    private var speedLimitExpiryJob: Job? = null
 
     @Volatile
     private var networkCallbackRegistered = false
 
-    // Guardian defect 2: last network type actually declared
-    // to TDLib (class name; a fresh TdApi instance is built
-    // per computation). The callback re-declares only when
-    // the computed type really changed, so frequent mobile
-    // capability changes cannot churn SetNetworkType and
-    // reopen connections mid-upload.
+    // Guardian defect 2 + vc277: last network type actually
+    // declared to TDLib (class name; a fresh TdApi instance
+    // is built per computation), plus the settled-change
+    // policy. SetNetworkType forces every TDLib connection
+    // to reopen, so the callback declares only a change
+    // that stays true through the settle window; transient
+    // none/other/wifi flips during a default-network
+    // handover declare nothing and cannot kill in-flight
+    // upload parts mid-transfer.
     @Volatile
     private var lastDeclaredNetworkType: String? = null
     private val networkTypeMutex = Mutex()
+    private val networkDeclarationPolicy =
+        NetworkTypeDeclarationPolicy()
+    @Volatile
+    private var networkRecheckJob: Job? = null
     private val ownWrites = OwnWrites()
 
     /**
@@ -148,12 +162,57 @@ class TdLibTelegramClient(
 
     private fun handleUpdate(generation: Int, update: TdApi.Object) {
         if (update is TdApi.UpdateSpeedLimitNotification) {
+            // Real Telegram signal, never an app inference:
+            // the server answered a file part with
+            // FLOOD_PREMIUM_WAIT_X (repeat the part after X
+            // seconds; no Premium subscription). TDLib waits
+            // inside the upload, which is the burst-then-
+            // frozen byte pattern; the app cannot remove the
+            // wait, only avoid compounding it and report it
+            // truthfully while it is fresh.
+            val notice = SpeedLimitNotice(
+                isUpload = update.isUpload,
+                receivedAtMs = System.currentTimeMillis()
+            )
+            _speedLimitNotifications.value = notice
+            speedLimitExpiryJob?.cancel()
+            speedLimitExpiryJob = scope.launch {
+                delay(SpeedLimitNotice.TTL_MS.milliseconds)
+                if (_speedLimitNotifications.value == notice) {
+                    _speedLimitNotifications.value = null
+                }
+            }
             SafeLog.w(
                 "TransferDiagnostics",
                 "TELEGRAM_SPEED_LIMIT direction=" +
-                    if (update.isUpload) "UPLOAD" else "DOWNLOAD"
+                    (if (update.isUpload) "UPLOAD" else "DOWNLOAD") +
+                    " atMs=${notice.receivedAtMs}" +
+                    " activeUploadSessions=${uploadSessions.size}" +
+                    " movingUploadSessions=" +
+                    uploadSessions.values.count { it }
             )
-            _speedLimitNotifications.tryEmit(update.isUpload)
+            // Prove the limit's magnitude on device instead
+            // of guessing it: TDLib exposes the expected
+            // Premium speed-up as a read-only option.
+            scope.launch {
+                val optionName = if (update.isUpload) {
+                    "premium_upload_speedup"
+                } else {
+                    "premium_download_speedup"
+                }
+                val speedup = runCatching {
+                    send<TdApi.OptionValue>(TdApi.GetOption(optionName))
+                }.getOrNull()
+                SafeLog.w(
+                    "TransferDiagnostics",
+                    "TELEGRAM_SPEED_LIMIT_SPEEDUP option=$optionName" +
+                        " value=" + when (speedup) {
+                            is TdApi.OptionValueInteger -> speedup.value
+                            is TdApi.OptionValueBoolean -> speedup.value
+                            else -> "unknown"
+                        }
+                )
+            }
         }
         if (update is TdApi.UpdateMessageSendSucceeded) {
             ownWrites.wroteCaption(update.message.id, update.message.content.captionText().orEmpty())
@@ -464,48 +523,141 @@ class TdLibTelegramClient(
         if (client == null || !parametersReady) return
         // Forced declaration (start declares once through
         // here; proxy change forces a fresh route). Records
-        // the type so the callback stays quiet until the
-        // computed type really changes.
-        networkTypeMutex.withLock { declareNetworkTypeLocked() }
+        // the declaration in the policy so the callback
+        // stays quiet until a real settled change.
+        networkTypeMutex.withLock {
+            val (kind, key) = currentNetworkKindAndKey()
+            networkDeclarationPolicy.declareNow(kind, key)
+            declareNetworkTypeLocked(kind, "forced")
+        }
     }
 
     /**
-     * Guardian defect 2: callback path. Computes the type
-     * and declares it only on a real change since the last
-     * declaration; same-type capability churn is a no-op.
-     * Before parameters are ready nothing is recorded, so
-     * the start declaration still happens exactly once.
+     * Guardian defect 2 + vc277 callback path. Observes the
+     * default network and declares only a change that stays
+     * true through the policy's settle window; same-network
+     * capability churn and transient handover flips declare
+     * nothing, so SetNetworkType cannot reopen every TDLib
+     * connection (and kill in-flight upload parts) for a
+     * network that never really changed. Before parameters
+     * are ready nothing is recorded, so the start
+     * declaration still happens exactly once.
      */
     private suspend fun declareNetworkTypeIfChanged() {
         if (client == null || !parametersReady) return
         networkTypeMutex.withLock {
             if (client == null || !parametersReady) return
-            val type = currentNetworkType()
-            if (type.javaClass.name == lastDeclaredNetworkType) {
+            val (kind, key) = currentNetworkKindAndKey()
+            val typeName = kind.toTdNetworkType().javaClass.name
+            if (typeName == lastDeclaredNetworkType &&
+                networkRecheckJob?.isActive != true
+            ) {
+                // Fast path only when no change is settling:
+                // a same-type NEW network must still reach
+                // the policy and declare once settled.
+                val decision = networkDeclarationPolicy.observe(
+                    kind, key, System.currentTimeMillis()
+                )
+                if (decision == NetworkDeclarationDecision.Suppress) {
+                    logNetworkSuppressed(kind, key)
+                    return
+                }
+                handleNetworkDecision(decision, kind)
                 return
             }
-            declareNetworkTypeLocked(type)
+            val decision = networkDeclarationPolicy.observe(
+                kind, key, System.currentTimeMillis()
+            )
+            handleNetworkDecision(decision, kind)
         }
     }
 
-    private suspend fun declareNetworkTypeLocked(
-        type: TdApi.NetworkType = currentNetworkType()
+    /** Caller holds [networkTypeMutex]. */
+    private suspend fun handleNetworkDecision(
+        decision: NetworkDeclarationDecision,
+        kind: DeclaredNetworkKind
     ) {
+        when (decision) {
+            NetworkDeclarationDecision.Declare -> {
+                networkRecheckJob?.cancel()
+                declareNetworkTypeLocked(kind, "settled-change")
+            }
+            NetworkDeclarationDecision.Suppress -> {
+                networkRecheckJob?.cancel()
+                logNetworkSuppressed(kind, null)
+            }
+            is NetworkDeclarationDecision.Wait -> {
+                // Re-observe once the change has had time to
+                // settle; a flip back before then cancels
+                // this through the Suppress path above.
+                networkRecheckJob?.cancel()
+                networkRecheckJob = scope.launch {
+                    delay(decision.remainingMs.milliseconds)
+                    declareNetworkTypeIfChanged()
+                }
+                SafeLog.d(
+                    "TransferDiagnostics",
+                    "NETWORK_TYPE_SETTLING kind=$kind" +
+                        " remainingMs=${decision.remainingMs}" +
+                        " atMs=${System.currentTimeMillis()}"
+                )
+            }
+        }
+    }
+
+    private fun logNetworkSuppressed(
+        kind: DeclaredNetworkKind,
+        key: String?
+    ) {
+        SafeLog.d(
+            "TransferDiagnostics",
+            "NETWORK_TYPE_SUPPRESSED kind=$kind key=$key" +
+                " declared=$lastDeclaredNetworkType" +
+                " atMs=${System.currentTimeMillis()}"
+        )
+    }
+
+    /** Caller holds [networkTypeMutex]. */
+    private suspend fun declareNetworkTypeLocked(
+        kind: DeclaredNetworkKind,
+        reason: String
+    ) {
+        val type = kind.toTdNetworkType()
         runCatching { send<TdApi.Ok>(TdApi.SetNetworkType(type)) }
             .onSuccess {
                 lastDeclaredNetworkType = type.javaClass.name
+                SafeLog.d(
+                    "TransferDiagnostics",
+                    "NETWORK_TYPE_DECLARED kind=$kind" +
+                        " reason=$reason" +
+                        " atMs=${System.currentTimeMillis()}" +
+                        " activeUploadSessions=" +
+                        uploadSessions.size
+                )
             }
             .onFailure {
+                networkDeclarationPolicy.reset()
                 SafeLog.w(TAG, "Could not force a reconnect", it)
             }
     }
 
+    private fun DeclaredNetworkKind.toTdNetworkType():
+        TdApi.NetworkType = when (this) {
+        DeclaredNetworkKind.WIFI -> TdApi.NetworkTypeWiFi()
+        DeclaredNetworkKind.MOBILE -> TdApi.NetworkTypeMobile()
+        DeclaredNetworkKind.OTHER -> TdApi.NetworkTypeOther()
+        DeclaredNetworkKind.NONE -> TdApi.NetworkTypeNone()
+    }
+
     /**
-     * vc276 (Note 49): declare the network type whenever it
-     * changes (WiFi/mobile switch), as TDLib requires, so its
-     * reconnect is not delayed by a stale type mid-upload.
-     * Guardian defect 2: only a real computed type change
-     * declares; capability churn on the same type does not.
+     * vc276 (Note 49) + vc277: declare the network type when
+     * the DEFAULT network really changes (WiFi/mobile
+     * switch), as TDLib requires, so its reconnect is not
+     * delayed by a stale type mid-upload. Default-network
+     * callback only: vc276's empty NetworkRequest matched
+     * every network, so any network's available/lost event
+     * recomputed the type from a possibly-transient
+     * activeNetwork and declared the flip at once.
      */
     private fun registerNetworkCallback() {
         if (networkCallbackRegistered) return
@@ -514,8 +666,7 @@ class TdLibTelegramClient(
             context.getSystemService(ConnectivityManager::class.java)
                 ?: return
         runCatching {
-            manager.registerNetworkCallback(
-                android.net.NetworkRequest.Builder().build(),
+            manager.registerDefaultNetworkCallback(
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
                         scope.launch {
@@ -544,18 +695,28 @@ class TdLibTelegramClient(
         }
     }
 
-    private fun currentNetworkType(): TdApi.NetworkType {
+    /**
+     * The default network's kind plus a stable identity key
+     * (its handle), so a same-type switch to a different
+     * network is still a change worth declaring once
+     * settled, while churn on the same network is not.
+     */
+    private fun currentNetworkKindAndKey():
+        Pair<DeclaredNetworkKind, String?> {
         val manager = context.getSystemService(ConnectivityManager::class.java)
-            ?: return TdApi.NetworkTypeOther()
-        val capabilities = manager.activeNetwork?.let { manager.getNetworkCapabilities(it) }
-            ?: return TdApi.NetworkTypeNone()
-        return when {
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> TdApi.NetworkTypeWiFi()
+            ?: return DeclaredNetworkKind.OTHER to null
+        val network = manager.activeNetwork
+            ?: return DeclaredNetworkKind.NONE to null
+        val capabilities = manager.getNetworkCapabilities(network)
+            ?: return DeclaredNetworkKind.NONE to null
+        val kind = when {
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ->
+                DeclaredNetworkKind.WIFI
             capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ->
-                TdApi.NetworkTypeMobile()
-
-            else -> TdApi.NetworkTypeOther()
+                DeclaredNetworkKind.MOBILE
+            else -> DeclaredNetworkKind.OTHER
         }
+        return kind to network.networkHandle.toString()
     }
 
     private fun TelegramProxy.toTdType(): TdApi.ProxyType = when (type) {

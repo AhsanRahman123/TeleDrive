@@ -178,8 +178,16 @@ fun TransfersScreen(
     val fileRevealer = LocalFileRevealer.current
     val fileOpener = LocalFileOpener.current
     val telegramClient = koinInject<TelegramClient>()
+    // vc277: the notice expires in the client; null means
+    // no fresh Telegram speed-limit signal, so no banner.
     val speedLimitDirection by telegramClient.speedLimitNotifications
-        .map { isUpload -> if (isUpload) 1 else 0 }
+        .map { notice ->
+            when {
+                notice == null -> -1
+                notice.isUpload -> 1
+                else -> 0
+            }
+        }
         .collectAsStateWithLifecycle(initialValue = -1)
     var concurrencyDraft by remember { mutableIntStateOf(transferConcurrency) }
     var confirmClearFinished by remember { mutableStateOf(false) }
@@ -986,7 +994,7 @@ internal fun TransfersToolbar(
                     text = if (speedLimitDirection == 0) {
                         "Telegram has signalled an account-level download speed limit. Pranto Drive cannot remove this server-side restriction. Check Telegram Premium eligibility; TDLib exposes a premium download speed-up option."
                     } else {
-                        "Telegram has signalled an account-level upload speed limit. This is applied by Telegram, not by Pranto Drive."
+                        "Telegram is limiting this account's upload speed, so file parts wait between sends. This is applied by Telegram, not by Pranto Drive; Telegram Premium lifts it."
                     },
                     modifier = Modifier.padding(space.md),
                     style = MaterialTheme.typography.bodySmall,

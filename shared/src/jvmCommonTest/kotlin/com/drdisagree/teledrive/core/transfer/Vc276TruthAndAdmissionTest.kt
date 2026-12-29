@@ -170,16 +170,18 @@ class Vc276TruthAndAdmissionTest {
         assertEquals(0L, snap.aggregateSpeedBytesPerSecond)
     }
 
-    // T2 admission/priority: a running big file is never put
-    // behind smaller user files inside TDLib — one shared user
-    // priority, so bytes share instead of wait-burst-wait.
-    // Claim order still favours small files waiting to start.
+    // T2 admission/priority (vc277 revision): large files
+    // share one TDLib priority so none starves another;
+    // a small file is exactly one step above because
+    // equal TDLib priority is documented FIFO, which
+    // defeated the byte gate's small-file overtake in
+    // vc276. Claim order still favours small files.
     @Test
     fun t2UserUploadsShareOneTdlibPriority() {
         val small = UploadPriority.tdlibPriority(500_000L)
         val medium = UploadPriority.tdlibPriority(50_000_000L)
         val big = UploadPriority.tdlibPriority(1_800_000_000L)
-        assertEquals(small, medium)
+        assertEquals(big + 1, small)
         assertEquals(medium, big)
         assertTrue(
             UploadPriority.claimPriority(500_000L) >

@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
@@ -87,8 +88,14 @@ class DesktopTelegramClient(
     override val connectionState: StateFlow<TelegramConnectionState> =
         _connectionState.asStateFlow()
 
-    private val _speedLimitNotifications = MutableSharedFlow<Boolean>(replay = 1, extraBufferCapacity = 8)
-    override val speedLimitNotifications: Flow<Boolean> = _speedLimitNotifications
+    // vc277: expiring notice, same contract as Android;
+    // one signal must not latch the banner forever.
+    private val _speedLimitNotifications =
+        MutableStateFlow<SpeedLimitNotice?>(null)
+    override val speedLimitNotifications: Flow<SpeedLimitNotice?> =
+        _speedLimitNotifications.asStateFlow()
+    @Volatile
+    private var speedLimitExpiryJob: Job? = null
 
     private val updates = MutableSharedFlow<TdApi.Object>(
         extraBufferCapacity = 4096,
@@ -132,6 +139,26 @@ class DesktopTelegramClient(
     }
 
     private fun handleUpdate(generation: Int, update: TdApi.Object) {
+        if (update is TdApi.UpdateSpeedLimitNotification) {
+            val notice = SpeedLimitNotice(
+                isUpload = update.isUpload,
+                receivedAtMs = System.currentTimeMillis()
+            )
+            _speedLimitNotifications.value = notice
+            speedLimitExpiryJob?.cancel()
+            speedLimitExpiryJob = scope.launch {
+                delay(SpeedLimitNotice.TTL_MS.milliseconds)
+                if (_speedLimitNotifications.value == notice) {
+                    _speedLimitNotifications.value = null
+                }
+            }
+            SafeLog.w(
+                "TransferDiagnostics",
+                "TELEGRAM_SPEED_LIMIT direction=" +
+                    (if (update.isUpload) "UPLOAD" else "DOWNLOAD") +
+                    " atMs=${notice.receivedAtMs}"
+            )
+        }
         if (update is TdApi.UpdateMessageSendSucceeded) {
             ownWrites.wroteCaption(update.message.id, update.message.content.captionText().orEmpty())
         }
@@ -1403,15 +1430,6 @@ class DesktopTelegramClient(
 
         val job = launch {
             updates.onSubscription { subscribed.complete(Unit) }
-                .onEach { update ->
-                    if (update is TdApi.UpdateSpeedLimitNotification) {
-                        _speedLimitNotifications.tryEmit(update.isUpload)
-                        SafeLog.w(
-                            "TransferDiagnostics",
-                            "TELEGRAM_SPEED_LIMIT direction=${if (update.isUpload) "UPLOAD" else "DOWNLOAD"}"
-                        )
-                    }
-                }
                 .filterIsInstance<TdApi.UpdateFile>()
                 .filter { it.file.id == downloadedFileId.await() }
                 .collect { update ->

@@ -24,6 +24,35 @@ data class TelegramDocumentCopyResult(
     val error: TelegramException? = null
 )
 
+/**
+ * Telegram signalled an account-level speed restriction
+ * (TDLib updateSpeedLimitNotification, raised when the
+ * server answers a file part with FLOOD_PREMIUM_WAIT_X:
+ * the part must be repeated after X seconds because the
+ * account has no Premium subscription; only possible
+ * after tens of gigabytes transferred). A notice, not a
+ * state: it is fresh for [TTL_MS], then stale, so one
+ * signal cannot latch a banner for the process lifetime
+ * (vc276) or hide a later notice in the other direction.
+ */
+data class SpeedLimitNotice(
+    val isUpload: Boolean,
+    val receivedAtMs: Long
+) {
+    fun isFresh(nowMs: Long): Boolean =
+        nowMs - receivedAtMs in 0 until TTL_MS
+
+    companion object {
+        /**
+         * How long a notice stays shown. The limit itself
+         * is re-signalled by Telegram while it binds, so a
+         * still-limited transfer re-notices; a passed limit
+         * stops being announced within this window.
+         */
+        const val TTL_MS: Long = 15L * 60L * 1000L
+    }
+}
+
 /** No TDLib types cross this boundary. */
 interface TelegramClient {
 
@@ -31,10 +60,11 @@ interface TelegramClient {
     val connectionState: StateFlow<TelegramConnectionState>
 
     /**
-     * Emits whether Telegram has signalled an account-level speed restriction.
-     * true = upload, false = download. Platforms without TDLib speed diagnostics emit nothing.
+     * The latest Telegram speed-limit notice, or null when
+     * none is fresh. Platforms without TDLib speed
+     * diagnostics emit nothing.
      */
-    val speedLimitNotifications: Flow<Boolean> get() = emptyFlow()
+    val speedLimitNotifications: Flow<SpeedLimitNotice?> get() = emptyFlow()
 
     /** Safe to call repeatedly. */
     suspend fun start(credentials: TelegramCredentials)
