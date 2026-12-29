@@ -3013,7 +3013,14 @@ internal fun IslandPlayer(
                                 IslandSwipeAction.PAGE_BACK ->
                                     switchIslandPage(false)
                                 IslandSwipeAction.COLLAPSE ->
-                                    expanded = false
+                                    // vc278 integrator: the
+                                    // customize panel scroll owns
+                                    // vertical drags; a panel
+                                    // finger-scroll must never
+                                    // collapse the card under it.
+                                    if (!customizeOpen) {
+                                        expanded = false
+                                    }
                                 else -> Unit
                             }
                         },
