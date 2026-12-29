@@ -71,7 +71,8 @@ class Vc276IslandTruthUiTest {
         ),
         overallProgress = 0.8f,
         uploadingActive = 1,
-        uploadingSpeedBytesPerSecond = 1_200_000L,
+        // Pranto's network class (10–11 MB/s), not a cap.
+        uploadingSpeedBytesPerSecond = 10_400_000L,
         uploadingTransferredBytes = 147_000_000L,
         uploadingTotalBytes = 1_800_000_000L,
         downloadingActive = 0,
@@ -88,7 +89,7 @@ class Vc276IslandTruthUiTest {
         batchCompletedBytes = 953_000_000L,
         currentName = "big-recording-2026-12-29.mp4",
         truthPercent = 40,
-        truthEtaSeconds = 1_400L
+        truthEtaSeconds = 154L
     )
 
     private fun shot(name: String) {
