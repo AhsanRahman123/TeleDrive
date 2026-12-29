@@ -3,7 +3,9 @@ package com.drdisagree.teledrive.presentation.components
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -15,7 +17,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,6 +26,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -169,40 +173,90 @@ private fun ScrollEdgeControlRow(
     onTop: () -> Unit,
     onBottom: () -> Unit
 ) {
-    Row(
+    // vc278 Note 70: much smaller visual (76x30dp glass pill,
+    // 18dp arrows), same 48dp touch points on each half.
+    // Pressed feedback is clipped to each half-pill shape,
+    // never a rectangular box (Note 31).
+    Box(
         modifier = modifier
             .zIndex(2f)
-            .clip(RoundedCornerShape(24.dp))
-            // vc189 Note 15: genuinely translucent glass, not a white veil.
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f))
-            .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                shape = RoundedCornerShape(24.dp)
-            ),
-        horizontalArrangement = Arrangement.spacedBy(0.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .size(width = 96.dp, height = 48.dp)
+            .testTag("scroll-edge-pill"),
+        contentAlignment = Alignment.Center
     ) {
-        IconButton(onClick = onTop) {
-            Icon(
-                imageVector = Icons.Filled.KeyboardArrowUp,
-                contentDescription = "Go to first item",
-                tint = MaterialTheme.colorScheme.onSurface
-            )
-        }
-        if (jumping) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(20.dp).padding(end = 4.dp),
-                strokeWidth = 2.dp,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-        IconButton(onClick = onBottom, enabled = !jumping) {
-            Icon(
-                imageVector = Icons.Filled.KeyboardArrowDown,
-                contentDescription = "Go to last item",
-                tint = MaterialTheme.colorScheme.onSurface
-            )
+        Box(
+            modifier = Modifier
+                .size(width = 76.dp, height = 30.dp)
+                .clip(RoundedCornerShape(50.dp))
+                .background(
+                    MaterialTheme.colorScheme.surface
+                        .copy(alpha = 0.45f)
+                )
+                .border(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme
+                        .outlineVariant.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(50.dp)
+                )
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(0.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(
+                        RoundedCornerShape(
+                            topStart = 50.dp,
+                            bottomStart = 50.dp
+                        )
+                    )
+                    .clickable { onTop() }
+                    .semantics {
+                        contentDescription = "Go to first item"
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.KeyboardArrowUp,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(
+                        RoundedCornerShape(
+                            topEnd = 50.dp,
+                            bottomEnd = 50.dp
+                        )
+                    )
+                    .clickable(enabled = !jumping) { onBottom() }
+                    .semantics {
+                        contentDescription = "Go to last item"
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                if (jumping) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled
+                            .KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme
+                            .onSurface,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
     }
 }

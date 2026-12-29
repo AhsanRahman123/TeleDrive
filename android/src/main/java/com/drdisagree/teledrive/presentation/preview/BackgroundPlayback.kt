@@ -606,6 +606,16 @@ class BackgroundPlaybackController(
      * over that page (the stale pill over the next song's lyrics).
      * It returns when the sync consumes the target and the page
      * either claims the file or the user leaves the player.
+     *
+     * vc278 Note 84/54 (island slice, seam with video slice):
+     * the pending target only suppresses while a full player is
+     * actually on screen to sync it. Island Next/Previous with
+     * no full player composed records the same pending target
+     * and nothing ever consumes it, so the old predicate hid
+     * the media island for good (music kept playing, island
+     * flipped to transfers-empty) for audio AND video. With no
+     * full player the island stays and shows the new track;
+     * the pending target still syncs the pager on return.
      */
     fun miniPlayerVisible(toggleOn: Boolean): Boolean =
         BackgroundPlaybackPolicy.miniPlayerVisible(

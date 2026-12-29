@@ -312,13 +312,11 @@ fun TransfersScreen(
     val listState = rememberLazyListState()
     val lifted by rememberToolbarLift(listState)
     val islandClearance = LocalIslandClearance.current
-    val islandTopClearance by animateDpAsState(
-        targetValue = maxOf(
-            TRANSFERS_SCROLL_PILL_TOP_CLEARANCE,
-            islandClearance.expandedClearanceDp.dp
-        ),
-        label = "transfers-island-clearance"
-    )
+    // vc278: the island shell reserves its band above the
+    // whole screen, so this list needs only its scroll-pill
+    // clearance (the old expanded-card push would double it).
+    @Suppress("UNUSED_EXPRESSION") islandClearance
+    val islandTopClearance = TRANSFERS_SCROLL_PILL_TOP_CLEARANCE
 
     Scaffold(
         snackbarHost = { SwipeDismissSnackbarHost(snackbarHostState) },
@@ -652,11 +650,16 @@ fun TransfersScreen(
                             selectedTransferIds - visibleIds
                         }
                     },
+                    // vc278 Note 83: plain words — the loaded
+                    // window vs the whole list, never a bare
+                    // "201 of 924 shown".
                     shownText = if (matchedTotal > visibleIds.size) {
-                        "${visibleIds.size} of $matchedTotal shown · " +
+                        "Showing first ${visibleIds.size} of " +
+                            "$matchedTotal transfers — scroll " +
+                            "to load more · " +
                             "${selectedTransferIds.intersect(visibleIds).size} selected"
                     } else {
-                        "${visibleIds.size} shown · " +
+                        "$matchedTotal transfers · " +
                             "${selectedTransferIds.intersect(visibleIds).size} selected"
                     },
                     headerCountsLabel = if (state.activeTotal > 0) {

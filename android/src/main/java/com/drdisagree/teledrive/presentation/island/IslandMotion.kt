@@ -52,15 +52,27 @@ class IslandIdleClock(private val startMillis: Long) {
  */
 class IslandGestureOwnership {
     private var sliderDownAtMillis: Long = Long.MIN_VALUE
+    private var sliderActive: Boolean = false
 
     fun onSliderDown(nowMillis: Long) {
         sliderDownAtMillis = nowMillis
+        sliderActive = true
+    }
+
+    /** vc278 Note 18/83: release ends slider ownership. */
+    fun onSliderUp(nowMillis: Long) {
+        @Suppress("UNUSED_EXPRESSION") nowMillis
+        sliderActive = false
     }
 
     /** True when the body swipe starting at [gestureStartMillis]
-     * may flip the page (no slider claimed this gesture). */
+     * may flip the page (no slider claimed this gesture).
+     * vc278: while a slider holds the finger the body never
+     * flips, even if the slider registered after the gesture
+     * started (volume/seek drags flipped the page on release
+     * and the value jumped). */
     fun bodySwipeAllowed(gestureStartMillis: Long): Boolean =
-        sliderDownAtMillis < gestureStartMillis
+        !sliderActive && sliderDownAtMillis < gestureStartMillis
 }
 
 /**
@@ -100,15 +112,22 @@ fun islandCardMetrics(
     compact: Boolean
 ): IslandCardMetrics {
     val scale = cardScalePercent.coerceIn(60f, 100f) / 100f
-    val available = (screenWidthDp - cardMarginDp * 2f)
-        .coerceAtLeast(160f)
-    val width = (available *
-        cardWidthPercent.coerceIn(55f, 100f) / 100f)
-        .coerceIn(176f, 560f)
+    // vc278 Notes 57/61: width percent is of the SCREEN and
+    // the margin subtracts in full on both sides at every
+    // percent, so raising Card margin visibly shrinks the
+    // card (the old percent-of-available made margin nearly
+    // dead at small widths). Floor 80% / 240dp: customize
+    // sliders stay usable, recovery never needs Reset.
+    val width = (screenWidthDp *
+        cardWidthPercent.coerceIn(80f, 100f) / 100f -
+        cardMarginDp * 2f)
+        .coerceIn(240f, 560f)
     val baseMaxHeight = if (compact) {
         (screenHeightDp - 108f).coerceIn(220f, 340f)
     } else {
-        560f
+        // vc278 Note 14: portrait card capped so the screen
+        // below the island band stays usable.
+        (screenHeightDp - 286f).coerceIn(320f, 520f)
     }
     return IslandCardMetrics(
         widthDp = width,
@@ -176,6 +195,9 @@ object IslandSliderOwnership {
     val ownership = IslandGestureOwnership()
     fun sliderDown(nowMillis: Long = System.currentTimeMillis()) {
         ownership.onSliderDown(nowMillis)
+    }
+    fun sliderUp(nowMillis: Long = System.currentTimeMillis()) {
+        ownership.onSliderUp(nowMillis)
     }
     fun bodySwipeAllowed(gestureStartMillis: Long): Boolean =
         ownership.bodySwipeAllowed(gestureStartMillis)
