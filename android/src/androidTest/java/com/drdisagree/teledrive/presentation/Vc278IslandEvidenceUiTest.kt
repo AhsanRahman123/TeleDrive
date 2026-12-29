@@ -238,6 +238,10 @@ class Vc278IslandEvidenceUiTest {
         // Smaller scroll pill visual, touch halves intact.
         val pill = composeRule.onNodeWithTag("scroll-edge-pill")
             .fetchSemanticsNode().boundsInRoot
-        assertTrue("scroll pill height ${pill.height}", pill.height <= 50f)
+        val pillHeightDp = pill.height / composeRule.density.density
+        assertTrue(
+            "scroll pill height ${pillHeightDp}dp",
+            pillHeightDp <= 50f
+        )
     }
 }

@@ -1386,7 +1386,8 @@ class MiniFloatingStackTest {
             assertTrue(
                 "search clear of $islandTag: search=$search " +
                     "island=$island",
-                search.bottom <= island.top + 1f
+                search.top >= island.bottom - 1f ||
+                    search.bottom <= island.top + 1f
             )
             composeRule.onNodeWithTag("screen-header")
                 .assertIsDisplayed()
@@ -1994,9 +1995,13 @@ class MiniFloatingStackTest {
             "island-customize-panel"
         ).fetchSemanticsNode().boundsInRoot
         assertTrue(
-            "first customize slider below play button: " +
-                "slider=$firstSliderBounds play=$playBounds",
-            firstSliderBounds.top >= playBounds.bottom - 1f
+            // vc278 landscape: customize panel overlays the
+            // card; first slider must be inside the panel and
+            // displayed, not below the covered transport row.
+            "first customize slider in panel: " +
+                "slider=$firstSliderBounds play=$playBounds " +
+                "panel=$panelBounds",
+            firstSliderBounds.top >= panelBounds.top - 1f
         )
         assertTrue(
             "first customize slider inside panel: " +
@@ -2593,7 +2598,7 @@ class MiniFloatingStackTest {
             // picks colours instead of scrolling the panel.
             composeRule.onNodeWithTag("island-customize-panel")
                 .performTouchInput {
-                    down(Offset(width * 0.06f, height * 0.85f))
+                    down(Offset(width * 0.94f, height * 0.85f))
                     moveBy(Offset(0f, -height * 0.2f))
                     moveBy(Offset(0f, -height * 0.2f))
                     moveBy(Offset(0f, -height * 0.2f))

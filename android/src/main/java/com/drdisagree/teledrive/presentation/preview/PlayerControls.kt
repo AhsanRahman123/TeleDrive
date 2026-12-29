@@ -3775,16 +3775,36 @@ internal fun LyricsLines(
         )
         if (!isPlaying) displayMs = positionMs
     }
+    val contentState = rememberUpdatedState(content)
     LaunchedEffect(isPlaying, speed) {
         if (!isPlaying) return@LaunchedEffect
+        // vc278 integrator: delay ticker, not withFrameMillis —
+        // a perpetual frame callback never lets Compose idle
+        // (alt/arc/vc218 lyrics tests) and burns frames past
+        // the last line. Frame-rate only while a line is
+        // filling (vc265 speed rules); otherwise sleep.
         while (true) {
-            androidx.compose.runtime.withFrameMillis { }
             val nextDisplayMs = lyricsClock.displayAt(
                 System.currentTimeMillis()
             ) + metrolistPresentationLeadMs(60f, speed)
             if (nextDisplayMs != displayMs) {
                 displayMs = nextDisplayMs
             }
+            val lines = contentState.value.lines
+            val filling = contentState.value.synced &&
+                lines.any { line ->
+                    val start = line.timeMs
+                    start != null && nextDisplayMs >= start
+                } && run {
+                    val idx = activeLyricIndex(
+                        lines, nextDisplayMs
+                    )
+                    val nextStart = lines.getOrNull(idx + 1)
+                        ?.timeMs
+                    idx >= 0 && nextStart != null &&
+                        nextDisplayMs < nextStart
+                }
+            delay(if (filling) 16L else 120L)
         }
     }
     val effectivePositionState = rememberUpdatedState(displayMs)
