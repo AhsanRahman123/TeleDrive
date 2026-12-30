@@ -77,6 +77,10 @@ class PartDownloader(
         }
 
         // Per-part received bytes (index into `remaining`), capped when summed.
+        // Progress base is the resume prefix only: `written` grows
+        // as parts join and must not be added on top of the joined
+        // parts' plain sizes (that double-counted every joined part).
+        val baseWritten = written
         val received = AtomicLongArray(remaining.size)
         val joined = BooleanArray(remaining.size)
         val progressLock = Any()
@@ -84,7 +88,7 @@ class PartDownloader(
 
         fun emitProgress() {
             val total = synchronized(progressLock) {
-                var sum = written
+                var sum = baseWritten
                 for (i in remaining.indices) {
                     sum += if (joined[i]) {
                         remaining[i].plainSize
