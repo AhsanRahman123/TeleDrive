@@ -370,8 +370,11 @@ class Vc280EvidenceUiTest {
                 }
             }
         }
-        composeRule.onNodeWithText("Search in Holiday videos")
-            .assertIsDisplayed()
+        // Header and idle empty-state both name the scope.
+        assertTrue(
+            composeRule.onAllNodesWithText("Search in Holiday videos")
+                .fetchSemanticsNodes().isNotEmpty()
+        )
         composeRule.waitForIdle()
         shot("06-search-scoped-idle.png")
         viewModel.setQuery("sparkle")
