@@ -72,7 +72,15 @@ object FileParts {
         partCount = partCount,
         partIndex = 0,
         partOffset = 0L,
-        partSize = recordedPartSize
-            ?: sizeOf(0, manifest.sizeBytes, partSizeFor(manifest.sizeBytes))
+        partSize = recordedPartSize ?: run {
+            // Derive geometry from partCount: legacy 512 MiB
+            // vs parallel 32 MiB, whichever slices to the
+            // recorded count. Never guess 32 for legacy.
+            val slice = listOf(PARALLEL_PART_SIZE, PART_SIZE)
+                .firstOrNull {
+                    countFor(manifest.sizeBytes, it) == partCount
+                } ?: partSizeFor(manifest.sizeBytes)
+            sizeOf(0, manifest.sizeBytes, slice)
+        }
     )
 }
