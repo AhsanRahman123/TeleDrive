@@ -1,6 +1,6 @@
 package com.drdisagree.teledrive.desktop.files
 
-import com.drdisagree.teledrive.domain.model.TelegramCredentials
+import com.drdisagree.teledrive.core.telegram.TelegramCredentials
 import com.drdisagree.teledrive.domain.model.UserPreferences
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import java.io.File

@@ -58,6 +58,7 @@ dependencies {
     implementation(libs.vlcj)
     implementation(libs.twelvemonkeys.webp)
     testImplementation(libs.junit)
+    testImplementation(libs.cmp.ui.test.junit4)
     testImplementation(libs.koin.test)
 }
 
