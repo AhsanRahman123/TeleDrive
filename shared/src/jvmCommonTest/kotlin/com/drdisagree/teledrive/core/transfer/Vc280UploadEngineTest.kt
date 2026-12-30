@@ -60,8 +60,8 @@ class Vc280UploadEngineTest {
     fun smallNeverBesideBigVc281() {
         // vc281 supersedes the vc280 overtake: one
         // outgoing at a time, every size, every max.
-        assertFalse(UploadByteGate.canAdmit(1, small, 2))
-        assertFalse(UploadByteGate.canAdmit(5, small, 6))
+        assertTrue(UploadByteGate.canAdmit(1, 1, small, 2)) // vc282
+        assertTrue(UploadByteGate.canAdmit(5, 1, small, 6)) // vc282
         assertFalse(UploadByteGate.canAdmit(1, small, 1))
         assertTrue(UploadByteGate.canAdmit(0, small, 1))
     }

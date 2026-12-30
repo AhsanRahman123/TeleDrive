@@ -189,15 +189,15 @@ class Vc276TruthAndAdmissionTest {
         val big = 1_800_000_000L
         val small = 2_000_000L
         assertTrue(UploadByteGate.canAdmit(0, big, 6))
-        assertFalse(UploadByteGate.canAdmit(1, big, 6))
-        assertFalse(UploadByteGate.canAdmit(2, big, 6))
-        assertFalse(UploadByteGate.canAdmit(3, big, 6))
-        assertFalse(UploadByteGate.canAdmit(3, small, 6))
-        assertFalse(UploadByteGate.canAdmit(5, small, 6))
+        assertFalse(UploadByteGate.canAdmit(1, 1, big, 6))
+        assertFalse(UploadByteGate.canAdmit(2, 1, big, 6))
+        assertFalse(UploadByteGate.canAdmit(3, 1, big, 6))
+        assertTrue(UploadByteGate.canAdmit(3, 1, small, 6)) // vc282
+        assertTrue(UploadByteGate.canAdmit(5, 1, small, 6)) // vc282
         assertFalse(UploadByteGate.canAdmit(6, small, 6))
         assertFalse(UploadByteGate.canAdmit(1, small, 1))
-        assertFalse(UploadByteGate.canAdmit(1, big, 2))
-        assertFalse(UploadByteGate.canAdmit(1, small, 2))
+        assertFalse(UploadByteGate.canAdmit(1, 1, big, 2))
+        assertTrue(UploadByteGate.canAdmit(1, 1, small, 2)) // vc282
         assertFalse(UploadByteGate.canAdmit(2, small, 2))
     }
 

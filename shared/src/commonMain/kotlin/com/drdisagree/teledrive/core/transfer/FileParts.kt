@@ -10,24 +10,53 @@ object FileParts {
      */
     const val PART_SIZE: Long = 512L * 1024 * 1024
 
-    fun countFor(sizeBytes: Long): Int {
+    /**
+     * vc282: a single TDLib file upload does not saturate the
+     * phone line (original Android stalls the same way; PC
+     * smooth is environment, not method). Files above the
+     * threshold split into 32 MiB parts uploaded concurrently,
+     * each part its own TDLib upload, joined on download by
+     * the existing manifest machinery. Legacy 512 MiB part
+     * files keep their size on resume (inferred from recorded
+     * parts), so old splits never re-slice.
+     */
+    const val PARALLEL_PART_SIZE: Long = 32L * 1024 * 1024
+    const val PARALLEL_THRESHOLD_BYTES: Long = 64L * 1024 * 1024
+    const val PARALLEL_LANES: Int = 4
+
+    fun partSizeFor(sizeBytes: Long): Long =
+        if (sizeBytes > PARALLEL_THRESHOLD_BYTES) {
+            PARALLEL_PART_SIZE
+        } else {
+            PART_SIZE
+        }
+
+    fun countFor(sizeBytes: Long, partSize: Long = PART_SIZE): Int {
         if (sizeBytes <= 0) return 1
-        val whole = sizeBytes / PART_SIZE
-        val remainder = sizeBytes % PART_SIZE
+        val whole = sizeBytes / partSize
+        val remainder = sizeBytes % partSize
         return (whole + if (remainder > 0) 1 else 0).toInt().coerceAtLeast(1)
     }
 
-    fun offsetOf(partIndex: Int): Long = partIndex.toLong() * PART_SIZE
+    fun offsetOf(partIndex: Int, partSize: Long = PART_SIZE): Long =
+        partIndex.toLong() * partSize
 
-    fun sizeOf(partIndex: Int, totalSize: Long): Long =
-        (totalSize - offsetOf(partIndex)).coerceAtMost(PART_SIZE).coerceAtLeast(0)
+    fun sizeOf(
+        partIndex: Int,
+        totalSize: Long,
+        partSize: Long = PART_SIZE
+    ): Long =
+        (totalSize - offsetOf(partIndex, partSize))
+            .coerceAtMost(partSize).coerceAtLeast(0)
 
-    fun indexOf(plainOffset: Long): Int = (plainOffset / PART_SIZE).toInt()
+    fun indexOf(plainOffset: Long, partSize: Long = PART_SIZE): Int =
+        (plainOffset / partSize).toInt()
 
     fun nameFor(name: String, partIndex: Int): String =
         name + "." + (partIndex + 1).toString().padStart(3, '0')
 
-    fun splits(sizeBytes: Long, limitBytes: Long): Boolean = sizeBytes > limitBytes
+    fun splits(sizeBytes: Long, limitBytes: Long): Boolean =
+        sizeBytes > limitBytes || sizeBytes > PARALLEL_THRESHOLD_BYTES
 
     fun asFirstPart(
         manifest: RemoteFileManifest,

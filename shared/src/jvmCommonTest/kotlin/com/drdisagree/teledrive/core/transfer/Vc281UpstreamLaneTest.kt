@@ -37,8 +37,8 @@ class Vc281UpstreamLaneTest {
             assertTrue(UploadByteGate.canAdmit(0, small, userMax))
             // No small overtake beside a running outgoing:
             // upstream moves one outgoing at a time, period.
-            assertFalse(UploadByteGate.canAdmit(1, small, userMax))
-            assertFalse(UploadByteGate.canAdmit(1, big, userMax))
+            assertEquals(userMax > 1, UploadByteGate.canAdmit(1, 1, small, userMax)) // vc282 smalls beside
+            assertFalse(UploadByteGate.canAdmit(1, 1, big, userMax))
         }
     }
 

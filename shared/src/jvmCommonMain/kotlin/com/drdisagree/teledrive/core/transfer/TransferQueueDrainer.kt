@@ -49,7 +49,7 @@ class TransferQueueDrainer(
     var onQueueDrained: (() -> Unit)? = null
 
     private val claimLock = Mutex()
-    private val executing = mutableMapOf<String, TransferType>()
+    private val executing = mutableMapOf<String, Pair<TransferType, Long>>()
 
     /**
      * The Pause-all hold (vc184 A2): while set, no drain claims new work. The
@@ -297,14 +297,38 @@ class TransferQueueDrainer(
         // order still favours a waiting small file ahead
         // of a waiting large (priority column); it just
         // never runs beside the running outgoing.
-        val uploading = executing.values.any { !it.isIncoming }
-        val next = nextClaimable(
+        // vc282: one large outgoing claimed; small outgoing
+        // claim beside it within the user maximum (byte gate
+        // enforces the same shape at byte phase).
+        val prefs = settingsRepository.preferences.first()
+        val max = concurrencyOf(prefs)
+        val outgoing = executing.values.filter { !it.first.isIncoming }
+        val largeRunning = outgoing.any {
+            it.second > UploadByteGate.SMALL_FILE_BYTES
+        }
+        var candidate = nextClaimable(
             includeBackups = includeBackups,
             skip = executing.keys,
-            includeUploads = !uploading
-        ) ?: return@withLock null
+            includeUploads = outgoing.size < max
+        )
+        if (candidate != null && !candidate.type.isIncoming &&
+            largeRunning &&
+            candidate.sizeBytes > UploadByteGate.SMALL_FILE_BYTES
+        ) {
+            // A second large waits; a small or download behind
+            // it may still claim.
+            candidate = nextClaimable(
+                includeBackups = includeBackups,
+                skip = executing.keys + candidate.id,
+                includeUploads = outgoing.size < max
+            )?.takeIf {
+                it.type.isIncoming ||
+                    it.sizeBytes <= UploadByteGate.SMALL_FILE_BYTES
+            }
+        }
+        val next = candidate ?: return@withLock null
         transferDao.setState(next.id, TransferState.RUNNING, System.currentTimeMillis())
-        executing[next.id] = next.type
+        executing[next.id] = next.type to next.sizeBytes
         next.id
     }
 

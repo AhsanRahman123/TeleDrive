@@ -37,14 +37,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 class UploadByteGate {
 
     class Permit internal constructor(
-        private val gate: UploadByteGate
+        private val gate: UploadByteGate,
+        private val sizeBytes: Long = 0L
     ) {
         private var released = false
 
         suspend fun release() {
             if (released) return
             released = true
-            gate.release()
+            gate.release(sizeBytes)
         }
     }
 
@@ -58,6 +59,7 @@ class UploadByteGate {
 
     private val mutex = Mutex()
     private var active = 0
+    private var activeLarge = 0
     private var nextSeq = 0L
     private val waiters = mutableListOf<Waiter>()
 
@@ -89,20 +91,22 @@ class UploadByteGate {
                 if (waiters.remove(waiter)) {
                     // Never admitted; nothing to hand back.
                 } else if (waiter.admitted.isCompleted) {
-                    // Admitted in the same instant as the abort:
-                    // hand the slot to the next waiter.
                     active--
+                    if (waiter.sizeBytes > SMALL_FILE_BYTES) {
+                        activeLarge--
+                    }
                     admitLocked()
                 }
             }
             throw error
         }
-        return Permit(this)
+        return Permit(this, sizeBytes)
     }
 
-    private suspend fun release() {
+    private suspend fun release(sizeBytes: Long) {
         mutex.withLock {
             active--
+            if (sizeBytes > SMALL_FILE_BYTES) activeLarge--
             admitLocked()
         }
     }
@@ -113,11 +117,18 @@ class UploadByteGate {
      * and no waiter ever runs beside another.
      */
     private fun admitLocked() {
-        if (active > 0) return
-        val next = waiters.minByOrNull { it.seq } ?: return
-        waiters.remove(next)
-        active++
-        next.admitted.complete(Unit)
+        // vc282: one large byte lane; small files move beside
+        // it within the user maximum, so a folder of smalls
+        // never queues one-by-one behind a large file.
+        while (true) {
+            val next = waiters.sortedBy { it.seq }.firstOrNull {
+                canAdmit(active, activeLarge, it.sizeBytes, it.userMax)
+            } ?: return
+            waiters.remove(next)
+            active++
+            if (next.sizeBytes > SMALL_FILE_BYTES) activeLarge++
+            next.admitted.complete(Unit)
+        }
     }
 
     companion object {
@@ -138,17 +149,18 @@ class UploadByteGate {
             active: Int,
             sizeBytes: Long,
             userMax: Int
+        ): Boolean = canAdmit(active, 0, sizeBytes, userMax)
+
+        fun canAdmit(
+            active: Int,
+            activeLarge: Int,
+            sizeBytes: Long,
+            userMax: Int
         ): Boolean {
-            // vc281: one outgoing byte lane at every user
-            // maximum and every size. The user's 1-6
-            // setting still bounds claimed slots (downloads
-            // beside the one outgoing); it never admits a
-            // second outgoing.
-            @Suppress("UNUSED_PARAMETER")
             val max = userMax.coerceIn(1, 6)
-            @Suppress("UNUSED_EXPRESSION")
-            sizeBytes
-            return active == 0
+            if (active >= max) return false
+            // One large lane; smalls beside within max.
+            return sizeBytes <= SMALL_FILE_BYTES || activeLarge == 0
         }
     }
 }

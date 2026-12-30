@@ -84,7 +84,7 @@ jobs:
           --tests "*BackupDriveVc257Test*"
           --tests "*OnlineLyricsTest*"
           --tests "*EmbeddedLyricsTest*"
-          --tests "*TelegramMediaByteSourceVc259Test*" --tests "*LiveSyncTest*" --tests "*FolderDownloadCountsTest*" --tests "*UploadSessionMatcherTest*" --tests "*TransferTruthEngineTest*" --tests "*Vc275StallAndGateTest*" --tests "*Vc275PruneQuarantineTest*" --tests "*Vc276TruthAndAdmissionTest*" --tests "*Vc277UploadMovementTest*" --tests "*SortMemoryTest*" --tests "*Vc278StorageTruthTest*" --tests "*Vc278UploadEvidenceTest*" --tests "*Vc280UploadQueueTest*" --tests "*Vc280UploadEngineTest*" --tests "*Vc280NetworkPolicyTest*" --tests "*Vc281UpstreamLaneTest*" --tests "*Vc281GuardianFixTest*" --tests "*SplitReuploadCancelTest*" --tests "*LargeDownloadTest*" --tests "*PartDownloaderTest*"
+          --tests "*TelegramMediaByteSourceVc259Test*" --tests "*LiveSyncTest*" --tests "*FolderDownloadCountsTest*" --tests "*UploadSessionMatcherTest*" --tests "*TransferTruthEngineTest*" --tests "*Vc275StallAndGateTest*" --tests "*Vc275PruneQuarantineTest*" --tests "*Vc276TruthAndAdmissionTest*" --tests "*Vc277UploadMovementTest*" --tests "*SortMemoryTest*" --tests "*Vc278StorageTruthTest*" --tests "*Vc278UploadEvidenceTest*" --tests "*Vc280UploadQueueTest*" --tests "*Vc280UploadEngineTest*" --tests "*Vc280NetworkPolicyTest*" --tests "*Vc281UpstreamLaneTest*" --tests "*Vc281GuardianFixTest* --tests "*Vc282ParallelUploadTest*"" --tests "*SplitReuploadCancelTest*" --tests "*LargeDownloadTest*" --tests "*PartDownloaderTest*"
 
       # vc280 download: desktop writer tests live in :desktop.
       - name: Run vc280 desktop download writer tests
