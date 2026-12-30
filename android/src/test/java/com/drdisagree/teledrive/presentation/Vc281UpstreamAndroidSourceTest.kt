@@ -78,7 +78,7 @@ class Vc281UpstreamAndroidSourceTest {
                 "teledrive/core/transfer/TransferQueueDrainer.kt"
         )
         assertTrue(drainer.contains("includeUploads"))
-        assertTrue(drainer.contains("!uploading"))
+        assertTrue(drainer.contains("largeRunning")) // vc282
         assertTrue(drainer.contains("isIncoming"))
     }
 
@@ -111,9 +111,9 @@ class Vc281UpstreamAndroidSourceTest {
     }
 
     @Test
-    fun versionIsVc281() {
+    fun versionIsVc282() {
         val gradle = source("android/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 281"))
-        assertTrue(gradle.contains("1.5.0-vc281"))
+        assertTrue(gradle.contains("versionCode = 282"))
+        assertTrue(gradle.contains("1.5.0-vc282"))
     }
 }
