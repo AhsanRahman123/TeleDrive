@@ -2148,7 +2148,7 @@ class TdLibTelegramClient(
         val useManagedQueue = chatId != null && messageId != null
         val subscribed = CompletableDeferred<Unit>()
         val downloadedFileId = CompletableDeferred<Int>()
-        @Volatile var downloadCompleted = false
+        val downloadCompleted = java.util.concurrent.atomic.AtomicBoolean(false)
 
         val job = launch {
             // vc278: speed-limit signals are recorded once, timed,
@@ -2161,7 +2161,7 @@ class TdLibTelegramClient(
                     val local = update.file.local
                     val readyPath = update.file.readyPath()
                     if (readyPath != null) {
-                        downloadCompleted = true
+                        downloadCompleted.set(true)
                         trySend(TelegramDownloadEvent.Completed(readyPath, update.file.size))
                         close()
                     } else {
@@ -2182,7 +2182,7 @@ class TdLibTelegramClient(
         downloadedFileId.complete(fileId)
 
         file.readyPath()?.let { path ->
-            downloadCompleted = true
+            downloadCompleted.set(true)
             trySend(TelegramDownloadEvent.Completed(path, file.size))
             close()
         }
@@ -2198,7 +2198,7 @@ class TdLibTelegramClient(
                 ensureManagedDownload(fileId, chatId!!, messageId!!, queuePriority)
                 val current = send<TdApi.File>(TdApi.GetFile(fileId))
                 current.readyPath()?.let { path ->
-                    downloadCompleted = true
+                    downloadCompleted.set(true)
                     trySend(TelegramDownloadEvent.Completed(path, current.size))
                     close()
                 }
@@ -2230,7 +2230,7 @@ class TdLibTelegramClient(
                 val started: TdApi.File =
                     send(TdApi.DownloadFile(fileId, queuePriority.coerceIn(1, 32), 0, 0, false))
                 started.readyPath()?.let { path ->
-                    downloadCompleted = true
+                    downloadCompleted.set(true)
                     trySend(TelegramDownloadEvent.Completed(path, started.size))
                     close()
                 }
@@ -2253,7 +2253,7 @@ class TdLibTelegramClient(
                 // re-attaching re-issues the request. Never on the
                 // completion path: awaitClose can run while the collector
                 // is still finalizing the completed copy.
-                if (!downloadCompleted) {
+                if (!downloadCompleted.get()) {
                     client?.send(TdApi.CancelDownloadFile(fileId, false)) { }
                 }
             }
