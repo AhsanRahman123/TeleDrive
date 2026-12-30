@@ -7,21 +7,32 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * vc276 (Note 49): admission for byte-moving uploads.
+ * vc280 (Note 83, proof 2026-12-30): admission for
+ * byte-moving uploads.
  *
  * Preparation (hash, thumbnail, icon, staging) runs in the
  * drainer's claimed slots without holding a byte slot. Only
- * the byte phase passes this gate, capped at [byteCap] large
- * uploads moving at once. The cap is an in-flight count, never
- * a byte-rate limit: three preliminary files give TDLib's own
- * per-file part parallelism headroom to saturate Pranto's
- * 10–11 MB/s network class without six files oversubscribing
- * it into wait-burst-wait. A small file may
- * overtake up to the user's own concurrency maximum, so it
- * finishes in seconds beside a running big file; a running
- * upload is never preempted, so the big file's movement stays
- * continuous. Waiting files are admitted smallest-first when
- * a slot frees. Downloads do not pass this gate.
+ * the byte phase passes this gate, and exactly ONE large
+ * upload moves bytes at a time — the upstream shape
+ * (serial uploads even at six configured slots) that
+ * sustained 10.4-11.3 MB/s on Pranto's PC/network/account
+ * in the original app. vc276 admitted three large files at
+ * once; each extra large file multiplies in-flight
+ * saveFilePart requests, the server answers parts with
+ * FLOOD_PREMIUM_WAIT_X, and movement collapsed to
+ * burst-wait-burst at 1.2 MB/s average. TDLib's own
+ * per-file part parallelism saturates the line inside the
+ * one large file; the gate never limits bytes per second.
+ *
+ * Inside the user's 1-6 active slots, a small file may
+ * overtake beside the running big file (finishes in
+ * seconds, never preempts it), bounded so an endless
+ * small queue cannot starve the next large file: at most
+ * userMax-1 smalls pass a waiting large, then smalls queue
+ * behind it. Admission is FIFO otherwise, so the next
+ * large starts the moment the lane frees. User max 1 is
+ * fully serial by their choice. Downloads do not pass
+ * this gate.
  */
 class UploadByteGate {
 
@@ -49,6 +60,9 @@ class UploadByteGate {
     private var active = 0
     private var nextSeq = 0L
     private val waiters = mutableListOf<Waiter>()
+
+    /** Smalls admitted past the oldest waiting large file. */
+    private var overtakesPastLarge = 0
 
     /**
      * Wait for admission. [controlCheck] runs every 250 ms
@@ -96,17 +110,39 @@ class UploadByteGate {
         }
     }
 
-    /** Admit every waiter the policy allows, smallest first. */
+    /**
+     * Admit every waiter the policy allows, oldest first.
+     * A small file may pass a waiting large file only
+     * [overtakesPastLarge] times per large file, so the
+     * next large is never starved by smalls and starts the
+     * moment the lane frees.
+     */
     private fun admitLocked() {
         while (true) {
+            val oldestLarge = waiters
+                .filter { it.sizeBytes > SMALL_FILE_BYTES }
+                .minByOrNull { it.seq }
             val next = waiters
                 .filter { canAdmit(active, it.sizeBytes, it.userMax) }
-                .minWithOrNull(
-                    compareBy<Waiter> { it.sizeBytes }
-                        .thenBy { it.seq }
-                ) ?: return
+                .filter { waiter ->
+                    val passingLarge = oldestLarge != null &&
+                        waiter.sizeBytes <= SMALL_FILE_BYTES &&
+                        waiter.seq > oldestLarge.seq
+                    !passingLarge ||
+                        overtakesPastLarge <
+                        (waiter.userMax.coerceIn(1, 6) - 1)
+                            .coerceAtLeast(0)
+                }
+                .minByOrNull { it.seq } ?: return
             waiters.remove(next)
             active++
+            if (next.sizeBytes > SMALL_FILE_BYTES) {
+                overtakesPastLarge = 0
+            } else if (oldestLarge != null &&
+                next.seq > oldestLarge.seq
+            ) {
+                overtakesPastLarge++
+            }
             next.admitted.complete(Unit)
         }
     }
@@ -115,21 +151,15 @@ class UploadByteGate {
         /** One gate for the process, across executor instances. */
         val shared: UploadByteGate = UploadByteGate()
 
-        /** Large uploads moving bytes at once, at most. */
-        const val MAX_BYTE_SLOTS: Int = 3
+        /** Large uploads moving bytes at once: exactly one. */
+        const val MAX_BYTE_SLOTS: Int = 1
 
         /** At or below this, a file may overtake the byte cap. */
         const val SMALL_FILE_BYTES: Long = 10L * 1024 * 1024
 
         private const val CONTROL_POLL_MS: Long = 250L
 
-        fun byteCap(userMax: Int): Int =
-            // Respect the user's own maximum exactly at low
-            // settings: max 1 is serial by their choice, max 2
-            // lets both claimed large files move, and from max
-            // 4 up the large-file cap leaves room for small
-            // files to overtake beside them.
-            userMax.coerceIn(1, MAX_BYTE_SLOTS)
+        fun byteCap(userMax: Int): Int = MAX_BYTE_SLOTS
 
         fun canAdmit(
             active: Int,
@@ -137,9 +167,15 @@ class UploadByteGate {
             userMax: Int
         ): Boolean {
             val max = userMax.coerceIn(1, 6)
-            return active == 0 ||
-                active < byteCap(max) ||
-                (sizeBytes <= SMALL_FILE_BYTES && active < max)
+            return if (sizeBytes <= SMALL_FILE_BYTES) {
+                // Small files overtake beside the big file,
+                // up to the user's own active maximum.
+                active < max
+            } else {
+                // One large byte lane: admitted only into an
+                // empty lane, at every user maximum.
+                active == 0
+            }
         }
     }
 }

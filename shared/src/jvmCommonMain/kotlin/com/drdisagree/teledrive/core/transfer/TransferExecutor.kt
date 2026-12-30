@@ -357,7 +357,7 @@ class TransferExecutor(
         // above it the manifest hash is nullable and split
         // uploads hash while staging parts. A stale hash from
         // a changed size is cleared, never carried forward.
-        val hashUpFront = uploadSize <= EAGER_HASH_LIMIT
+        val hashUpFront = uploadSize <= PRE_UPLOAD_HASH_LIMIT
         val contentHash = when {
             hashUpFront && sizeChanged -> Hashing.sha256(sourceFile)
             hashUpFront -> entity.contentHash ?: Hashing.sha256(sourceFile)
@@ -443,12 +443,13 @@ class TransferExecutor(
             }
         checkControl(transfer.id)
 
-        // Only the byte phase passes the admission gate: at
-        // most UploadByteGate.MAX_BYTE_SLOTS large uploads
-        // move bytes at once, small files overtake up to the
-        // user's concurrency, running uploads are never
-        // preempted. The gate caps in-flight files, never
-        // bytes per second.
+        // Only the byte phase passes the admission gate:
+        // one large upload moves bytes at a time (the
+        // upstream serial lane that sustained full line
+        // speed in the 2026-12-30 proof), small files
+        // overtake beside it up to the user's concurrency,
+        // running uploads are never preempted. The gate
+        // caps in-flight large files, never bytes/second.
         // vc276 (Note 75): preparation is done. Waiting for a
         // byte slot is its own truthful state, not Preparing
         // and not Waiting for Telegram (nothing is issued yet).
@@ -1551,6 +1552,15 @@ class TransferExecutor(
         private const val DEFAULT_TDLIB_DOWNLOAD_PRIORITY = 16
         private const val MAX_TDLIB_DOWNLOAD_PRIORITY = 32
         private const val EAGER_HASH_LIMIT = 512L * 1024 * 1024
+
+        // vc280: whole-file hashing before the first byte is
+        // a preparation hold (a 409 MB file hashed fully
+        // before moving). Above this, the manifest hash
+        // stays null exactly as it already did above
+        // 512 MiB; split uploads hash while staging parts.
+        // EAGER_HASH_LIMIT above still guards local-copy
+        // deletion verification and is unchanged.
+        private const val PRE_UPLOAD_HASH_LIMIT = 64L * 1024 * 1024
         private const val SPACE_MARGIN_BYTES = 256L * 1024 * 1024
         private const val CONTROL_POLL_MS = 250L
         // vc276 (Note 75): decoration gets only a short grace

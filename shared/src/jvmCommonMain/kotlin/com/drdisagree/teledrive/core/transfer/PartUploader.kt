@@ -18,14 +18,23 @@ import com.drdisagree.teledrive.data.remote.telegram.ManifestCodec
 import com.drdisagree.teledrive.data.remote.telegram.RemoteFileManifest
 import java.io.File
 import java.io.InputStream
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 
 /**
- * Each part is sent and deleted before the next is built, so encryption never needs room for a
- * second copy, and recorded parts are skipped, so an interrupted upload resumes.
+ * Parts are sent one at a time (one large byte lane), and
+ * recorded parts are skipped, so an interrupted upload
+ * resumes. vc280: the next part is staged (copied/sealed
+ * and hashed) on IO while the current part uploads, so
+ * movement never stops between parts for a 512 MiB disk
+ * copy; at most two scratch parts exist at once. Staging
+ * stays sequential, so the whole-file hasher still sees
+ * parts in order.
  */
 class PartUploader(
     private val storagePaths: AppStoragePaths,
@@ -66,87 +75,144 @@ class PartUploader(
 
         val hasher = if (done.isEmpty()) HashAccumulator() else null
 
-        for (index in 0 until partCount) {
-            if (done.containsKey(index)) continue
-
-            val plainOffset = FileParts.offsetOf(index)
-            val plainSize = FileParts.sizeOf(index, totalSize)
-            val scratch = File(scratchDir(), "${entity.id}.${index}.part")
-
+        val pending = (0 until partCount).filter { !done.containsKey(it) }
+        coroutineScope {
+            var staged: Deferred<Pair<File, String>>? = null
+            var stagedIndex: Int? = null
+            fun stageAsync(index: Int): Deferred<Pair<File, String>> {
+                val scratch = File(scratchDir(), "${entity.id}.${index}.part")
+                return async(dispatchers.io) {
+                    val partHasher = HashAccumulator()
+                    writePart(
+                        source,
+                        FileParts.offsetOf(index),
+                        FileParts.sizeOf(index, totalSize),
+                        scratch,
+                        encrypt,
+                        hasher,
+                        partHasher
+                    )
+                    scratch to (partHasher.result()
+                        ?: error("Could not calculate part hash"))
+                }
+            }
             try {
-                if (encrypt) emit(PartUploadEvent.Sealing(index))
-                val partHasher = HashAccumulator()
-                withContext(dispatchers.io) {
-                    writePart(source, plainOffset, plainSize, scratch, encrypt, hasher, partHasher)
-                }
-                val partHash = partHasher.result() ?: error("Could not calculate part hash")
-                if (encrypt) emit(PartUploadEvent.PartDone(index, partCount))
+                for ((position, index) in pending.withIndex()) {
+                    val plainOffset = FileParts.offsetOf(index)
+                    val plainSize = FileParts.sizeOf(index, totalSize)
+                    if (encrypt) emit(PartUploadEvent.Sealing(index))
+                    val (scratch, partHash) =
+                        (staged ?: stageAsync(index)).await()
+                    staged = null
+                    stagedIndex = null
+                    if (encrypt) {
+                        emit(PartUploadEvent.PartDone(index, partCount))
+                    }
+                    // Stage the next part while this one moves
+                    // bytes: no zero-movement copy gap between
+                    // parts.
+                    pending.getOrNull(position + 1)?.let { nextIndex ->
+                        stagedIndex = nextIndex
+                        staged = stageAsync(nextIndex)
+                    }
+                    try {
+                        val iconFileId =
+                            if (index == 0 && !iconUploadAttempted) {
+                                apkIconUploader.uploadIconIfApk(
+                                    entity, chatId, encrypt, checkControl
+                                )
+                            } else null
 
-                val iconFileId = if (index == 0 && !iconUploadAttempted) {
-                    apkIconUploader.uploadIconIfApk(entity, chatId, encrypt, checkControl)
-                } else null
-
-                val partManifest = manifest.copy(
-                    version = RemoteFileManifest.PART_VERSION,
-                    partCount = partCount,
-                    partIndex = index,
-                    partOffset = plainOffset,
-                    partSize = plainSize,
-                    iconFileId = if (index == 0) iconFileId ?: manifest.iconFileId else null,
-                    partHash = partHash
-                )
-                val partName = if (encrypt) {
-                    FileParts.nameFor(entity.id, index)
-                } else {
-                    FileParts.nameFor(entity.name, index)
-                }
-
-                var stored: FilePartEntity? = null
-                val alreadySent = uploadedBefore
-                telegramClient.uploadDocument(
-                    chatId = chatId,
-                    localPath = scratch.absolutePath,
-                    fileName = partName,
-                    mimeType = if (encrypt) OCTET_STREAM else entity.mimeType,
-                    caption = manifestCodec.encode(partManifest, encrypt),
-                    thumbnailPath = if (index == 0) thumbnailPath else null
-                ).collect { event ->
-                    when (event) {
-                        is TelegramUploadEvent.Started -> Unit
-                        is TelegramUploadEvent.Waiting -> Unit
-                        is TelegramUploadEvent.Progress -> {
-                            val within = event.transferredBytes
-                                .coerceAtMost(plainSize)
-                            emit(PartUploadEvent.Progress(alreadySent + within))
+                        val partManifest = manifest.copy(
+                            version = RemoteFileManifest.PART_VERSION,
+                            partCount = partCount,
+                            partIndex = index,
+                            partOffset = plainOffset,
+                            partSize = plainSize,
+                            iconFileId = if (index == 0) {
+                                iconFileId ?: manifest.iconFileId
+                            } else null,
+                            partHash = partHash
+                        )
+                        val partName = if (encrypt) {
+                            FileParts.nameFor(entity.id, index)
+                        } else {
+                            FileParts.nameFor(entity.name, index)
                         }
 
-                        is TelegramUploadEvent.Completed -> {
-                            val document = event.document
-                            stored = FilePartEntity(
-                                fileId = entity.id,
-                                partIndex = index,
-                                chatId = document.chatId,
-                                messageId = document.messageId,
-                                remoteFileId = document.remoteFileId,
-                                remoteUniqueId = document.uniqueFileId,
-                                plainOffset = plainOffset,
-                                plainSize = plainSize,
-                                storedSize = scratch.length(),
-                                uploadedAt = System.currentTimeMillis(),
-                                plainHash = partHash
-                            )
+                        var stored: FilePartEntity? = null
+                        val alreadySent = uploadedBefore
+                        telegramClient.uploadDocument(
+                            chatId = chatId,
+                            localPath = scratch.absolutePath,
+                            fileName = partName,
+                            mimeType = if (encrypt) {
+                                OCTET_STREAM
+                            } else entity.mimeType,
+                            caption = manifestCodec.encode(
+                                partManifest, encrypt
+                            ),
+                            thumbnailPath = if (index == 0) {
+                                thumbnailPath
+                            } else null
+                        ).collect { event ->
+                            when (event) {
+                                is TelegramUploadEvent.Started -> Unit
+                                is TelegramUploadEvent.Waiting -> Unit
+                                is TelegramUploadEvent.Progress -> {
+                                    val within = event.transferredBytes
+                                        .coerceAtMost(plainSize)
+                                    emit(
+                                        PartUploadEvent.Progress(
+                                            alreadySent + within
+                                        )
+                                    )
+                                }
+                                is TelegramUploadEvent.Completed -> {
+                                    val document = event.document
+                                    stored = FilePartEntity(
+                                        fileId = entity.id,
+                                        partIndex = index,
+                                        chatId = document.chatId,
+                                        messageId = document.messageId,
+                                        remoteFileId =
+                                            document.remoteFileId,
+                                        remoteUniqueId =
+                                            document.uniqueFileId,
+                                        plainOffset = plainOffset,
+                                        plainSize = plainSize,
+                                        storedSize = scratch.length(),
+                                        uploadedAt =
+                                            System.currentTimeMillis(),
+                                        plainHash = partHash
+                                    )
+                                }
+                            }
+                        }
+
+                        val part = stored
+                            ?: error("Part ${index + 1} did not finish")
+                        filePartDao.upsert(part)
+                        done[index] = part
+                        uploadedBefore += plainSize
+                        emit(PartUploadEvent.Progress(uploadedBefore))
+                        emit(PartUploadEvent.PartDone(index, partCount))
+                    } finally {
+                        withContext(NonCancellable + dispatchers.io) {
+                            scratch.delete()
                         }
                     }
                 }
-
-                val part = stored ?: error("Part ${index + 1} did not finish")
-                filePartDao.upsert(part)
-                done[index] = part
-                uploadedBefore += plainSize
-                emit(PartUploadEvent.Progress(uploadedBefore))
-                emit(PartUploadEvent.PartDone(index, partCount))
             } finally {
-                withContext(NonCancellable + dispatchers.io) { scratch.delete() }
+                // A staged-ahead part that never uploaded (cancel
+                // or failure) leaves no scratch behind.
+                staged?.cancel()
+                stagedIndex?.let { index ->
+                    withContext(NonCancellable + dispatchers.io) {
+                        File(scratchDir(), "${entity.id}.${index}.part")
+                            .delete()
+                    }
+                }
             }
         }
 

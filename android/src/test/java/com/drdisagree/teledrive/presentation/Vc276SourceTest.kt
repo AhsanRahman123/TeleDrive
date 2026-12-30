@@ -91,7 +91,8 @@ class Vc276SourceTest {
 
     // Speed target (Pranto 2026-12-29): his network uploads
     // in the 10–11 MB/s class; no 1 MB/s-class limit may be
-    // baked in. Admission caps in-flight large files at 3,
+    // baked in. vc280: admission is one large byte lane
+    // (upstream serial shape, 2026-12-30 proof),
     // never bytes per second, and single-file encryption
     // staging happens before a byte slot is taken.
     @Test
@@ -100,8 +101,8 @@ class Vc276SourceTest {
             "shared/src/jvmCommonMain/kotlin/com/drdisagree/" +
                 "teledrive/core/transfer/UploadByteGate.kt"
         )
-        assertTrue(gate.contains("MAX_BYTE_SLOTS: Int = 3"))
-        assertTrue(gate.contains("10–11 MB/s"))
+        assertTrue(gate.contains("MAX_BYTE_SLOTS: Int = 1"))
+        assertTrue(gate.contains("10.4-11.3 MB/s"))
         assertFalse(gate.contains("bytesPerSecond"))
         val executor = source(
             "shared/src/jvmCommonMain/kotlin/com/drdisagree/" +

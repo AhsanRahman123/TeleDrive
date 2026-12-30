@@ -101,6 +101,19 @@ class DesktopTelegramClient(
         extraBufferCapacity = 4096,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
+
+    // vc280: send-terminal updates ride their own flow.
+    // The general updates flow is DROP_OLDEST under a
+    // progress flood, so a SendSucceeded queued behind
+    // thousands of UpdateFile events could be dropped and
+    // the row would hang at Finishing (vc273 family).
+    // Terminal events are rare; this buffer cannot fill
+    // with progress, so completion is never eaten.
+    private val sendTerminalUpdates =
+        MutableSharedFlow<TdApi.Object>(
+            extraBufferCapacity = 1024,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST
+        )
     private val ownWrites = OwnWrites()
 
     override suspend fun start(credentials: TelegramCredentials) {
@@ -201,6 +214,11 @@ class DesktopTelegramClient(
         }
         if (update is TdApi.UpdateMessageSendSucceeded) {
             ownWrites.wroteCaption(update.message.id, update.message.content.captionText().orEmpty())
+        }
+        if (update is TdApi.UpdateMessageSendSucceeded ||
+            update is TdApi.UpdateMessageSendFailed
+        ) {
+            sendTerminalUpdates.tryEmit(update)
         }
         updates.tryEmit(update)
         when (update) {
@@ -1089,8 +1107,59 @@ class DesktopTelegramClient(
         var finished = false
         var sentMessageId: Long
         val subscribed = CompletableDeferred<Unit>()
+        val terminalSubscribed = CompletableDeferred<Unit>()
         val pendingMessageId = CompletableDeferred<Long>()
         val pendingFile = CompletableDeferred<Int?>()
+
+        // vc280: terminal updates on their own flow, never
+        // dropped behind a progress flood; registration
+        // order is safe because both collectors await the
+        // pending ids, so a success that lands before
+        // SendMessage returns is held, never lost.
+        val terminalJob = launch {
+            sendTerminalUpdates
+                .onSubscription { terminalSubscribed.complete(Unit) }
+                .collect { update ->
+                    val pendingId = pendingMessageId.await()
+                    when (update) {
+                        is TdApi.UpdateMessageSendSucceeded -> {
+                            if (update.oldMessageId == pendingId) {
+                                sentMessageId = update.message.id
+                                val document =
+                                    update.message.toRemoteDocument()
+                                if (document != null) {
+                                    finished = true
+                                    trySend(
+                                        TelegramUploadEvent
+                                            .Completed(document)
+                                    )
+                                    close()
+                                } else {
+                                    finished = true
+                                    close(
+                                        TelegramException(
+                                            500,
+                                            "Sent message is not a document"
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        is TdApi.UpdateMessageSendFailed -> {
+                            if (update.oldMessageId == pendingId) {
+                                finished = true
+                                close(
+                                    TelegramException.from(
+                                        update.error.code,
+                                        update.error.message
+                                    )
+                                )
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+        }
 
         val job = launch {
             updates.onSubscription { subscribed.complete(Unit) }.collect { update ->
@@ -1110,36 +1179,15 @@ class DesktopTelegramClient(
                         }
                     }
 
-                    is TdApi.UpdateMessageSendSucceeded -> {
-                        if (update.oldMessageId == pendingId) {
-                            sentMessageId = update.message.id
-                            val document = update.message.toRemoteDocument()
-                            if (document != null) {
-                                finished = true
-                                trySend(TelegramUploadEvent.Completed(document))
-                                close()
-                            } else {
-                                finished = true
-                                close(
-                                    TelegramException(500, "Sent message is not a document")
-                                )
-                            }
-                        }
-                    }
-
-                    is TdApi.UpdateMessageSendFailed -> {
-                        if (update.oldMessageId == pendingId) {
-                            finished = true
-                            close(
-                                TelegramException.from(update.error.code, update.error.message)
-                            )
-                        }
-                    }
+                    // Terminal updates arrive on
+                    // sendTerminalUpdates (vc280).
+                    else -> Unit
                 }
             }
         }
 
         subscribed.await()
+        terminalSubscribed.await()
         val pending: TdApi.Message =
             paced { send(TdApi.SendMessage(chatId, null, null, null, null, content)) }
         sentMessageId = pending.id
@@ -1148,6 +1196,7 @@ class DesktopTelegramClient(
         trySend(TelegramUploadEvent.Started(pending.id))
 
         awaitClose {
+            terminalJob.cancel()
             job.cancel()
             if (!finished) {
                 client?.send(
@@ -1155,7 +1204,10 @@ class DesktopTelegramClient(
                 ) { }
             }
         }
-    }.buffer(capacity = 64)
+        // vc280: progress is state; conflation keeps the
+    // latest bytes and the terminal event (emitted last)
+    // can never be dropped behind queued progress.
+    }.buffer(capacity = Channel.CONFLATED)
 
     override suspend fun copyDocument(
         chatId: Long,

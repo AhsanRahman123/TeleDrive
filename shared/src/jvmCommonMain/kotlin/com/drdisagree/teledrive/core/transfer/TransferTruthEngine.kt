@@ -280,7 +280,9 @@ class TransferTruthEngine {
         }
         val percent = when {
             row.sizeBytes <= 0L -> 0
-            bytesComplete -> 100
+            // vc280: 100 only when truly finished; bytes up
+            // but message not settled reads Finishing at 99.
+            row.state == TransferState.COMPLETED -> 100
             else -> (row.transferredBytes.coerceAtLeast(0L) * 100L /
                 row.sizeBytes).toInt().coerceIn(0, 99)
         }
