@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -124,6 +126,7 @@ import com.drdisagree.teledrive.resources.common_download
 import com.drdisagree.teledrive.resources.player_codec_unsupported
 import com.drdisagree.teledrive.resources.player_main10_unsupported_details
 import com.drdisagree.teledrive.resources.player_playback_failed
+import com.drdisagree.teledrive.resources.preview_open_with
 import com.drdisagree.teledrive.resources.player_unlock_controls
 import java.io.File
 import java.text.SimpleDateFormat
@@ -139,7 +142,7 @@ import kotlin.time.Duration.Companion.milliseconds
  * PlayerView renders only the video; controls are Compose so they follow the theme and window
  * insets.
  */
-@OptIn(UnstableApi::class)
+@OptIn(UnstableApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun MediaPlayer(
     content: PreviewContent,
@@ -190,6 +193,11 @@ fun MediaPlayer(
     onControlsVisibilityChanged: (Boolean) -> Unit = {},
     doubleTapSeekSeconds: Int = DEFAULT_DOUBLE_TAP_SEEK_SECONDS,
     onDownload: () -> Unit = {},
+    /** vc280: open the local copy in another app; null (no local
+     *  copy / streamed-only) hides the action on the failure
+     *  surface. Streamed open-in-other needs a local HTTP server
+     *  this app does not have — held back, never a dead button. */
+    onOpenOther: (() -> Unit)? = null,
     onDoubleTapSeekSecondsChange: (Int) -> Unit = {},
     session: PlayerSession = remember { PlayerSession() },
     /** Note 37: embedded-lyrics state for the audio surface; null = no chip. */
@@ -834,6 +842,48 @@ fun MediaPlayer(
             }
 
             override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                // vc280 / Note 53: a video track no renderer supports
+                // must say so honestly instead of playing audio over
+                // black. One extension-renderer rebuild first (the
+                // same recovery decoder errors get); only then the
+                // codec error surface. Audio content is untouched.
+                if (PlaybackFailurePolicy.videoTrackUndecodable(
+                        audioOnly = audioOnly,
+                        hasVideoTrack = tracks.containsType(C.TRACK_TYPE_VIDEO),
+                        videoTrackSupported = tracks.isTypeSupported(
+                            C.TRACK_TYPE_VIDEO, true
+                        )
+                    ) && !decoderFailed
+                ) {
+                    if (decoderRecoveryAction(extensionRecovered) ==
+                        DecoderRecoveryAction.REBUILD_PREFER_EXTENSION &&
+                        !preferExtensionRenderer
+                    ) {
+                        SafeLog.w(
+                            PlayerPlaybackLog.TAG,
+                            "unsupported video track: rebuilding once " +
+                                "preferring the NextLib FFmpeg extension"
+                        )
+                        extensionRecovered = true
+                        preferExtensionRenderer = true
+                        PlaybackResumeStore.save(
+                            context, fileId, player.currentPosition, player.duration
+                        )
+                        player.release()
+                        holder.value = null
+                        rebuildTick++
+                    } else {
+                        SafeLog.e(
+                            PlayerPlaybackLog.TAG,
+                            "unsupported video track: no decoder on this " +
+                                "device can play this video"
+                        )
+                        if (main10Detected) main10Failed = true
+                        player.pause()
+                        decoderFailed = true
+                        buffering = false
+                    }
+                }
                 // vc189 Note 3: Main-10 detection from the selected video track.
                 val format = tracks.groups
                     .firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
@@ -932,9 +982,19 @@ fun MediaPlayer(
                     error
                 )
                 when (error.errorCode) {
+                    // vc280: the container itself is unsupported —
+                    // retrying the same decoders cannot help, this is
+                    // the honest codec surface straight away.
+                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED -> {
+                        if (main10Detected) main10Failed = true
+                        decoderFailed = true
+                        buffering = false
+                    }
+
                     PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
                     PlaybackException.ERROR_CODE_DECODING_FAILED,
                     PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                    PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
                     PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED -> {
                         val decoder = error.failedDecoderName()
                         if (decoder != null && failedDecoders.add(decoder) &&
@@ -1623,27 +1683,59 @@ fun MediaPlayer(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (decoderFailed || noMain10Decoder) {
-                    Button(
-                        onClick = onDownload,
-                        modifier = Modifier.padding(top = 20.dp),
-                        shapes = ButtonDefaults.shapes()
-                    ) {
-                        Text(stringResource(Res.string.common_download))
-                    }
-                }
-                if (playbackFailed && player != null) {
-                    Button(
-                        onClick = {
-                            playbackErrorDetails = null
-                            playbackFailed = false
-                            player.prepare()
-                            player.play()
-                        },
-                        modifier = Modifier.padding(top = 20.dp),
-                        shapes = ButtonDefaults.shapes()
-                    ) {
-                        Text(stringResource(Res.string.common_retry))
+                // vc280: every failure offers the same honest exits
+                // — Retry, Download, and Open with when a local copy
+                // exists — instead of Download-only for codec
+                // failures and Retry-only for the rest. FlowRow so
+                // the three pills wrap instead of clipping in
+                // landscape / at large font scales.
+                FlowRow(
+                    modifier = Modifier.padding(top = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(
+                        12.dp, Alignment.CenterHorizontally
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    PlaybackFailurePolicy.actions(
+                        openOtherAvailable = onOpenOther != null
+                    ).forEach { action ->
+                        when (action) {
+                            PlaybackFailureAction.RETRY -> if (player != null) {
+                                Button(
+                                    onClick = {
+                                        playbackErrorDetails = null
+                                        playbackFailed = false
+                                        decoderFailed = false
+                                        player.prepare()
+                                        player.play()
+                                    },
+                                    shapes = ButtonDefaults.shapes()
+                                ) {
+                                    Text(stringResource(Res.string.common_retry))
+                                }
+                            }
+
+                            PlaybackFailureAction.DOWNLOAD -> Button(
+                                onClick = onDownload,
+                                shapes = ButtonDefaults.shapes()
+                            ) {
+                                Text(stringResource(Res.string.common_download))
+                            }
+
+                            PlaybackFailureAction.OPEN_OTHER ->
+                                onOpenOther?.let { openOther ->
+                                    Button(
+                                        onClick = openOther,
+                                        shapes = ButtonDefaults.shapes()
+                                    ) {
+                                        Text(
+                                            stringResource(
+                                                Res.string.preview_open_with
+                                            )
+                                        )
+                                    }
+                                }
+                        }
                     }
                 }
             }
