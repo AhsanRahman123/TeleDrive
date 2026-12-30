@@ -1184,6 +1184,18 @@ class TransferExecutor(
         if (storagePaths.filesDir.usableSpace in 1 until cacheNeeded) {
             return TransferOutcome.Failed(messages.cacheFull(cacheNeeded))
         }
+        // vc280: the parallel part window is sized by the cache space that
+        // actually exists — full window when there is room for that many
+        // part copies ahead of the join, narrower (never failing) when
+        // storage is tight, exactly the old sequential behaviour at 1.
+        val usableCache = storagePaths.filesDir.usableSpace
+        val parallelParts = if (usableCache <= 0L) {
+            PartDownloader.MAX_PARALLEL_PARTS
+        } else {
+            ((usableCache - SPACE_MARGIN_BYTES) / FileParts.PART_SIZE)
+                .toInt()
+                .coerceIn(1, PartDownloader.MAX_PARALLEL_PARTS)
+        }
 
         // vc184 A2: same honest rate meter as the single-file download path.
         val meter = DownloadRateMeter()
@@ -1194,7 +1206,7 @@ class TransferExecutor(
             TransferOutcome.Failed(messages.downloadEnded)
 
         return try {
-            partDownloader.download(entity.id, entity.isEncrypted, target)
+            partDownloader.download(entity.id, entity.isEncrypted, target, parallelParts)
                 .failWhenIdle(transfer.id, messages.downloadStalled)
                 .collect { event ->
                     currentCoroutineContext().ensureActive()

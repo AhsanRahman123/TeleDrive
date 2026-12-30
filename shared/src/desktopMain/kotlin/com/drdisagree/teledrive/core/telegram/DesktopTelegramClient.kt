@@ -1467,6 +1467,7 @@ class DesktopTelegramClient(
         val useManagedQueue = chatId != null && messageId != null
         val subscribed = CompletableDeferred<Unit>()
         val downloadedFileId = CompletableDeferred<Int>()
+        @Volatile var downloadCompleted = false
 
         val job = launch {
             updates.onSubscription { subscribed.complete(Unit) }
@@ -1476,6 +1477,7 @@ class DesktopTelegramClient(
                     val local = update.file.local
                     val readyPath = update.file.readyPath()
                     if (readyPath != null) {
+                        downloadCompleted = true
                         trySend(TelegramDownloadEvent.Completed(readyPath, update.file.size))
                         close()
                     } else {
@@ -1497,6 +1499,7 @@ class DesktopTelegramClient(
         downloadedFileId.complete(fileId)
 
         file.readyPath()?.let { path ->
+            downloadCompleted = true
             trySend(TelegramDownloadEvent.Completed(path, file.size))
             close()
         }
@@ -1512,8 +1515,29 @@ class DesktopTelegramClient(
                 ensureManagedDownload(fileId, chatId!!, messageId!!, queuePriority)
                 val current = send<TdApi.File>(TdApi.GetFile(fileId))
                 current.readyPath()?.let { path ->
+                    downloadCompleted = true
                     trySend(TelegramDownloadEvent.Completed(path, current.size))
                     close()
+                }
+                if (!isClosedForSend) {
+                    // vc280: the managed list alone was the only download
+                    // request this branch ever made — unlike the original
+                    // app (and the direct branch below), which issues an
+                    // explicit DownloadFile and re-issues it when the file
+                    // goes inactive. A managed entry that stalls or is
+                    // left paused therefore sat with no active request and
+                    // no recovery until the stall watchdog failed the row.
+                    // Issue the same explicit request, and run the same
+                    // resumer, while the managed entry keeps queue
+                    // persistence and pause/remove semantics.
+                    runCatching {
+                        send<TdApi.File>(
+                            TdApi.DownloadFile(
+                                fileId, queuePriority.coerceIn(1, 32), 0, 0, false
+                            )
+                        )
+                    }
+                    resumer = launchDownloadResumer(fileId, queuePriority)
                 }
             } else {
                 if (file.local?.isDownloadingCompleted == true) {
@@ -1525,27 +1549,12 @@ class DesktopTelegramClient(
                 val started: TdApi.File =
                     send(TdApi.DownloadFile(fileId, queuePriority.coerceIn(1, 32), 0, 0, false))
                 started.readyPath()?.let { path ->
+                    downloadCompleted = true
                     trySend(TelegramDownloadEvent.Completed(path, started.size))
                     close()
                 }
 
-                // Legacy records without message identifiers retain the original recovery path.
-                resumer = launch {
-                    while (true) {
-                        delay(DOWNLOAD_RESUME_INTERVAL_MS)
-                        val current = runCatching {
-                            send<TdApi.File>(TdApi.GetFile(fileId))
-                        }.getOrNull() ?: continue
-                        if (current.local?.isDownloadingCompleted == true) break
-                        if (current.local?.isDownloadingActive != true) {
-                            runCatching {
-                                send<TdApi.File>(
-                                    TdApi.DownloadFile(fileId, queuePriority.coerceIn(1, 32), 0, 0, false)
-                                )
-                            }
-                        }
-                    }
-                }
+                resumer = launchDownloadResumer(fileId, queuePriority)
             }
         }
 
@@ -1556,9 +1565,50 @@ class DesktopTelegramClient(
                 // Legacy requests are owned by this flow; managed-queue requests remain
                 // registered in TDLib when the observer pauses or the app is restarted.
                 client?.send(TdApi.CancelDownloadFile(fileId, true)) { }
+            } else {
+                // vc280: stop the explicit DownloadFile request this flow
+                // issued so Pause really stops movement; the managed entry
+                // and the bytes already downloaded stay for resume, and
+                // re-attaching re-issues the request. Never on the
+                // completion path: awaitClose can run while the collector
+                // is still finalizing the completed copy.
+                if (!downloadCompleted) {
+                    client?.send(TdApi.CancelDownloadFile(fileId, false)) { }
+                }
             }
         }
     }.buffer(capacity = 64)
+
+    /**
+     * vc280: the original app's stall recovery, shared by the managed and
+     * direct branches — every [DOWNLOAD_RESUME_INTERVAL_MS], if the file is
+     * neither complete nor actively downloading, re-issue DownloadFile so a
+     * stalled/paused native entry starts moving again instead of sitting
+     * at a frozen percent until the watchdog fails the row.
+     */
+    private fun CoroutineScope.launchDownloadResumer(
+        fileId: Int,
+        queuePriority: Int
+    ): Job = launch {
+        while (true) {
+            delay(DOWNLOAD_RESUME_INTERVAL_MS)
+            val current = runCatching {
+                send<TdApi.File>(TdApi.GetFile(fileId))
+            }.getOrNull() ?: continue
+            if (current.local?.isDownloadingCompleted == true) break
+            if (current.local?.isDownloadingActive != true) {
+                runCatching {
+                    send<TdApi.File>(
+                        TdApi.DownloadFile(
+                            fileId, queuePriority.coerceIn(1, 32), 0, 0, false
+                        )
+                    )
+                }.onFailure {
+                    SafeLog.w(TAG, "Download restart of file $fileId failed", it)
+                }
+            }
+        }
+    }
 
     /**
      * TDLib reorders an already-listed file when AddFileToDownloads is called again. Its
