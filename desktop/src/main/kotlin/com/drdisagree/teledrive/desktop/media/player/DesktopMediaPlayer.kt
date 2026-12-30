@@ -101,6 +101,12 @@ import com.drdisagree.teledrive.resources.player_audio_track
 import com.drdisagree.teledrive.resources.player_exit_full_screen
 import com.drdisagree.teledrive.resources.player_full_screen
 import com.drdisagree.teledrive.resources.player_hide_subtitles
+import com.drdisagree.teledrive.resources.common_close
+import com.drdisagree.teledrive.resources.player_lyrics
+import com.drdisagree.teledrive.resources.player_lyrics_loading
+import com.drdisagree.teledrive.resources.player_lyrics_none
+import com.drdisagree.teledrive.resources.player_lyrics_unavailable
+import com.drdisagree.teledrive.resources.player_lyrics_unsynced
 import com.drdisagree.teledrive.resources.player_mute
 import com.drdisagree.teledrive.resources.player_pause
 import com.drdisagree.teledrive.resources.player_play
@@ -1189,6 +1195,7 @@ internal fun DesktopMediaPlayer(
                 onClearSleepTimer = onClearSleepTimer,
                 onScaling = { scaling = it },
                 controlPreferences = controlPreferences,
+                lyricsState = lyricsState,
                 onControlPreferencesChange = { updated ->
                     controlPreferences = updated
                     PlayerControlPreferencesStore.save(updated)
@@ -1247,7 +1254,9 @@ private fun PlayerControlsBar(
     onSelectTextTrack: (VlcTrack?) -> Unit,
     onScaling: (VideoScaling) -> Unit,
     controlPreferences: PlayerControlPreferences,
-    onControlPreferencesChange: (PlayerControlPreferences) -> Unit
+    onControlPreferencesChange: (PlayerControlPreferences) -> Unit,
+    // Note 37: non-null only for audio; Lyrics button/panel render from it.
+    lyricsState: LyricsState? = null
 ) {
     var showRateMenu by remember { mutableStateOf(false) }
     var showAudioMenu by remember { mutableStateOf(false) }

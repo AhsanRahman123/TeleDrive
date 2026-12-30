@@ -1158,6 +1158,7 @@ private fun PreviewPane(
 
             is PreviewContent.Image -> {
                 var undecodable by remember(current.model) { mutableStateOf(false) }
+                var imageDecoded by remember(current.model) { mutableStateOf(false) }
                 val zoomableState = rememberZoomableState(
                     zoomSpec = ZoomSpec(maxZoomFactor = 4f)
                 )
@@ -1190,6 +1191,7 @@ private fun PreviewPane(
                             model = current.model,
                             onState = { imageState ->
                                 if (imageState is AsyncImagePainter.State.Error) undecodable = true
+                                if (imageState is AsyncImagePainter.State.Success) imageDecoded = true
                             },
                             filterQuality = FilterQuality.High
                         )
@@ -1437,7 +1439,7 @@ private fun PreviewPane(
                         )
                         // vc240: decode tells loading, never a blank stage.
                         if (imageDecodeShowsLoading(
-                                decoded = imagePainter.state is AsyncImagePainter.State.Success,
+                                decoded = imageDecoded,
                                 failed = undecodable
                             )
                         ) {
