@@ -58,23 +58,33 @@ class Vc281UpstreamLaneTest {
     fun internalDefersDuringUserOutgoing() = runBlocking {
         val lane = OutgoingUploadLane()
         val user = lane.acquireUser()
-        val internalDeferred = async { lane.awaitInternalTurn() }
+        val internalDeferred = async {
+            lane.acquireInternal("folder-state")
+        }
         delay(120L)
         assertFalse(
             "internal/icon/publish defer while user outgoing runs",
             internalDeferred.isCompleted
         )
         user.release()
-        withTimeout(1_000L) { internalDeferred.await() }
+        withTimeout(1_000L) { internalDeferred.await() }.release()
     }
 
     @Test
-    fun internalNeverBlocksUserOutgoing() = runBlocking {
+    fun heldInternalPermitBlocksUserUntilReleased() = runBlocking {
+        // Guardian policy: an in-flight bypasser holds its
+        // permit and finishes first; a queued bypasser
+        // never starts ahead of a waiting user (covered in
+        // Vc281GuardianFixTest).
         val lane = OutgoingUploadLane()
-        // Internal turn with no user running is immediate,
-        // and a user claim is never made to wait for it.
-        withTimeout(1_000L) { lane.awaitInternalTurn() }
-        val user = withTimeout(1_000L) { lane.acquireUser() }
+        val internal = withTimeout(1_000L) {
+            lane.acquireInternal("folder-state")
+        }
+        val userDeferred = async { lane.acquireUser() }
+        delay(120L)
+        assertFalse(userDeferred.isCompleted)
+        internal.release()
+        val user = withTimeout(1_000L) { userDeferred.await() }
         assertEquals(1, lane.activeUserOutgoing())
         user.release()
         assertEquals(0, lane.activeUserOutgoing())

@@ -143,11 +143,17 @@ class Vc281GuardianFixTest {
         val lane = OutgoingUploadLane()
         val user = lane.acquireUser("file-1")
         val job = launch {
-            // Release from a cancelled coroutine: the lane
-            // must still be freed (NonCancellable), never
-            // wedged for every later outgoing.
-            user.release()
+            try {
+                delay(60_000L)
+            } finally {
+                // Release from a cancelled coroutine: the
+                // lane must still be freed
+                // (NonCancellable), never wedged for every
+                // later outgoing.
+                user.release()
+            }
         }
+        delay(60L)
         job.cancelAndJoin()
         val next = withTimeout(1_000L) { lane.acquireUser("file-2") }
         next.release()
@@ -158,7 +164,14 @@ class Vc281GuardianFixTest {
     fun cancelledInternalReleaseStillFreesLane() = runBlocking {
         val lane = OutgoingUploadLane()
         val internal = lane.acquireInternal("folder-state")
-        val job = launch { internal.release() }
+        val job = launch {
+            try {
+                delay(60_000L)
+            } finally {
+                internal.release()
+            }
+        }
+        delay(60L)
         job.cancelAndJoin()
         val user = withTimeout(1_000L) { lane.acquireUser("file-1") }
         user.release()

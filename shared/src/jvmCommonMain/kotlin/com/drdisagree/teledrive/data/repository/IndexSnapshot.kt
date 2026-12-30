@@ -75,17 +75,20 @@ class IndexSnapshot(
             )
             GZIPOutputStream(staging.outputStream()).use { it.write(payload.toByteArray(Charsets.UTF_8)) }
             var uploaded: RemoteDocument? = null
-            // vc281: internal snapshot defers behind a
-            // user outgoing.
-            OutgoingUploadLane.shared.awaitInternalTurn()
-            telegramClient.uploadInternalDocument(
-                chatId = chatId,
-                localPath = staging.absolutePath,
-                fileName = IndexSnapshotFile.FILE_NAME,
-                mimeType = "application/gzip",
-                caption = "${IndexSnapshotFile.MARKER} $fingerprint"
-            ).collect { event ->
-                if (event is TelegramUploadEvent.Completed) uploaded = event.document
+            // vc281 guardian: internal permit held for the
+            // snapshot upload duration.
+            OutgoingUploadLane.shared.withInternal("index-snapshot") {
+                telegramClient.uploadInternalDocument(
+                    chatId = chatId,
+                    localPath = staging.absolutePath,
+                    fileName = IndexSnapshotFile.FILE_NAME,
+                    mimeType = "application/gzip",
+                    caption = "${IndexSnapshotFile.MARKER} $fingerprint"
+                ).collect { event ->
+                    if (event is TelegramUploadEvent.Completed) {
+                        uploaded = event.document
+                    }
+                }
             }
             val written = uploaded ?: return
             folderStateSynchronizer.pointIndexAt(written.messageId)

@@ -80,24 +80,27 @@ class FolderStateSynchronizer(
         staging.writeBytes(
             if (prefs.encryptFiles && prefs.keyBackupCreated) seal(payload) else payload
         )
-        // vc281: internal decoration defers behind a user
-        // outgoing (outside the bounded wait below, so a
-        // long user upload cannot fail the publish).
-        OutgoingUploadLane.shared.awaitInternalTurn()
         try {
             // Bounded: an upload flow that never completes must fail the publish, not
             // hold the publish worker (and its notification) open forever.
-            val uploaded = withTimeoutOrNull(UPLOAD_TIMEOUT_MS) {
-                telegramClient.uploadInternalDocument(
-                    chatId = chatId,
-                    localPath = staging.absolutePath,
-                    fileName = RemoteFolderState.FILE_NAME,
-                    mimeType = "application/json",
-                    caption = RemoteFolderState.MARKER
-                ).collect { event ->
-                    if (event is TelegramUploadEvent.Completed) Unit
+            // vc281 guardian: the internal permit is held for
+            // the upload duration (outside the bounded wait,
+            // so a long user upload cannot fail the publish).
+            val uploaded = OutgoingUploadLane.shared.withInternal(
+                "folder-state"
+            ) {
+                withTimeoutOrNull(UPLOAD_TIMEOUT_MS) {
+                    telegramClient.uploadInternalDocument(
+                        chatId = chatId,
+                        localPath = staging.absolutePath,
+                        fileName = RemoteFolderState.FILE_NAME,
+                        mimeType = "application/json",
+                        caption = RemoteFolderState.MARKER
+                    ).collect { event ->
+                        if (event is TelegramUploadEvent.Completed) Unit
+                    }
+                    true
                 }
-                true
             }
             if (uploaded == null) error("Folder state upload timed out")
             if (existing.isNotEmpty()) {

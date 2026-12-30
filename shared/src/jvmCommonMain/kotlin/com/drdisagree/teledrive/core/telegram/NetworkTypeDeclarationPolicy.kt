@@ -50,6 +50,12 @@ class NetworkTypeDeclarationPolicy {
     private var candidateKey: String? = null
     private var candidateSinceMs: Long = 0L
 
+    // Guardian fix: a declaration that failed to reach
+    // TDLib is not the seeded-silent start. The next
+    // observation must declare (TDLib never heard the
+    // failed one), not suppress as if nothing changed.
+    private var retryPending: Boolean = false
+
     @Synchronized
     fun observe(
         kind: DeclaredNetworkKind,
@@ -57,6 +63,11 @@ class NetworkTypeDeclarationPolicy {
         nowMs: Long
     ): NetworkDeclarationDecision {
         if (declaredKind == null) {
+            if (retryPending) {
+                retryPending = false
+                markDeclared(kind, networkKey)
+                return NetworkDeclarationDecision.Declare
+            }
             // vc281: seed silently. Upstream's watcher
             // records the starting network and reports
             // nothing; forcing an initial declaration
@@ -91,18 +102,24 @@ class NetworkTypeDeclarationPolicy {
      */
     @Synchronized
     fun declareNow(kind: DeclaredNetworkKind, networkKey: String?) {
+        retryPending = false
         markDeclared(kind, networkKey)
     }
 
     /**
-     * The declaration failed to reach TDLib: forget it, so
-     * the next observation declares immediately instead of
-     * suppressing a type TDLib never heard.
+     * The declaration failed to reach TDLib: forget it and
+     * mark a retry pending, so the next observation
+     * declares immediately instead of suppressing a type
+     * TDLib never heard. Distinct from the seeded-silent
+     * start: only a failure sets [retryPending]. The
+     * caller also schedules a recheck, so the retry
+     * happens even if no further network callback arrives.
      */
     @Synchronized
     fun reset() {
         declaredKind = null
         declaredKey = null
+        retryPending = true
         clearCandidate()
     }
 

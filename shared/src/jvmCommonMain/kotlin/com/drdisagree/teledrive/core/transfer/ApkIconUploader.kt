@@ -74,95 +74,102 @@ class ApkIconUploader(
             iconMimeType = "image/jpeg"
         }
 
-        // vc281: the icon is outgoing bytes too. It runs
-        // as part of its own transfer's preparation, but
-        // defers behind any other user outgoing.
-        OutgoingUploadLane.shared.awaitInternalTurn(
-            exceptOwner = entity.id
-        )
-        SafeLog.d(TAG, "APK icon upload started for ${entity.name}")
+        // vc281 guardian: the icon is outgoing bytes too.
+        // It holds the internal permit for its bounded
+        // upload, runs as part of its own transfer's
+        // preparation (exceptOwner), and defers behind
+        // any other user outgoing.
         var resultId: String? = null
-        try {
-            // The icon is an optional decoration: it must never gate the file itself.
-            // uploadDocument completes only when Telegram's send-succeeded update
-            // arrives, and in a bad session that update may never come — the old
-            // unbounded wait parked the whole transfer at 0% before the real upload
-            // even started, unreachable by Pause/Cancel. The wait is bounded like
-            // the folder-state upload (on timeout or failure, proceed with no
-            // icon), and it polls the transfer's control every CONTROL_POLL_MS so
-            // a Pause/Cancel lands here immediately — the executor's control check
-            // throws TransferControlException, which propagates out of the upload
-            // with exactly the in-loop semantics — instead of only being noticed
-            // once the full 30 s bound has burned.
-            var failure: Throwable? = null
-            val completed = try {
-                coroutineScope {
-                    val wait = async {
-                        runCatching {
-                            telegramClient.uploadDocument(
-                                chatId = chatId,
-                                localPath = iconUploadPath,
-                                fileName = iconFileName,
-                                mimeType = iconMimeType,
-                                caption = ICON_CAPTION,
-                                thumbnailPath = null
-                            ).first {
-                                it is TelegramUploadEvent.Completed
-                            } as TelegramUploadEvent.Completed
-                        }
-                    }
-                    val deadline = System.nanoTime() +
-                        ICON_UPLOAD_TIMEOUT_MS * NANOS_PER_MILLISECOND
-                    var result: TelegramUploadEvent.Completed? = null
-                    while (result == null) {
-                        if (wait.isCompleted) {
-                            val outcome = wait.await()
-                            result = outcome.getOrNull()
-                            if (result == null) {
-                                val error = outcome.exceptionOrNull()
-                                if (error is CancellationException) throw error
-                                failure = error
-                                break
+        OutgoingUploadLane.shared.withInternal(
+            owner = "apk-icon",
+            exceptOwner = entity.id
+        ) {
+            SafeLog.d(
+                TAG,
+                "APK icon upload started for ${entity.name}"
+            )
+            try {
+                // The icon is an optional decoration: it must never gate the file itself.
+                // uploadDocument completes only when Telegram's send-succeeded update
+                // arrives, and in a bad session that update may never come — the old
+                // unbounded wait parked the whole transfer at 0% before the real upload
+                // even started, unreachable by Pause/Cancel. The wait is bounded like
+                // the folder-state upload (on timeout or failure, proceed with no
+                // icon), and it polls the transfer's control every CONTROL_POLL_MS so
+                // a Pause/Cancel lands here immediately — the executor's control check
+                // throws TransferControlException, which propagates out of the upload
+                // with exactly the in-loop semantics — instead of only being noticed
+                // once the full 30 s bound has burned.
+                var failure: Throwable? = null
+                val completed = try {
+                    coroutineScope {
+                        val wait = async {
+                            runCatching {
+                                telegramClient.uploadDocument(
+                                    chatId = chatId,
+                                    localPath = iconUploadPath,
+                                    fileName = iconFileName,
+                                    mimeType = iconMimeType,
+                                    caption = ICON_CAPTION,
+                                    thumbnailPath = null
+                                ).first {
+                                    it is TelegramUploadEvent.Completed
+                                } as TelegramUploadEvent.Completed
                             }
-                        } else if (System.nanoTime() >= deadline) {
-                            wait.cancel()
-                            break
-                        } else {
-                            checkControl?.invoke()
-                            delay(CONTROL_POLL_MS)
                         }
+                        val deadline = System.nanoTime() +
+                            ICON_UPLOAD_TIMEOUT_MS * NANOS_PER_MILLISECOND
+                        var result: TelegramUploadEvent.Completed? = null
+                        while (result == null) {
+                            if (wait.isCompleted) {
+                                val outcome = wait.await()
+                                result = outcome.getOrNull()
+                                if (result == null) {
+                                    val error = outcome.exceptionOrNull()
+                                    if (error is CancellationException) throw error
+                                    failure = error
+                                    break
+                                }
+                            } else if (System.nanoTime() >= deadline) {
+                                wait.cancel()
+                                break
+                            } else {
+                                checkControl?.invoke()
+                                delay(CONTROL_POLL_MS)
+                            }
+                        }
+                        result
                     }
-                    result
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: TransferControlException) {
+                    throw e
+                } catch (e: Exception) {
+                    failure = e
+                    null
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: TransferControlException) {
-                throw e
-            } catch (e: Exception) {
-                failure = e
-                null
-            }
-            when {
-                completed != null -> {
-                    val doc = completed.document
-                    resultId = "${doc.remoteFileId}:${doc.messageId}"
-                    SafeLog.d(TAG, "APK icon uploaded for ${entity.name}: $resultId")
+                when {
+                    completed != null -> {
+                        val doc = completed.document
+                        resultId = "${doc.remoteFileId}:${doc.messageId}"
+                        SafeLog.d(TAG, "APK icon uploaded for ${entity.name}: $resultId")
+                    }
+
+                    failure != null -> SafeLog.w(
+                        TAG,
+                        "APK icon upload failed for ${entity.name}; continuing without an icon",
+                        failure
+                    )
+
+                    else -> SafeLog.w(
+                        TAG,
+                        "APK icon upload timed out after ${ICON_UPLOAD_TIMEOUT_MS}ms for " +
+                            "${entity.name}; continuing without an icon"
+                    )
                 }
-
-                failure != null -> SafeLog.w(
-                    TAG,
-                    "APK icon upload failed for ${entity.name}; continuing without an icon",
-                    failure
-                )
-
-                else -> SafeLog.w(
-                    TAG,
-                    "APK icon upload timed out after ${ICON_UPLOAD_TIMEOUT_MS}ms for " +
-                        "${entity.name}; continuing without an icon"
-                )
+            } finally {
+                stagingIconFile?.delete()
             }
-        } finally {
-            stagingIconFile?.delete()
         }
 
         return resultId

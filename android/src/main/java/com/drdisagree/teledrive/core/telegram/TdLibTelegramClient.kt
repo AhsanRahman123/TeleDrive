@@ -691,7 +691,22 @@ class TdLibTelegramClient(
                 )
             }
             .onFailure {
+                // Guardian fix: reset marks a retry pending
+                // (next observation declares), and a
+                // scheduled recheck makes that retry happen
+                // even if no network callback arrives. The
+                // delay matches the settle window, so a
+                // persistently failing declaration retries
+                // at most once per settle, never in a loop.
                 networkDeclarationPolicy.reset()
+                networkRecheckJob?.cancel()
+                networkRecheckJob = scope.launch {
+                    delay(
+                        NetworkTypeDeclarationPolicy.SETTLE_MS
+                            .milliseconds
+                    )
+                    declareNetworkTypeIfChanged()
+                }
                 SafeLog.w(TAG, "Could not force a reconnect", it)
             }
     }

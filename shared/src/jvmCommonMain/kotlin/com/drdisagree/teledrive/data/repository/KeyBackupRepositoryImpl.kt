@@ -51,17 +51,18 @@ class KeyBackupRepositoryImpl(
         val staging = File(storagePaths.cacheDir, KeyBackupCodec.BACKUP_FILE_NAME)
         staging.writeBytes(blob)
         try {
-            // vc281: internal key backup defers behind a
-            // user outgoing.
-            OutgoingUploadLane.shared.awaitInternalTurn()
-            telegramClient.uploadInternalDocument(
-                chatId = chatId,
-                localPath = staging.absolutePath,
-                fileName = KeyBackupCodec.BACKUP_FILE_NAME,
-                mimeType = "application/octet-stream",
-                caption = BACKUP_MARKER
-            ).collect { event ->
-                if (event is TelegramUploadEvent.Completed) Unit
+            // vc281 guardian: internal permit held for the
+            // key-backup upload duration.
+            OutgoingUploadLane.shared.withInternal("key-backup") {
+                telegramClient.uploadInternalDocument(
+                    chatId = chatId,
+                    localPath = staging.absolutePath,
+                    fileName = KeyBackupCodec.BACKUP_FILE_NAME,
+                    mimeType = "application/octet-stream",
+                    caption = BACKUP_MARKER
+                ).collect { event ->
+                    if (event is TelegramUploadEvent.Completed) Unit
+                }
             }
         } finally {
             staging.delete()

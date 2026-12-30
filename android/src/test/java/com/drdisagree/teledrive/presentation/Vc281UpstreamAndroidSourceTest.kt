@@ -94,20 +94,20 @@ class Vc281UpstreamAndroidSourceTest {
         )
         for (path in internal) {
             assertTrue(
-                "$path defers behind the user outgoing lane",
-                source(path).contains("OutgoingUploadLane")
+                "$path holds the internal permit for its upload",
+                source(path).contains("withInternal")
             )
         }
         val postReplace = source(
             "shared/src/jvmCommonMain/kotlin/com/drdisagree/" +
                 "teledrive/core/publish/PostReplace.kt"
         )
-        assertTrue(postReplace.contains("OutgoingUploadLane"))
+        assertTrue(postReplace.contains("withInternal"))
         val icon = source(
             "shared/src/jvmCommonMain/kotlin/com/drdisagree/" +
                 "teledrive/core/transfer/ApkIconUploader.kt"
         )
-        assertTrue(icon.contains("OutgoingUploadLane"))
+        assertTrue(icon.contains("withInternal"))
     }
 
     @Test

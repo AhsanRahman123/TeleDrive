@@ -1318,33 +1318,44 @@ class ManifestPostReplacer(
         caption: String
     ): RemoteDocument? {
         var document: RemoteDocument? = null
-        // vc281: publish replacement bytes defer behind a
-        // user outgoing; they never compete with it.
-        OutgoingUploadLane.shared.awaitInternalTurn()
-        try {
-            telegramClient.uploadDocument(
-                chatId = chatId,
-                localPath = contentPath,
-                fileName = if (entity.isEncrypted) "${entity.id}.tde" else entity.name,
-                mimeType = if (entity.isEncrypted) OCTET_STREAM else entity.mimeType,
-                caption = caption,
-                thumbnailPath = null
-            ).collect { event ->
-                if (event is TelegramUploadEvent.Completed) {
-                    document = event.document
+        // vc281 guardian: internal permit held for the
+        // replacement upload duration; publish bytes never
+        // compete with a user outgoing.
+        return OutgoingUploadLane.shared.withInternal("post-replace") {
+            try {
+                telegramClient.uploadDocument(
+                    chatId = chatId,
+                    localPath = contentPath,
+                    fileName = if (entity.isEncrypted) {
+                        "${entity.id}.tde"
+                    } else {
+                        entity.name
+                    },
+                    mimeType = if (entity.isEncrypted) {
+                        OCTET_STREAM
+                    } else {
+                        entity.mimeType
+                    },
+                    caption = caption,
+                    thumbnailPath = null
+                ).collect { event ->
+                    if (event is TelegramUploadEvent.Completed) {
+                        document = event.document
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SafeLog.w(
+                    TAG,
+                    "Replace-post upload threw for " +
+                        "'${entity.name}' (${entity.id})",
+                    e
+                )
+                return@withInternal null
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            SafeLog.w(
-                TAG,
-                "Replace-post upload threw for '${entity.name}' (${entity.id})",
-                e
-            )
-            return null
+            document
         }
-        return document
     }
 
     companion object {

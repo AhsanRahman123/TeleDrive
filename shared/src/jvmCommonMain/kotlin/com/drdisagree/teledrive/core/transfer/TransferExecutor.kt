@@ -102,8 +102,18 @@ class TransferExecutor(
     private fun <T> Flow<T>.failWhenIdle(
         transferId: String,
         message: String,
+        // Upload sites pass their transfer id: the evidence
+        // track is seeded here and polled below, so a
+        // zero-progress-event stall still leaves an
+        // ongoing-gap record. Downloads pass null.
+        evidenceKey: String? = null,
         progressState: (T) -> Pair<Boolean, Boolean> = { true to true }
     ): Flow<T> = channelFlow {
+        evidenceKey?.let {
+            UploadEvidenceRecorder.shared.begin(
+                it, System.currentTimeMillis()
+            )
+        }
         val relay = Channel<T>(Channel.BUFFERED)
         val producer = launch {
             try {
@@ -125,6 +135,26 @@ class TransferExecutor(
                     relay.receiveCatching()
                 }
                 if (received == null) {
+                    evidenceKey?.let { key ->
+                        UploadEvidenceRecorder.shared
+                            .checkOngoingGap(
+                                key, System.currentTimeMillis()
+                            )?.let { gap ->
+                                SafeLog.w(
+                                    "TransferDiagnostics",
+                                    "UPLOAD_GAP transferId=$key " +
+                                        "gapMs=${gap.gapMs} " +
+                                        "ongoing=${gap.ongoing} " +
+                                        "zeroEvent=true " +
+                                        "lastUploadSignalAgeMs=" +
+                                        "${gap.lastUploadSignalAgeMs ?: "never"} " +
+                                        "networkDeclarations=" +
+                                        "${gap.networkDeclarations} " +
+                                        "uploadSignalsSinceIncrease=" +
+                                        "${gap.uploadSignalsSinceIncrease}"
+                                )
+                            }
+                    }
                     if (
                         monitorForStall &&
                         System.currentTimeMillis() - lastProgressAt >= stallTimeoutMs
@@ -589,7 +619,7 @@ class TransferExecutor(
                 mimeType = if (encrypt) "application/octet-stream" else entity.mimeType,
                 caption = caption,
                 thumbnailPath = previewPath
-            ).failWhenIdle(transfer.id, messages.uploadStalled) { event ->
+            ).failWhenIdle(transfer.id, messages.uploadStalled, evidenceKey = transfer.id) { event ->
                 // vc274: repeated same-byte progress is not life.
                 // vc275: a CHANGED waiting reason is life (the wait
                 // is progressing through named states); the same
@@ -873,7 +903,7 @@ class TransferExecutor(
                 // nothing. Same watchdog as single upload/download;
                 // sealing is local work, so stall monitoring suspends
                 // (and resets) while it runs, pause polling does not.
-                .failWhenIdle(transfer.id, messages.uploadStalled) { event ->
+                .failWhenIdle(transfer.id, messages.uploadStalled, evidenceKey = transfer.id) { event ->
                     when (event) {
                         is PartUploadEvent.Sealing -> false to true
                         // vc274: repeated same-byte progress is not life.

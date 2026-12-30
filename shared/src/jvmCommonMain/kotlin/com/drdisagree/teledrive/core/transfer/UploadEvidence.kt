@@ -96,6 +96,12 @@ class UploadEvidenceRecorder {
         var firstAtMs: Long = 0L
         var signalsAtLastIncrease: Int = 0
         var ongoingReported: Boolean = false
+        // Seeded by begin() before any progress event:
+        // the first byte increase sets the baseline
+        // instead of recording preparation/sealing time
+        // as a completed gap (an ongoing gap already
+        // reported still closes normally).
+        var seededOnly: Boolean = false
     }
 
     private var uploadSignals = 0
@@ -184,6 +190,14 @@ class UploadEvidenceRecorder {
             }
             return null
         }
+        if (track.seededOnly && !track.ongoingReported) {
+            track.seededOnly = false
+            track.lastBytes = transferredBytes
+            track.lastIncreaseAtMs = nowMs
+            track.signalsAtLastIncrease = uploadSignals
+            return null
+        }
+        track.seededOnly = false
         val deltaBytes = transferredBytes - track.lastBytes
         val deltaMs = nowMs - track.lastIncreaseAtMs
         var gap: Gap? = null
@@ -212,6 +226,51 @@ class UploadEvidenceRecorder {
         track.signalsAtLastIncrease = uploadSignals
         track.ongoingReported = false
         return gap
+    }
+
+    /**
+     * Guardian minor: seed a track when an upload starts,
+     * so a stall with ZERO progress events still has a
+     * clock. [checkOngoingGap] (polled by the executor's
+     * existing stall watchdog) reports it once past
+     * [GAP_MS]; without this, only a same-byte repeat
+     * event could surface an ongoing gap, and a transfer
+     * that never emitted at all left no evidence.
+     * Re-beginning an existing track keeps its clock.
+     */
+    @Synchronized
+    fun begin(key: String, nowMs: Long) {
+        val track = tracks.getOrPut(key) { Track() }
+        if (track.firstBytes < 0L) {
+            track.firstBytes = 0L
+            track.firstAtMs = nowMs
+            track.lastBytes = 0L
+            track.lastIncreaseAtMs = nowMs
+            track.signalsAtLastIncrease = uploadSignals
+            track.seededOnly = true
+        }
+    }
+
+    /** Ongoing gap for [key] right now, reported once per stall. */
+    @Synchronized
+    fun checkOngoingGap(key: String, nowMs: Long): Gap? {
+        val track = tracks[key] ?: return null
+        if (track.firstBytes < 0L || track.ongoingReported) {
+            return null
+        }
+        val stalledMs = nowMs - track.lastIncreaseAtMs
+        if (stalledMs <= GAP_MS) return null
+        track.ongoingReported = true
+        return Gap(
+            gapMs = stalledMs,
+            endedAtMs = nowMs,
+            lastUploadSignalAgeMs = lastUploadSignalAtMs
+                ?.let { (nowMs - it).coerceAtLeast(0L) },
+            networkDeclarations = networkDeclarations,
+            ongoing = true,
+            uploadSignalsSinceIncrease =
+                uploadSignals - track.signalsAtLastIncrease
+        )
     }
 
     @Synchronized
