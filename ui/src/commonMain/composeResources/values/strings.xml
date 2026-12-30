@@ -874,6 +874,8 @@
     <string name="settings_download_location">Download location</string>
     <string name="settings_download_location_default">Downloads/TeleDrive</string>
     <string name="settings_download_location_reset">Reset download location</string>
+    <string name="settings_keep_folder_structure">Keep folder structure</string>
+    <string name="settings_keep_folder_structure_summary">Downloads recreate the drive folders. Turn off to save every file directly in the download folder.</string>
     <string name="settings_free_up_subtitle">%1$s of backed-up files stored locally</string>
     <string name="settings_free_up_none">No backed-up files are taking local space</string>
     <string name="settings_clear_thumbnails_action">Clear thumbnails</string>

@@ -8,7 +8,6 @@ import com.drdisagree.teledrive.core.crypto.WrappedKeyRepository
 import com.drdisagree.teledrive.core.files.AppStoragePaths
 import com.drdisagree.teledrive.core.files.DownloadWriter
 import com.drdisagree.teledrive.core.files.FileImporter
-import com.drdisagree.teledrive.core.files.DiscardingOutputStream
 import com.drdisagree.teledrive.core.files.HashAccumulator
 import com.drdisagree.teledrive.core.files.Hashing
 import com.drdisagree.teledrive.core.files.LocalCopyDeleter
@@ -53,6 +52,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.io.FilterOutputStream
+import java.io.OutputStream
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -1012,6 +1013,13 @@ class TransferExecutor(
         val entity = fileDao.byId(fileId)
             ?: return TransferOutcome.Failed(messages.fileRecordMissing)
 
+        // vc280: an identical copy already in the download folder is
+        // reused instead of downloading the whole file again. A partial
+        // already in progress (localPath set) always resumes instead.
+        if (transfer.localPath == null) {
+            reuseExistingCopy(transfer, entity)?.let { return it }
+        }
+
         if (filePartDao.countOf(entity.id) > 1) return downloadInParts(transfer, entity)
 
         val remoteFileId = entity.remoteFileId
@@ -1158,7 +1166,7 @@ class TransferExecutor(
         transfer: TransferEntity,
         entity: FileEntity
     ): TransferOutcome {
-        val folderPath = folderPathResolver.pathOf(entity.folderId)
+        val folderPath = downloadFolderOf(entity)
         val target = downloadWriter.openPartial(
             fileName = entity.name,
             mimeType = entity.mimeType,
@@ -1312,55 +1320,88 @@ class TransferExecutor(
             null
         }
 
-        if (entity.contentHash != null) {
-            val actualHash = try {
-                withContext(Dispatchers.IO) {
-                    val accumulator = HashAccumulator()
-                    val hashingOutput = accumulator.wrap(DiscardingOutputStream)
-                    source.inputStream().buffered().use { input ->
-                        if (key != null) {
-                            streamCrypto.decryptStream(key, input, hashingOutput)
-                        } else {
-                            input.copyTo(hashingOutput)
-                        }
-                    }
-                    hashingOutput.flush()
-                    accumulator.result()
-                }
-            } catch (error: kotlinx.coroutines.CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                return TransferOutcome.Failed(
-                    if (key != null) messages.decryptionFailed else messages.verifyFailed
-                )
-            }
-            if (actualHash != entity.contentHash) {
-                return TransferOutcome.Failed(messages.verifyFailed)
-            }
-        }
+        // vc280: the copy being written is verified as it lands — byte
+        // count against the recorded size (even with no hash on record)
+        // and SHA-256 against the content hash when there is one. A
+        // mismatch fails honestly as verifyFailed and the writer removes
+        // the partial copy, so a damaged download never looks finished.
+        // (This replaces the old pre-write hash pass over the TDLib file,
+        // which never checked the written copy or the size at all.)
+        val accumulator = entity.contentHash?.let { HashAccumulator() }
+        var writtenBytes = 0L
+        var verificationFailed = false
 
-        val folderPath = folderPathResolver.pathOf(entity.folderId)
+        val folderPath = downloadFolderOf(entity)
         val savedPath = downloadWriter.write(
             fileName = entity.name,
             mimeType = entity.mimeType,
             folderPath = folderPath
         ) { output ->
+            val counted = CountingOutputStream(output) { writtenBytes += it }
+            val tracked = accumulator?.wrap(counted) ?: counted
             source.inputStream().buffered().use { input ->
                 if (key != null) {
-                    streamCrypto.decryptStream(key, input, output)
+                    streamCrypto.decryptStream(key, input, tracked)
                 } else {
-                    input.copyTo(output)
+                    input.copyTo(tracked)
                 }
             }
-        } ?: return TransferOutcome.Failed(
-            if (entity.isEncrypted) {
-                messages.decryptionFailed
-            } else {
-                messages.saveFailed
+            tracked.flush()
+            val sizeMismatch = entity.sizeBytes > 0 && writtenBytes != entity.sizeBytes
+            val hashMismatch = accumulator != null &&
+                accumulator.result()?.equals(entity.contentHash, ignoreCase = true) != true
+            if (sizeMismatch || hashMismatch) {
+                verificationFailed = true
+                error("Downloaded content does not match")
             }
-        )
+        }
+        if (savedPath == null) {
+            // A pause/cancel landing mid-write is swallowed by the writer;
+            // surface it as control, not as a save failure.
+            currentCoroutineContext().ensureActive()
+            return TransferOutcome.Failed(
+                when {
+                    verificationFailed -> messages.verifyFailed
+                    entity.isEncrypted -> messages.decryptionFailed
+                    else -> messages.saveFailed
+                }
+            )
+        }
 
         fileDao.setLocalPath(fileId, savedPath)
+        transferDao.setCompleted(transfer.id, System.currentTimeMillis())
+        refreshDownloadedMediaThumbnail(entity)
+        return TransferOutcome.Completed
+    }
+
+    /** vc280: drive folder tree, or flat when the setting says so. */
+    private suspend fun downloadFolderOf(entity: FileEntity): String? =
+        if (settingsRepository.preferences.first().keepFolderStructure) {
+            folderPathResolver.pathOf(entity.folderId)
+        } else {
+            null
+        }
+
+    /**
+     * vc280: if an identical copy (name, size, SHA-256) already sits in
+     * the download destination, adopt it and finish without downloading.
+     * Only with a content hash on record — size+name alone never proves
+     * identity.
+     */
+    private suspend fun reuseExistingCopy(
+        transfer: TransferEntity,
+        entity: FileEntity
+    ): TransferOutcome? {
+        val contentHash = entity.contentHash ?: return null
+        val existing = withContext(Dispatchers.IO) {
+            downloadWriter.findCopy(
+                fileName = entity.name,
+                folderPath = downloadFolderOf(entity),
+                sizeBytes = entity.sizeBytes,
+                contentHash = contentHash
+            )
+        } ?: return null
+        fileDao.setLocalPath(entity.id, existing)
         transferDao.setCompleted(transfer.id, System.currentTimeMillis())
         refreshDownloadedMediaThumbnail(entity)
         return TransferOutcome.Completed
@@ -1525,5 +1566,22 @@ class TransferExecutor(
         private const val THUMBNAIL_WAIT_MS = 750L
         private const val STALL_TIMEOUT_MS = 180_000L
         private const val STALL_CODE = 408
+    }
+}
+
+/** vc280: counts bytes actually written, for download size verification. */
+private class CountingOutputStream(
+    output: OutputStream,
+    private val onBytes: (Long) -> Unit
+) : FilterOutputStream(output) {
+
+    override fun write(b: Int) {
+        out.write(b)
+        onBytes(1)
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        out.write(b, off, len)
+        if (len > 0) onBytes(len.toLong())
     }
 }
