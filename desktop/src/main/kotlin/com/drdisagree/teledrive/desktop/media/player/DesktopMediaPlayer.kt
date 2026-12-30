@@ -105,6 +105,8 @@ import com.drdisagree.teledrive.resources.common_close
 import com.drdisagree.teledrive.resources.player_lyrics
 import com.drdisagree.teledrive.resources.player_lyrics_loading
 import com.drdisagree.teledrive.resources.player_lyrics_none
+import com.drdisagree.teledrive.resources.player_lyrics_not_found_on_source
+import com.drdisagree.teledrive.resources.player_lyrics_source_unreachable
 import com.drdisagree.teledrive.resources.player_lyrics_unavailable
 import com.drdisagree.teledrive.resources.player_lyrics_unsynced
 import com.drdisagree.teledrive.resources.player_mute
@@ -1421,6 +1423,16 @@ private fun PlayerControlsBar(
                     LyricsState.None -> Text(stringResource(Res.string.player_lyrics_none))
                     LyricsState.Unavailable ->
                         Text(stringResource(Res.string.player_lyrics_unavailable))
+                    is LyricsState.NotFoundOnSource -> Text(
+                        stringResource(
+                            if (state.failed) {
+                                Res.string.player_lyrics_source_unreachable
+                            } else {
+                                Res.string.player_lyrics_not_found_on_source
+                            },
+                            state.sourceLabel
+                        )
+                    )
                 }
             },
             confirmButton = {
