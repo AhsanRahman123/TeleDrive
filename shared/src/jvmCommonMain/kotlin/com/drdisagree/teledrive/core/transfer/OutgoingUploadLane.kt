@@ -84,7 +84,7 @@ class OutgoingUploadLane {
     // re-enter (its own preparation), and one release
     // must not open the lane while another same-owner
     // permit is still held.
-    private val userOwners = mutableMapOf<String, Int>()
+    private val userOwners = mutableMapOf<String, Pair<Int, Long>>()
     private val waitingUsers = ArrayDeque<Long>()
 
     private var internalToken: Long? = null
@@ -101,17 +101,23 @@ class OutgoingUploadLane {
      * in-flight bypasser that is not its own icon; queued
      * bypassers never start ahead of it.
      */
-    suspend fun acquireUser(owner: String = DEFAULT_OWNER): Permit {
+    suspend fun acquireUser(
+        owner: String = DEFAULT_OWNER,
+        sizeBytes: Long = Long.MAX_VALUE,
+        userMax: Int = 6,
+        controlCheck: (suspend () -> Unit)? = null
+    ): Permit {
         var ticket: Long? = null
         try {
             while (true) {
                 val seen = version.value
                 val granted = mutex.withLock {
-                    if (canGrantUserLocked(owner, ticket)) {
+                    if (canGrantUserLocked(owner, ticket, sizeBytes, userMax)) {
                         ticket?.let { waitingUsers.remove(it) }
                         ticket = null
+                        val prev = userOwners[owner]
                         userOwners[owner] =
-                            (userOwners[owner] ?: 0) + 1
+                            ((prev?.first ?: 0) + 1) to sizeBytes
                         activeUsers = userOwners.size
                         bumpLocked()
                         true
@@ -128,7 +134,11 @@ class OutgoingUploadLane {
                 if (granted) {
                     return Permit { releaseUserLocked(owner) }
                 }
-                version.first { it != seen }
+                // vc282: pause/cancel reachable while waiting.
+                val waited = kotlinx.coroutines.withTimeoutOrNull(250L) {
+                    version.first { it != seen }
+                }
+                if (waited == null) controlCheck?.invoke()
             }
         } finally {
             // A cancelled waiter leaves the queue, so it
@@ -245,14 +255,27 @@ class OutgoingUploadLane {
     }
 
     /** Caller holds [mutex]. */
-    private fun canGrantUserLocked(owner: String, ticket: Long?): Boolean {
-        // Same-owner re-entry never queues behind itself.
-        val reentry = userOwners.keys == setOf(owner)
-        if (!reentry) {
-            if (userOwners.isNotEmpty()) return false
-            // First waiting user first.
+    private fun canGrantUserLocked(
+        owner: String,
+        ticket: Long?,
+        sizeBytes: Long = Long.MAX_VALUE,
+        userMax: Int = 6
+    ): Boolean {
+        if (owner in userOwners) {
+            // re-entry below still checks internal holder
+        } else {
+            // vc282: one large owner; small owners beside it
+            // within the user maximum.
+            if (userOwners.size >= userMax.coerceIn(1, 6)) return false
+            val largeRunning = userOwners.values.any {
+                it.second > UploadByteGate.SMALL_FILE_BYTES
+            }
+            if (sizeBytes > UploadByteGate.SMALL_FILE_BYTES &&
+                largeRunning
+            ) return false
+            val small = sizeBytes <= UploadByteGate.SMALL_FILE_BYTES
             if (waitingUsers.isNotEmpty() &&
-                waitingUsers.first() != ticket
+                waitingUsers.first() != ticket && !small
             ) {
                 return false
             }
@@ -273,7 +296,7 @@ class OutgoingUploadLane {
     ): Boolean {
         if (internalToken != null) return false
         val ownTransferRunning = exceptOwner != null &&
-            userOwners.keys == setOf(exceptOwner)
+            exceptOwner in userOwners
         if (!ownTransferRunning) {
             if (userOwners.isNotEmpty()) return false
             // A waiting user outranks every queued bypasser.
@@ -294,12 +317,13 @@ class OutgoingUploadLane {
     /** Caller holds [mutex] (via the permit's NonCancellable release). */
     private suspend fun releaseUserLocked(owner: String) {
         mutex.withLock {
-            val count = userOwners[owner] ?: 0
+            val entry = userOwners[owner]
+            val count = entry?.first ?: 0
             if (count <= 1) {
                 userOwners.remove(owner)
                 activeUsers = userOwners.size
             } else {
-                userOwners[owner] = count - 1
+                userOwners[owner] = (count - 1) to (entry?.second ?: 0L)
             }
             bumpLocked()
         }

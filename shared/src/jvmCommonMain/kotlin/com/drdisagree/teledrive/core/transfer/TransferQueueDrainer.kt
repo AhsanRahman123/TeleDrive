@@ -306,25 +306,24 @@ class TransferQueueDrainer(
         val largeRunning = outgoing.any {
             it.second > UploadByteGate.SMALL_FILE_BYTES
         }
-        var candidate = nextClaimable(
-            includeBackups = includeBackups,
-            skip = executing.keys,
-            includeUploads = outgoing.size < max
-        )
-        if (candidate != null && !candidate.type.isIncoming &&
-            largeRunning &&
-            candidate.sizeBytes > UploadByteGate.SMALL_FILE_BYTES
-        ) {
-            // A second large waits; a small or download behind
-            // it may still claim.
-            candidate = nextClaimable(
+        // Loop past every waiting large: a small/download
+        // behind two larges still claims a free slot.
+        val skip = executing.keys.toMutableSet()
+        var candidate: TransferEntity? = null
+        while (true) {
+            val found = nextClaimable(
                 includeBackups = includeBackups,
-                skip = executing.keys + candidate.id,
+                skip = skip,
                 includeUploads = outgoing.size < max
-            )?.takeIf {
-                it.type.isIncoming ||
-                    it.sizeBytes <= UploadByteGate.SMALL_FILE_BYTES
+            ) ?: break
+            if (!found.type.isIncoming && largeRunning &&
+                found.sizeBytes > UploadByteGate.SMALL_FILE_BYTES
+            ) {
+                skip += found.id
+                continue
             }
+            candidate = found
+            break
         }
         val next = candidate ?: return@withLock null
         transferDao.setState(next.id, TransferState.RUNNING, System.currentTimeMillis())

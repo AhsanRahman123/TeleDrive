@@ -88,7 +88,11 @@ class FileManifestPublisher(
             FileParts.asFirstPart(
                 fileManifest, partCount,
                 recordedPartSize = filePartDao.partsOf(entity.id)
-                    .firstOrNull { it.partIndex == 0 }?.plainSize
+                    .let { parts ->
+                        parts.firstOrNull { it.partIndex > 0 }
+                            ?.let { it.plainOffset / it.partIndex }
+                            ?: parts.firstOrNull()?.plainSize
+                    }
             )
         } else {
             fileManifest

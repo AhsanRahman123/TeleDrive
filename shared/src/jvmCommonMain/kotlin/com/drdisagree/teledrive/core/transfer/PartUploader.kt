@@ -69,24 +69,48 @@ class PartUploader(
         // Resume keeps the recorded slice size (legacy 512 MiB
         // splits never re-slice); fresh large files use the
         // parallel part size.
-        val partSize = done.values.maxOfOrNull { it.plainSize }
+        // Infer slice from a non-tail recorded part: index>0
+        // gives offset/index exactly even when only the small
+        // remainder finished first (parallel completion).
+        val partSize = done.values
+            .firstOrNull { it.partIndex > 0 }
+            ?.let { it.plainOffset / it.partIndex }
+            ?: done.values.firstOrNull()?.plainSize
+                ?.takeIf { done.size > 1 || it < totalSize }
             ?: FileParts.partSizeFor(totalSize)
         val partCount = FileParts.countFor(totalSize, partSize)
+        // Validate recorded slices before uploading anything:
+        // stale/wrong geometry must fail here, not after a
+        // whole re-upload wedges the row.
+        for (part in done.values) {
+            if (part.partIndex !in 0 until partCount ||
+                part.plainOffset !=
+                    FileParts.offsetOf(part.partIndex, partSize) ||
+                part.plainSize !=
+                    FileParts.sizeOf(part.partIndex, totalSize, partSize)
+            ) throw PartSourceChangedException()
+        }
         val uploadedBefore = done.values.sumOf { it.plainSize }
         send(PartUploadEvent.Progress(uploadedBefore))
         val hasher = if (done.isEmpty()) HashAccumulator() else null
         val pending = (0 until partCount).filter { !done.containsKey(it) }
-        val laneCount = lanes.coerceIn(1, 6)
-            .coerceAtMost(maxOf(1, pending.size))
+        // Legacy 512 MiB parts stay single-lane (scratch bound).
+        val laneCount = (if (partSize > FileParts.PARALLEL_PART_SIZE) {
+            1
+        } else {
+            lanes.coerceIn(1, 6)
+        }).coerceAtMost(maxOf(1, pending.size))
 
         val progressMutex = Mutex()
         val inFlight = mutableMapOf<Int, Long>()
         var completedBytes = uploadedBefore
+        var highWater = uploadedBefore
         suspend fun emitProgress() {
-            val total = progressMutex.withLock {
-                completedBytes + inFlight.values.sum()
+            progressMutex.withLock {
+                val total = completedBytes + inFlight.values.sum()
+                if (total > highWater) highWater = total
+                trySend(PartUploadEvent.Progress(highWater))
             }
-            trySend(PartUploadEvent.Progress(total))
         }
 
         data class Staged(
@@ -95,16 +119,13 @@ class PartUploader(
             val partHash: String
         )
 
-        val stagedChannel = Channel<Staged>(laneCount)
+        val stagedChannel = Channel<Staged>(1)
         coroutineScope {
             // Producer: stage in index order (hasher order),
             // bounded scratch by channel capacity + workers.
             val producer = launch(dispatchers.io) {
                 try {
                     for (index in pending) {
-                        if (encrypt) {
-                            trySend(PartUploadEvent.Sealing(index))
-                        }
                         val scratch = File(
                             scratchDir(), "${entity.id}.${index}.part"
                         )
@@ -193,7 +214,7 @@ class PartUploader(
                                     }
                                     is TelegramUploadEvent.Completed -> {
                                         val document = event.document
-                                        stored = FilePartEntity(
+                                        val row = FilePartEntity(
                                             fileId = entity.id,
                                             partIndex = index,
                                             chatId = document.chatId,
@@ -209,12 +230,18 @@ class PartUploader(
                                                 System.currentTimeMillis(),
                                             plainHash = staged.partHash
                                         )
+                                        // Record before reporting done:
+                                        // sibling failure must not orphan
+                                        // a landed part message.
+                                        withContext(NonCancellable) {
+                                            filePartDao.upsert(row)
+                                        }
+                                        stored = row
                                     }
                                 }
                             }
                             val part = stored
                                 ?: error("Part ${index + 1} did not finish")
-                            filePartDao.upsert(part)
                             progressMutex.withLock {
                                 done[index] = part
                                 inFlight.remove(index)
@@ -238,6 +265,10 @@ class PartUploader(
             } catch (error: Throwable) {
                 producer.cancel()
                 workers.forEach { it.cancel() }
+                withContext(NonCancellable) {
+                    producer.join()
+                    workers.forEach { it.join() }
+                }
                 // Drain staged scratch so cancel leaves nothing.
                 withContext(NonCancellable + dispatchers.io) {
                     for (index in pending) {

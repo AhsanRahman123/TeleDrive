@@ -326,7 +326,12 @@ class TransferExecutor(
         // uploads; the lane also holds internal/icon/
         // publish bypassers behind this transfer and
         // serialises any direct executor caller.
-        val lanePermit = OutgoingUploadLane.shared.acquireUser(entity.id)
+        val lanePrefs = settingsRepository.preferences.first()
+        val lanePermit = OutgoingUploadLane.shared.acquireUser(
+            entity.id,
+            sizeBytes = entity.sizeBytes,
+            userMax = lanePrefs.transferConcurrency
+        ) { checkControl(transfer.id) }
         return try {
             executeUploadBody(transfer, entity, localPath, sourceFile)
         } catch (e: TransferControlException) {
@@ -1256,7 +1261,9 @@ class TransferExecutor(
         if (free != null && free < needed + SPACE_MARGIN_BYTES) {
             return TransferOutcome.Failed(messages.destinationFull(needed))
         }
-        val cacheNeeded = FileParts.PART_SIZE + SPACE_MARGIN_BYTES
+        val recordedPartSize = filePartDao.partsOf(entity.id)
+            .maxOfOrNull { it.plainSize } ?: FileParts.PART_SIZE
+        val cacheNeeded = recordedPartSize + SPACE_MARGIN_BYTES
         if (storagePaths.filesDir.usableSpace in 1 until cacheNeeded) {
             return TransferOutcome.Failed(messages.cacheFull(cacheNeeded))
         }
@@ -1268,7 +1275,7 @@ class TransferExecutor(
         val parallelParts = if (usableCache <= 0L) {
             PartDownloader.MAX_PARALLEL_PARTS
         } else {
-            ((usableCache - SPACE_MARGIN_BYTES) / FileParts.PART_SIZE)
+            ((usableCache - SPACE_MARGIN_BYTES) / recordedPartSize)
                 .toInt()
                 .coerceIn(1, PartDownloader.MAX_PARALLEL_PARTS)
         }

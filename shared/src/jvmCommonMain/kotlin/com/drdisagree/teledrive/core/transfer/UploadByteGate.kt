@@ -2,6 +2,8 @@ package com.drdisagree.teledrive.core.transfer
 
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -87,7 +89,7 @@ class UploadByteGate {
                 if (done == null) controlCheck()
             }
         } catch (error: Throwable) {
-            mutex.withLock {
+            withContext(NonCancellable) { mutex.withLock {
                 if (waiters.remove(waiter)) {
                     // Never admitted; nothing to hand back.
                 } else if (waiter.admitted.isCompleted) {
@@ -97,18 +99,18 @@ class UploadByteGate {
                     }
                     admitLocked()
                 }
-            }
+            } }
             throw error
         }
         return Permit(this, sizeBytes)
     }
 
     private suspend fun release(sizeBytes: Long) {
-        mutex.withLock {
+        withContext(NonCancellable) { mutex.withLock {
             active--
             if (sizeBytes > SMALL_FILE_BYTES) activeLarge--
             admitLocked()
-        }
+        } }
     }
 
     /**

@@ -894,8 +894,14 @@ class SyncRepositoryImpl(
                 document,
                 FileParts.asFirstPart(
                     manifest, damagedSplitCount,
-                    recordedPartSize = document.sizeBytes
-                        .takeIf { it in 1 until manifest.sizeBytes }
+                    // Encrypted document size is sealed size,
+                    // not plain: never record it as plainSize.
+                    recordedPartSize = if (manifest.encrypted) {
+                        null
+                    } else {
+                        document.sizeBytes
+                            .takeIf { it in 1 until manifest.sizeBytes }
+                    }
                 )
             )
         }
