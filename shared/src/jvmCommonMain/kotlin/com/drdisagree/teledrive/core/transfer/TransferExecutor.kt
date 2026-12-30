@@ -967,7 +967,10 @@ class TransferExecutor(
                                         "lastUploadSignalAgeMs=" +
                                         "${gap.lastUploadSignalAgeMs ?: "never"} " +
                                         "networkDeclarations=" +
-                                        "${gap.networkDeclarations}"
+                                        "${gap.networkDeclarations} " +
+                                        "ongoing=${gap.ongoing} " +
+                                        "uploadSignalsSinceIncrease=" +
+                                        "${gap.uploadSignalsSinceIncrease}"
                                 )
                             }
                             if (!firstByteLogged &&

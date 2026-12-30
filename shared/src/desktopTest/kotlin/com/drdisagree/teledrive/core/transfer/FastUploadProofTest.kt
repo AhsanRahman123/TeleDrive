@@ -49,7 +49,9 @@ class FastUploadProofTest {
             chatId = -1001, randomId = 42
         )
         assertTrue(FastUploadProof.resumeMatches(identity, identity))
-        assertFalse(
+        // Staging files are recreated per attempt: mtime drift
+        // alone must not discard a valid resume.
+        assertTrue(
             FastUploadProof.resumeMatches(
                 identity, identity.copy(mtimeMs = 6)
             )
@@ -111,6 +113,99 @@ class FastUploadProofTest {
                 safetyFailure = true
             )
         )
+    }
+
+    @Test
+    fun `guardian reconcile raw id shifts and verifies`() {
+        assertEquals(12345L shl 20, FastUploadProof.tdlibMessageId(12345L))
+        assertTrue(
+            FastUploadProof.reconcileMatches(
+                -1001, 99L shl 20, 500, -1001, 99, 500
+            )
+        )
+        // Raw id unshifted, neighbour, wrong size/chat all reject.
+        assertFalse(
+            FastUploadProof.reconcileMatches(-1001, 99, 500, -1001, 99, 500)
+        )
+        assertFalse(
+            FastUploadProof.reconcileMatches(
+                -1001, 100L shl 20, 500, -1001, 99, 500
+            )
+        )
+        assertFalse(
+            FastUploadProof.reconcileMatches(
+                -1001, 99L shl 20, 501, -1001, 99, 500
+            )
+        )
+    }
+
+    @Test
+    fun `guardian DONE pipe separator keeps endpoint colon`() {
+        val done = FastUploadProof.parseDone(
+            "DONE|99|2|149.154.167.51:443|268435456|30000|8|1"
+        )
+        assertEquals(99L, done?.rawMessageId)
+        assertEquals("149.154.167.51:443", done?.mediaEndpoint)
+        assertEquals(268435456L, done?.ackedBytes)
+        assertEquals(8, done?.lanes)
+        assertEquals(1, done?.floodWaits)
+        assertNull(FastUploadProof.parseDone("DONE:99:2:1.2.3.4:443:1:1:8:1"))
+        assertNull(FastUploadProof.parseDone("DONE|99|2"))
+        assertNull(FastUploadProof.parseDone("ERROR:X"))
+    }
+
+    @Test
+    fun `guardian fresh random id on identity mismatch`() {
+        val stored = FastUploadProof.ResumeIdentity(
+            sizeBytes = 100, mtimeMs = 5, fileName = "a.bin",
+            chatId = -1001, randomId = 42
+        )
+        // Same file, staging mtime drifted: reuse random_id.
+        assertEquals(
+            42L,
+            FastUploadProof.chooseIdentity(
+                stored, 100, 999, "a.bin", -1001, freshRandomId = 77
+            ).randomId
+        )
+        // Different file: fresh random_id, never the stored one.
+        assertEquals(
+            77L,
+            FastUploadProof.chooseIdentity(
+                stored, 101, 5, "a.bin", -1001, freshRandomId = 77
+            ).randomId
+        )
+        assertEquals(
+            77L,
+            FastUploadProof.chooseIdentity(
+                null, 100, 5, "a.bin", -1001, freshRandomId = 77
+            ).randomId
+        )
+    }
+
+    @Test
+    fun `guardian mismatch outranks disabled and proxy`() {
+        assertEquals(
+            FastUploadProof.BlockReason.ACCOUNT_MISMATCH,
+            FastUploadProof.blockReason(
+                enabled = false, proxyEnabled = true, hasSession = true,
+                boundUserId = 7L, currentUserId = 8L, nativeAvailable = true
+            )
+        )
+        assertEquals(
+            FastUploadProof.BlockReason.DISABLED,
+            FastUploadProof.blockReason(
+                enabled = false, proxyEnabled = true, hasSession = true,
+                boundUserId = 7L, currentUserId = 7L, nativeAvailable = true
+            )
+        )
+    }
+
+    @Test
+    fun `guardian qr success must equal current account`() {
+        assertTrue(FastUploadProof.qrSuccessMatches(7L, 7L))
+        assertFalse(FastUploadProof.qrSuccessMatches(0L, 7L))
+        assertFalse(FastUploadProof.qrSuccessMatches(null, 7L))
+        assertFalse(FastUploadProof.qrSuccessMatches(8L, 7L))
     }
 }
 

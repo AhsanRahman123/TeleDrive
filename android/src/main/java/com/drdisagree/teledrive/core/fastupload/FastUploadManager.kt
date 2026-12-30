@@ -128,15 +128,27 @@ class FastUploadManager(
         if (!prefs.fastUploadEnabled || prefs.proxyEnabled) return false
         val currentUserId = runCatching { host.currentUserId() }.getOrNull()
             ?: return false
-        if (store.hasSession() && store.boundUserId() == currentUserId) {
-            if (openEngine() && authorizedUserId() == currentUserId) {
-                persistSession(currentUserId)
-                return true
+        if (store.hasSession()) {
+            val bound = store.boundUserId()
+            val blob = store.loadSession()
+            when {
+                // Corrupt store (undecryptable blob / lost
+                // binding): wipe and re-enable fresh below.
+                bound == null || blob == null -> {
+                    SafeLog.w(TAG, "FAST_UPLOAD corrupt session store: wiped")
+                    wipeSession()
+                }
+                bound != currentUserId -> wipeSession()
+                openEngine() && authorizedUserId() == currentUserId -> {
+                    persistSession(currentUserId)
+                    return true
+                }
+                else -> {
+                    // Revoked or dead: wipe and re-enable fresh.
+                    SafeLog.w(TAG, "FAST_UPLOAD session revoked/dead: wiped, re-enabling")
+                    wipeSession()
+                }
             }
-            // Revoked or dead: wipe and re-enable fresh below.
-            wipeSession()
-        } else if (store.hasSession()) {
-            wipeSession()
         }
         val credentials = settingsRepository.getTelegramCredentials()
             ?: return false
@@ -176,8 +188,10 @@ class FastUploadManager(
                 }
                 step.startsWith("SUCCESS:") -> {
                     val userId = step.removePrefix("SUCCESS:").toLongOrNull()
-                    if (userId != null && userId != 0L && userId != currentUserId) {
-                        SafeLog.w(TAG, "FAST_UPLOAD qr success for other account: wiped")
+                    if (!FastUploadProof.qrSuccessMatches(userId, currentUserId)) {
+                        // SUCCESS must name exactly this account;
+                        // 0/missing/other is not proof of binding.
+                        SafeLog.w(TAG, "FAST_UPLOAD qr success id mismatch: wiped")
                         wipeSession()
                         return false
                     }
@@ -202,17 +216,42 @@ class FastUploadManager(
         false
     }
 
-    /** Dual logout half: raw auth.logOut + wipe. TDLib logout is the caller's. */
+    /**
+     * Dual logout half: raw auth.logOut, CHECKED with retries,
+     * then wipe. TDLib logout is the caller's. A failed raw
+     * logout is logged honestly (session may live server-side
+     * until revoked in Devices); local wipe happens regardless.
+     */
     suspend fun disableAndLogout() {
+        var loggedOut = !store.hasSession()
         if (FastUploadNative.available && store.hasSession()) {
-            runCatching {
-                if (openEngine()) {
-                    withContext(Dispatchers.IO) { FastUploadNative.nativeLogout() }
+            repeat(LOGOUT_ATTEMPTS) { attempt ->
+                if (loggedOut) return@repeat
+                val result = runCatching {
+                    if (!openEngine()) return@runCatching "ERROR:OPEN"
+                    withContext(Dispatchers.IO) {
+                        FastUploadNative.nativeLogout()
+                    }
+                }.getOrElse { "ERROR:${it.javaClass.simpleName}" }
+                loggedOut = result == "OK" ||
+                    result.contains("AUTH_KEY_UNREGISTERED") ||
+                    result.contains("SESSION_REVOKED")
+                SafeLog.w(
+                    TAG,
+                    "FAST_UPLOAD raw logout attempt=${attempt + 1} " +
+                        "result=$result ok=$loggedOut"
+                )
+                if (!loggedOut && attempt < LOGOUT_ATTEMPTS - 1) {
+                    delay(1_000)
                 }
             }
         }
         wipeSession()
-        SafeLog.w(TAG, "FAST_UPLOAD disabled, raw session logged out and wiped")
+        SafeLog.w(
+            TAG,
+            "FAST_UPLOAD disabled, raw session wiped, " +
+                "server logout confirmed=$loggedOut"
+        )
     }
 
     fun hasBoundSession(): Boolean = store.hasSession()
@@ -227,6 +266,19 @@ class FastUploadManager(
         lanes: Int
     ): Flow<TelegramUploadEvent> = channelFlow {
         uploadMutex.withLock {
+            // Recheck inside the mutex: prefs may have changed
+            // while this part queued (toggle off, proxy on, lane
+            // count changed). Stale prefs must not run lanes.
+            val prefsNow = settingsRepository.preferences.first()
+            if (!prefsNow.fastUploadEnabled) {
+                throw FastUploadFallbackException("disabled")
+            }
+            if (prefsNow.proxyEnabled) {
+                throw FastUploadFallbackException("proxy-on")
+            }
+            val lanes = FastUploadProof.sanitizeLanes(
+                prefsNow.fastUploadLanes
+            )
             val currentUserId = runCatching { host.currentUserId() }.getOrNull()
             if (currentUserId == null || store.boundUserId() != currentUserId) {
                 wipeSession()
@@ -252,12 +304,13 @@ class FastUploadManager(
             val resumeKey = resumeKey(chatId, fileName, file.length(), caption)
             val storedResume = store.loadResume(resumeKey)
             val storedIdentity = storedResume?.let { parseResumeIdentity(it) }
-            val identity = FastUploadProof.ResumeIdentity(
+            val identity = FastUploadProof.chooseIdentity(
+                stored = storedIdentity,
                 sizeBytes = file.length(),
                 mtimeMs = file.lastModified(),
                 fileName = fileName,
                 chatId = chatId,
-                randomId = storedIdentity?.randomId ?: newRandomId()
+                freshRandomId = newRandomId()
             )
             val resumeJson = if (
                 FastUploadProof.resumeMatches(storedIdentity, identity)
@@ -348,7 +401,7 @@ class FastUploadManager(
                 relay.join()
             }
             persistSession(currentUserId)
-            if (!outcome.startsWith("DONE:")) {
+            if (!outcome.startsWith("DONE|")) {
                 SafeLog.w(TAG, "FAST_UPLOAD failed: ${outcome.take(120)}")
                 if (outcome.contains("AUTH_KEY_UNREGISTERED") ||
                     outcome.contains("SESSION_REVOKED")
@@ -363,19 +416,22 @@ class FastUploadManager(
                 }
                 throw FastUploadFallbackException(outcome)
             }
-            val fields = outcome.removePrefix("DONE:").split(":")
-            val messageId = fields.getOrNull(0)?.toLongOrNull()
-                ?: throw IllegalStateException("Fast upload done without message id")
+            val done = FastUploadProof.parseDone(outcome)
+                ?: throw IllegalStateException(
+                    "Fast upload done unparsable: ${outcome.take(120)}"
+                )
+            val messageId = done.rawMessageId
             SafeLog.w(
                 TAG,
-                "FAST_UPLOAD done messageId=$messageId dc=${fields.getOrNull(1)} " +
-                    "mediaEndpoint=${fields.getOrNull(2)} acked=${fields.getOrNull(3)} " +
-                    "elapsedMs=${fields.getOrNull(4)} lanes=${fields.getOrNull(5)} " +
-                    "floodWaits=${fields.getOrNull(6)}"
+                "FAST_UPLOAD done rawMessageId=$messageId " +
+                    "tdlibMessageId=${FastUploadProof.tdlibMessageId(messageId)} " +
+                    "dc=${done.dcId} mediaEndpoint=${done.mediaEndpoint} " +
+                    "acked=${done.ackedBytes} elapsedMs=${done.elapsedMs} " +
+                    "lanes=${done.lanes} floodWaits=${done.floodWaits}"
             )
             trySend(TelegramUploadEvent.Waiting(UploadWaitReason.Finishing))
             // Reconcile with TDLib: only its document completes us.
-            val document = reconcile(host, chatId, messageId)
+            val document = reconcile(host, chatId, messageId, file.length())
                 ?: throw IllegalStateException(
                     "Fast upload landed (message $messageId) but TDLib " +
                         "did not surface it; not re-sending"
@@ -391,13 +447,34 @@ class FastUploadManager(
     private suspend fun reconcile(
         host: Host,
         chatId: Long,
-        messageId: Long
+        rawMessageId: Long,
+        sizeBytes: Long
     ): RemoteDocument? {
+        // TDLib ids are raw << 20; verify the surfaced document
+        // is exactly the landed message, never a neighbour.
+        val tdlibId = FastUploadProof.tdlibMessageId(rawMessageId)
         repeat(RECONCILE_ATTEMPTS) {
             if (!currentCoroutineContext().isActive) return null
-            val document = runCatching { host.getDocument(chatId, messageId) }
+            val document = runCatching { host.getDocument(chatId, tdlibId) }
                 .getOrNull()
-            if (document != null) return document
+            if (document != null &&
+                FastUploadProof.reconcileMatches(
+                    document.chatId, document.messageId,
+                    document.sizeBytes, chatId, rawMessageId, sizeBytes
+                )
+            ) {
+                return document
+            }
+            if (document != null) {
+                SafeLog.w(
+                    TAG,
+                    "FAST_UPLOAD reconcile mismatch " +
+                        "docChat=${document.chatId} " +
+                        "docMsg=${document.messageId} " +
+                        "docSize=${document.sizeBytes} " +
+                        "wantMsg=$tdlibId wantSize=$sizeBytes"
+                )
+            }
             delay(RECONCILE_DELAY_MS)
         }
         return null
@@ -507,6 +584,7 @@ class FastUploadManager(
         private const val MIN_FAST_BYTES: Long = 10L * 1024 * 1024
         private const val ENABLE_TIMEOUT_MS: Long = 45_000
         private const val RECONCILE_ATTEMPTS: Int = 30
+        private const val LOGOUT_ATTEMPTS: Int = 3
         private const val RECONCILE_DELAY_MS: Long = 1_000
     }
 }

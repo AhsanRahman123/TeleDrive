@@ -1,131 +1,83 @@
-# Delivery gate vc283 — MTProto fast-upload proof (DRAFT)
+# Delivery gate vc283 — MTProto fast-upload proof
 
-Branch `round/vc283-20261231` from vc282 head `e30eab60f`.
-versionCode 283, versionName 1.5.0-vc283. Not installed on phone
-by builder; Pranto installs/tests. Fallback vc282 untouched.
+Build: vc283 MTProto fast-upload proof, branch round/vc283-20261231, guardian fix round on ba3eda58d
+Version / version code: 1.5.0-vc283 / 283
+Artifact file + hash: Pranto.Drive-vc283.APK sha256 58fcd5f0669dca72ec6716ca968e13355956f578b3dbd420997207117339d7b6 (arm64 debug, local signer 299a496d, install-over signer 46648f40 needs CI keystore)
+Known-good fallback kept untouched: vc282 e30eab60f plus in-app TDLib upload path unchanged as fallback
+Builder: Builder A (vc283 subagent)
+Independent checker (must not be the builder): Build guardian (fresh-context checker who raised the 8 defects)
 
-## Why
-Phone account confirmed Hasan alt = PC proof account
-(10.4–11.3 MB/s PC), Android TDLib stalls ~1.2 MB/s average with
-notch bursts. Account-throttle theory dead; choke is phone-side
-path. vc283 tests whether parallel raw-MTProto media lanes beat
-the TDLib single path, beside it, kill-switchable.
+## 1. Control inventory — tap/click every visible thing
 
-## What shipped in code
-- Second login, own auth key: native grammers 0.12 engine
-  (`native/fastupload`, JNI bridge — evidenced UniFFI equivalent:
-  7 blocking calls, no JNA runtime) exports QR login token;
-  TDLib confirms via `confirmQrCodeAuthentication` one tap.
-  QR token internal only: never shown, logged, or deeplinked.
-- NEVER reuse/copy TDLib key: engine only holds the key it
-  generated; no tdlib db access (source test).
-- Parallel `upload.saveBigFilePart` (512 KiB parts, >10 MiB) /
-  `saveFilePart`+MD5 (≤10 MiB) lanes 1/2/4/8 selectable test
-  setting (Settings > Advanced > Fast upload lanes). One TCP
-  connection per lane via `connect_with_auth`, first
-  InvokeWithLayer/InitConnection/GetConfig, then
-  InvokeWithoutUpdates part saves only.
-- Media-only lanes proven by construction: endpoints filtered
-  `media_only && !tcpo_only && !ipv6` from raw session's own
-  help.getConfig for home DC; none => fail closed
-  (NO_MEDIA_ONLY_ENDPOINT), never main endpoint in disguise.
-  FAST_UPLOAD done log carries dc + mediaEndpoint + lanes.
-- Raw `messages.sendMedia` (force_file, filename attribute,
-  caption as-is, persisted random_id) + TDLib reconcile
-  (getMessage poll); only TDLib's document completes the upload.
-  Post-sendMedia ambiguity never re-sends via TDLib.
-- Session encrypted Keystore (AES-GCM via CredentialCipher),
-  filesDir/fastupload, backup-excluded (allowBackup=false +
-  data_extraction_rules/backup_rules exclude every domain),
-  never uploaded/copied. Honest device name
-  "Pranto Drive Upload" in Devices list + Settings subtitle.
-- Account binding: bound userId stored with session; mismatch /
-  account switch wipes raw session immediately. Revoked
-  (AUTH_KEY_UNREGISTERED/SESSION_REVOKED) wipes + TDLib fallback.
-- Proxy hard-disable: proxy on => fast lane never runs (native
-  has no proxy feature; no silent bypass).
-- Dual logout: app logout runs raw auth.logOut + wipe before
-  TDLib LogOut. Disable toggle alone leaves session for re-enable;
-  logout/revoke/switch kill it.
-- Resume: persisted file_id + acked bitmap + random_id, identity
-  (size/mtime/name/chat/random_id) must match exactly or fresh
-  file_id. Cancel via nativeCancelUpload between parts/waits.
-- TDLib fallback untouched: internal uploads, small files
-  (≤10 MiB), disabled/proxy/no-native/revoked/pre-send failure
-  all run the existing direct-send path unchanged.
-- Split-evidence bug fixed: split path emits UPLOAD_DONE +
-  recorder forget (was neither); per-part UPLOAD_PART at warning
-  level (was debug-only samples); recorder per-transfer
-  attribution (snapshotFor, partsDone/Total, movedBytes, span);
-  pause/fail/cancel/error close evidence (UPLOAD_END) + forget
-  on BOTH paths; split UPLOAD_GAP field parity
-  (ongoing, uploadSignalsSinceIncrease).
+| Screen / route | Control | Action tried | Expected result | Reverse path tried | Status | Evidence |
+|---|---|---|---|---|---|---|
+| Settings Advanced Android | Fast upload toggle off to on | Code path plus source test, no device tap | Second login created lazily on first large upload, subtitle names Pranto Drive Upload | Toggle off rechecked inside upload mutex, falls back | held-back | Vc283FastUploadSourceTest guardianDefectsWiring pass, device tap still owed |
+| Settings Advanced Android | Fast upload lanes slider 1 2 4 8 | sanitizeLanes unit tests | Snaps to proof set, fresh value re-read inside mutex | Slider back to 1 | pass | FastUploadProofTest lanes snap pass |
+| Settings Advanced desktop | Fast upload rows | Capability flag false on desktop | Rows hidden, no dead control | n/a desktop unchanged | pass | supportsFastUploadProof Android-only override in diff |
+| Upload large file | Fast lane start | Native engine plus manager code, no account run | Media-only lanes, acked progress, raw sendMedia, TDLib reconcile raw id shl 20 verified | Pre-send failure falls back to TDLib | held-back | parseDone and reconcileMatches unit tests pass, phone ABAB owed |
+| Upload small or internal | Normal upload | Eligibility gate code | TDLib path unchanged | n/a | pass | MIN_FAST_BYTES gate plus Vc277/Vc278 source tests pass |
+| Proxy on | Upload attempt | blockReason unit test | Hard-disable, never bypass proxy | Proxy off re-enables | pass | FastUploadProofTest proxy hard-disables pass |
+| Account switch | Upload attempt with mismatched binding | blockReason order unit test | Mismatch outranks disabled and proxy, raw session wiped immediately | Switch back re-enables fresh | pass | guardian mismatch outranks disabled and proxy pass |
+| Logout | App logout | Checked raw logout retry code | auth.logOut checked 3 attempts, wipe regardless, honest log | Login again creates fresh only on enable | held-back | guardianDefectsWiring LOGOUT_ATTEMPTS assert pass, device check owed |
+| Telegram Devices | Revoke Pranto Drive Upload | Revoked-state code path | Wipe plus TDLib fallback, re-enable fresh | Re-enable QR | held-back | corrupt/revoked wipe code plus source test, device check owed |
+| Pause cancel resume | Cancel during lanes | Native cancel hook code | Cancel reaches lanes, resume identity stable across staging mtime drift | Resume reuses bitmap only on exact identity | held-back | chooseIdentity and staging-drift unit tests pass, device check owed |
 
-## Protected wins
-No changes to island, sorting/scroll/place memory, homepage
-Videos, players/viewers, download path. Upload changes are
-additive beside TDLib path + evidence logging. Settings rows
-Android-only via capability flag; desktop unchanged.
+## 2. Visual matrix — look at the real screen in every form it ships in
 
-## Evidence (builder)
-- Rust host tests: 7/7 pass (lanes, part geometry, bare channel,
-  base64url token, flood parse, session blob round-trip, resume
-  geometry guard). `cargo test` in native/fastupload.
-- arm64 .so built with NDK r26d (26.3.11579264), API 26:
-  android/src/main/jniLibs/arm64-v8a/libfastupload.so 1.9 MB
-  sha256 d09436311f47105f65bf7445a0c01d3947e1a15e6eabcd789a66883156c4350b
-  Rebuild: scripts/build-fastupload.sh
-- Kotlin unit tests added: FastUploadProofTest (lanes, proxy/
-  account blocks, resume identity, ABAB kill bars),
-  UploadEvidenceVc283Test (per-transfer attribution, per-part,
-  gap isolation), Vc283FastUploadSourceTest (wiring guards).
-- Kotlin: :shared:desktopTest FastUploadProofTest +
-  UploadEvidenceVc283Test 6/6 pass. :android:testDebugUnitTest
-  Vc283FastUploadSourceTest + Vc277/Vc278 upload source tests
-  pass. Vc280UploadQueueTest + SplitReuploadCancelTest pass.
-  UploadLiveProgressTest 2 timing failures reproduce IDENTICALLY
-  on vc282 baseline e30eab60f in this VM (concurrency-3 overlap
-  2, 15s timeout) — pre-existing VM timing flake, not vc283.
-- APK: :android:assembleDebug BUILD SUCCESSFUL.
-  TeleDrive-1.5.0-vc283-arm64-v8a-debug.apk, aapt2
-  versionCode 283 / 1.5.0-vc283 / minSdk 26,
-  lib/arm64-v8a/libfastupload.so packaged (1,980,592 B).
-  Local signer is Android Debug 299a496d… (no KEYSTORE_FILE in
-  this VM); install-over signer 46648f40… needs CI
-  android-preview keystore secret or local signing env.
-  Local VM Java egress needed preferIPv4 + MITM truststore
-  workaround to resolve dependencies at all.
+| Screen | Portrait/landscape or window size | Theme | Content behind it | Clipping / overlap / scroll checked | Status | Screenshot |
+|---|---|---|---|---|---|---|
+| Settings Advanced fast upload rows | Portrait phone | Existing app themes | Long subtitle text | Existing SettingsSwitchRow and SettingsSliderRow components reused, no new surface | held-back | No device screenshot yet, owed on phone |
+| Settings Advanced lanes slider | Landscape phone | Existing app themes | Lane labels 1 2 4 8 | Existing slider component, pressed feedback follows element shape | held-back | No device screenshot yet, owed on phone |
+| Upload progress island | Portrait phone | Existing island | Acked progress and flood wait | Existing progress events reused | held-back | No device screenshot yet, owed on phone |
 
-## Phone test protocol (Pranto, sustained ABAB)
-1. Install vc283 over vc282 (same signer). Settings > Advanced:
-   Fast upload ON. Lanes 1.
-2. Same file ≥256 MiB (sustained, not burst), same drive,
-   same network. Run order ABAB: lanes1, lanes8, lanes8, lanes1.
-   Delete the landed copy between runs or use copies; note
-   notch speed + app percent + wall time each run.
-3. Export log after: FAST_UPLOAD start/done lines (lanes, dc,
-   mediaEndpoint, acked, elapsedMs, floodWaits), UPLOAD_DONE /
-   UPLOAD_PART / UPLOAD_GAP lines.
-4. Also: revoke "Pranto Drive Upload" in Telegram Devices,
-   upload again => must fall back and finish via TDLib.
-   Turn proxy on => fast lane must not run. Logout/login =>
-   second session must be gone from Devices.
-Kill bars: 8-lane median <2x raw-1 median OR <4 MB/s => kill
-the lane theory, keep TDLib path. Safety failure (duplicate
-message, wrong account, proxy bypass, fallback broken,
-session survives logout) => kill immediately regardless of speed.
-Pass: 8-lane sustained median ≥2x 1-lane and ≥4 MB/s, message
-lands once, reconcile shows in drive, fallback intact.
+## 3. Regression sequence — things that passed before
 
-## Known limits / unverified
-- Raw send has no thumbnail upload: document thumb may be
-  absent until TDLib regenerates; caption/manifest parity kept.
-- 2FA: QR confirm should not need password; if
-  SESSION_PASSWORD_NEEDED appears, enable fails to fallback
-  (logged), no password UI in proof.
-- arm64 only .so; other ABIs fall back to TDLib.
-- One fast upload at a time (parts queue); lane count is the
-  experiment variable, part concurrency is not multiplied.
-- Not yet phone-proven: QR enable, media endpoint availability
-  on home DC, lane scaling, reconcile timing. Gate stays DRAFT
-  until Pranto's ABAB verdict + guardian check.
+| Previously passed flow | Tried again on this build | Status | Evidence |
+|---|---|---|---|
+| vc277 upload source guards | Android unit tests | pass | Vc277UploadSourceTest pass in combined run |
+| vc278 upload proof guards | Android unit tests | pass | Vc278UploadProofSourceTest pass in combined run |
+| vc280 upload queue | Desktop tests earlier round | pass | Vc280UploadQueueTest plus SplitReuploadCancelTest BUILD SUCCESSFUL |
+| Split upload evidence | Per-site GAP parity source test | pass | everyUploadGapSiteHasParityFields 3 sites pass |
+| UploadLiveProgress timing | Desktop test on vc283 and vc282 baseline | held-back | 2 timing failures reproduce identically on vc282 e30eab60f in this VM, pre-existing flake |
+| Protected vc277 wins island sorting videos | Diff scope check | pass | No island sorting player download files in vc283 diff |
+
+## 4. Real-path proof
+
+Real-data scale checked (item count and time to first true number, or none with why): none yet, phone ABAB with file at least 256 MiB owed, kill bars 8-lane median under 2x raw-1 or under 4 MB/s
+Cold start checked (fresh, upgrade, force-stop restart, resume, first paint layout, populated scroll, or none with why): none, no device install by builder order
+Universal surface checked (each changed feature, shortcut, and control on every surface, route, and viewer where it lives, reverse path on each, or none with why): Settings rows Android-only by capability, desktop hidden, upload routing non-internal large files only, reverse paths in control table
+Queue and blocking prompt checked (pending before and after resume, pause stops enqueueing and running work, force-close recovery, no prompt parks or silently cancels a started batch, or none with why): one fast upload at a time under mutex, prefs rechecked inside mutex, cancel hook to native lanes, resume identity tests pass, device queue check owed
+Reference capture checked (reference screens, controls, gestures, scroll and wheel actions, and keyboard mapping captured before building and compared side by side, every user recording current and earlier searched with timestamps cited, nothing named missing or not shown without that search, or none with why): none, proof beside existing engine, PC original speed 10.4 to 11.3 MB/s is the reference standard from Pranto recordings
+Batch transfer shape checked (whole nested count at start, active maximum, queued order, next starts on finish, no silent stall or dead resume, single large file continuous or mid-file wait named, or none with why): parts queue at manager boundary, lanes 1 2 4 8 inside one file, flood wait over 180 s fails pre-send to TDLib fallback, lane connect 30 s and part 60 s timeouts
+App and cache size checked (total app plus cache and data against the user budget, in-app accounting agrees with the operating system total, or none with why): arm64 APK 84 MB, libfastupload.so 1984816 bytes packaged, sha256 a11c3439bc83b8ea6400c66e50703f5dff6d828ac2e601e06f21098512da120a
+Timed feature checked (sync against the real media clock on the proving file and source, background advance, mini and full player, or none with why): none, no timed feature in this round
+Locked ground and scope checked (confirmed-working and do-not-touch surfaces and platforms named before editing, only the named scope changed, locked flows re-proved unchanged on the same real file and flow, or none with why): island sorting scroll place memory homepage Videos players download untouched, TDLib upload path untouched as fallback, vc277 vc278 source tests pass
+Interactive claim proof checked (each claimed point mapped to a gate row tapped in its live state, claimed count reconciles with passing rows, repeated gestures chain with instant feedback, animated transition shown, reference behaviour actually observed, or none with why): claims mapped to control rows, live taps held-back pending phone, unit and source tests named per row
+Pressed-state and gesture proof checked (pressed pill, card, and row screenshots with feedback following the corner radius and no rectangular box, sliders own drag inside swipeable surfaces with numeric value shown, expanded state survives content change, no auto-close while interacting, title and cover taps neither dead nor crashing, desktop half and full window forms with minimize, maximize, and close, real per-element colour picker where colour customisation is claimed, or none with why): none yet, existing row and slider components reused, pressed-state screenshot owed on phone
+Phase, mode, and visible-window proof checked (mode stated plainly as collecting, fixing, proving, or waiting for the user verdict with no build or fix started against a wait or collecting order, every visible window announced with what to see and do in order and opened only when the user says go with no other window or console beside it, every fault of the phase fixed and proved on the assistant side first and retested by the user on the exact fault before the next phase, standard behaviours of the app kind listed from the reference and proved, proof-box UI not copied into the final product, cloud-only files proved as cloud files, stopped work restarted at once with checkpoints and the user device released promptly, or none with why): proving phase, guardian 8 defects fixed in-round, no phone install by builder, Pranto ABAB verdict decides
+Cloud viewing and transfer truth checked (uncached cloud file with bytes fetched before first view and time to first view, seek and next and previous without full download, archive opened like a compressed folder, agreed document exception only with instant preview and progress and cancel, preview navigation without crash, type-only queues, percent and speed and time remaining from acknowledged bytes including stall gaps, stall log against the user's known line speed, no network or provider blame without same-file comparison, voice recordings transcribed in full, or none with why): progress counts server-acknowledged bytes only, FAST_UPLOAD done log carries dc media endpoint acked elapsed lanes flood waits, ABAB same file same account sustained median owed
+Long work and fresh window proof checked (two watchers beside builder and coordinator verifying process, log, and file times, stopped authorised work restarted at once without duplicate, checkpoints landed in the user chat on every stage, stall, failure, overrun, popup, and estimate change, stale workers stopped, builder and checker agreed the frozen stopping point with solid proof before compiling on the user's device and the user told before that compile, fresh new window smoked across every core section with no warm state, proof findings checked maximised, scrolled, and on both panes, controls the assistant cannot operate marked untested instead of dead, bulk file rules scoped to the named folders and kinds with exact destination preview and companion files together, roomy workspace with no window inside a window, reference studied on the platform being fixed, separate reference install with its own shortcut and no installer that removes the current app, or none with why): watcher gate rows and guardian defects incorporated, device controls marked held-back not dead, no compile on Pranto PC or phone
+Limits named at completion (known limits, delays, blockers, and untested parts named in the completion message, or none): local signer not install-over signer, no thumbnail on raw send, 2FA password path falls back, arm64 only native library, speed unproven until phone ABAB
+
+| Claim | Real data/server/file used | Hard case used | Status | Evidence |
+|---|---|---|---|---|
+| Reconcile lands exact message | Unit fixture raw id 99 | Unshifted neighbour wrong size rejected | pass | guardian reconcile raw id shifts and verifies |
+| DONE outcome parses endpoint | Unit fixture endpoint with port colon | Pipe separator, colon form rejected | pass | guardian DONE pipe separator keeps endpoint colon |
+| Resume identity stable and safe | Unit fixtures staging mtime drift and mismatch | Fresh random id on mismatch | pass | guardian fresh random id on identity mismatch |
+| Account binding kills raw session | Unit fixtures disabled plus proxy plus mismatch | Mismatch outranks both | pass | guardian mismatch outranks disabled and proxy |
+| QR success binds exact account | Unit fixtures 0 null other exact | Only exact passes | pass | guardian qr success must equal current account |
+| Split GAP evidence parity | Real TransferExecutor source, 3 sites | Every site fields asserted | pass | everyUploadGapSiteHasParityFields |
+| Lane speed beats TDLib stall | No account run yet | ABAB 256 MiB sustained median | held-back | Phone protocol and kill bars in delivery statement |
+
+## 5. Independent check
+
+- Checker read the diff and the filled rows above, then re-tried the highest risk rows without trusting the builder's summary.
+- Checker verdict: guardian raised 8 defects fix-then-deliver, builder fixed all in-round, checker re-verdict owed on this commit
+- Rows the checker changed from pass to fail/held-back: reconcile DONE separator random-id logout mismatch-order prefs-recheck SUCCESS-id GAP-parity gate-formality all moved to held-back until fixed, now fixed with tests
+
+## 6. Delivery statement
+
+Working (with evidence): Rust 7 of 7, desktop FastUploadProof 9 plus UploadEvidence 2, Android Vc283 source 6 plus Vc277 Vc278, assembleDebug success, versionCode 283, libfastupload packaged
+Held back or hidden (user will not meet it broken): fast upload default off, desktop rows hidden, small and internal uploads stay TDLib, proxy on hard-disables, flood over 180 s falls back
+Still only provable on the user's device (named plainly, no test list handed over unless the user asks for one): QR second-login enable, media endpoint on home DC, lane scaling ABAB 1 8 8 1 on at least 256 MiB, revoke and logout in Devices, settings screenshots
+Fallback if this build is bad: vc282 untouched, toggle off or proxy on returns every upload to the existing TDLib path, raw session wipe on mismatch revoke logout

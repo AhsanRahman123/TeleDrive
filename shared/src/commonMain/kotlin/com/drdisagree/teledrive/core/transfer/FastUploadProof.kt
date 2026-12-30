@@ -39,6 +39,11 @@ object FastUploadProof {
         currentUserId: Long?,
         nativeAvailable: Boolean
     ): BlockReason? = when {
+        // Account switch kills the raw session IMMEDIATELY, even
+        // when the toggle is off or a proxy is on: a session bound
+        // to another account must not sit on disk waiting.
+        hasSession && boundUserId != null && currentUserId != null &&
+            boundUserId != currentUserId -> BlockReason.ACCOUNT_MISMATCH
         !enabled -> BlockReason.DISABLED
         // The native lanes do not honour the app proxy; running
         // them would silently bypass it. Hard-disable instead.
@@ -69,8 +74,100 @@ object FastUploadProof {
     fun resumeMatches(
         stored: ResumeIdentity?,
         current: ResumeIdentity
-    ): Boolean = stored != null && stored == current &&
+    ): Boolean = stored != null &&
+        // mtimeMs deliberately excluded: encrypted/split staging
+        // files are recreated per attempt, so their mtime drifts
+        // while the content (named by size+name+chat+caption-keyed
+        // resume slot) is identical. Size/name/chat/random_id
+        // still pin the identity.
+        stored.sizeBytes == current.sizeBytes &&
+        stored.fileName == current.fileName &&
+        stored.chatId == current.chatId &&
+        stored.randomId == current.randomId &&
         stored.randomId != 0L
+
+    /**
+     * Identity for this attempt. The stored random_id is reused
+     * ONLY when the stored resume still names this exact file;
+     * on any mismatch a FRESH random_id is minted (reusing the
+     * old one for a different send risks Telegram deduping the
+     * new message against the old random_id).
+     */
+    fun chooseIdentity(
+        stored: ResumeIdentity?,
+        sizeBytes: Long,
+        mtimeMs: Long,
+        fileName: String,
+        chatId: Long,
+        freshRandomId: Long
+    ): ResumeIdentity {
+        val candidate = ResumeIdentity(
+            sizeBytes = sizeBytes,
+            mtimeMs = mtimeMs,
+            fileName = fileName,
+            chatId = chatId,
+            randomId = stored?.randomId ?: freshRandomId
+        )
+        return if (resumeMatches(stored, candidate)) {
+            candidate
+        } else {
+            candidate.copy(randomId = freshRandomId)
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // Reconcile + DONE outcome (guardian defects 1-2).
+    // ---------------------------------------------------------------
+
+    /** TDLib message ids are the raw MTProto id shifted by 20. */
+    fun tdlibMessageId(rawMessageId: Long): Long = rawMessageId shl 20
+
+    /** A reconciled document must be exactly the landed message. */
+    fun reconcileMatches(
+        documentChatId: Long,
+        documentMessageId: Long,
+        documentSizeBytes: Long,
+        chatId: Long,
+        rawMessageId: Long,
+        sizeBytes: Long
+    ): Boolean = documentChatId == chatId &&
+        documentMessageId == tdlibMessageId(rawMessageId) &&
+        documentSizeBytes == sizeBytes
+
+    data class DoneOutcome(
+        val rawMessageId: Long,
+        val dcId: Int,
+        val mediaEndpoint: String,
+        val ackedBytes: Long,
+        val elapsedMs: Long,
+        val lanes: Int,
+        val floodWaits: Int
+    )
+
+    /**
+     * DONE fields are '|'-separated: the media endpoint is
+     * "ip:port", so ':' splitting shifted every later field.
+     */
+    fun parseDone(outcome: String): DoneOutcome? {
+        if (!outcome.startsWith("DONE|")) return null
+        val f = outcome.removePrefix("DONE|").split("|")
+        if (f.size != 7) return null
+        return DoneOutcome(
+            rawMessageId = f[0].toLongOrNull() ?: return null,
+            dcId = f[1].toIntOrNull() ?: return null,
+            mediaEndpoint = f[2].takeIf { it.isNotEmpty() }
+                ?: return null,
+            ackedBytes = f[3].toLongOrNull() ?: return null,
+            elapsedMs = f[4].toLongOrNull() ?: return null,
+            lanes = f[5].toIntOrNull() ?: return null,
+            floodWaits = f[6].toIntOrNull() ?: return null
+        )
+    }
+
+    /** QR SUCCESS must name exactly the current account. */
+    fun qrSuccessMatches(successUserId: Long?, currentUserId: Long): Boolean =
+        successUserId != null && successUserId != 0L &&
+            successUserId == currentUserId
 
     // ---------------------------------------------------------------
     // Sustained ABAB test protocol + kill bars (Watcher2 gate rows).

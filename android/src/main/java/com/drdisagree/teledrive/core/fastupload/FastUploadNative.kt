@@ -61,8 +61,8 @@ object FastUploadNative {
     external fun nativeCancelUpload()
 
     /**
-     * DONE:<messageId>:<dcId>:<mediaEndpoint>:<ackedBytes>:
-     * <elapsedMs>:<lanes>:<floodWaits> | ERROR:<name>
+     * DONE|<messageId>|<dcId>|<mediaEndpoint>|<ackedBytes>|
+     * <elapsedMs>|<lanes>|<floodWaits> (pipe-separated: endpoint has a colon) | ERROR:<name>
      */
     external fun nativeUpload(
         path: String,

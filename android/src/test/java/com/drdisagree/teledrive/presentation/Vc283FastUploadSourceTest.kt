@@ -98,4 +98,62 @@ class Vc283FastUploadSourceTest {
         assertTrue(gradle.contains("versionCode = 283"))
         assertTrue(gradle.contains("1.5.0-vc283"))
     }
+
+    @Test
+    fun guardianDefectsWiring() {
+        val manager = source(
+            "android/src/main/java/com/drdisagree/teledrive/" +
+                "core/fastupload/FastUploadManager.kt"
+        )
+        val rust = source("native/fastupload/src/lib.rs")
+        // 1 reconcile shl20 + verify, 2 DONE pipe separator.
+        assertTrue(manager.contains("tdlibMessageId(rawMessageId)"))
+        assertTrue(manager.contains("reconcileMatches("))
+        assertTrue(manager.contains("parseDone(outcome)"))
+        assertTrue(rust.contains("\"DONE|{}|{}|{}|{}|{}|{}|{}\""))
+        // 3 fresh random_id choice, 5 prefs recheck inside mutex.
+        assertTrue(manager.contains("chooseIdentity("))
+        val mutexAt = manager.indexOf("uploadMutex.withLock")
+        val recheckAt = manager.indexOf("prefsNow", mutexAt)
+        assertTrue(recheckAt > mutexAt)
+        // 4 checked dual logout with retries.
+        assertTrue(manager.contains("LOGOUT_ATTEMPTS"))
+        assertTrue(manager.contains("server logout confirmed="))
+        // 6 SUCCESS exact + corrupt wipe.
+        assertTrue(manager.contains("qrSuccessMatches(userId, currentUserId)"))
+        assertTrue(manager.contains("corrupt session store"))
+        // Flood cap + lane timeouts.
+        assertTrue(rust.contains("MAX_FLOOD_WAIT_SECONDS: u64 = 180"))
+        assertTrue(rust.contains("LANE_PART_TIMEOUT"))
+        assertTrue(rust.contains("LANE_CONNECT_TIMEOUT"))
+    }
+
+    @Test
+    fun everyUploadGapSiteHasParityFields() {
+        val executor = source(
+            "shared/src/jvmCommonMain/kotlin/com/drdisagree/" +
+                "teledrive/core/transfer/TransferExecutor.kt"
+        )
+        val sites = executor.split("\"UPLOAD_GAP").drop(1)
+        assertTrue("expected 3 GAP sites, got ${sites.size}", sites.size == 3)
+        sites.forEachIndexed { index, tail ->
+            val window = tail.take(900)
+            assertTrue("site $index gapMs", window.contains("gapMs="))
+            assertTrue(
+                "site $index ongoing", window.contains("ongoing=")
+            )
+            assertTrue(
+                "site $index signals",
+                window.contains("uploadSignalsSinceIncrease=")
+            )
+            assertTrue(
+                "site $index network",
+                window.contains("networkDeclarations=")
+            )
+            assertTrue(
+                "site $index signalAge",
+                window.contains("lastUploadSignalAgeMs=")
+            )
+        }
+    }
 }

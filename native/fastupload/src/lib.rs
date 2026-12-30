@@ -44,6 +44,12 @@ pub const PART_SIZE: usize = 512 * 1024;
 pub const BIG_FILE_THRESHOLD: u64 = 10 * 1024 * 1024;
 const MAX_PART_ATTEMPTS: u32 = 12;
 const MAX_FLOOD_WAITS: u32 = 30;
+/// A single flood wait longer than the executor stall watchdog
+/// (180 s) must not park a lane silently: fail pre-send so the
+/// TDLib fallback (which handles flood) runs; resume is saved.
+const MAX_FLOOD_WAIT_SECONDS: u64 = 180;
+const LANE_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const LANE_PART_TIMEOUT: Duration = Duration::from_secs(60);
 
 // ---------------------------------------------------------------------
 // Session storage: in-memory only, exported as an opaque blob that
@@ -772,17 +778,27 @@ async fn upload_async(
             // One TCP connection per lane, media-only endpoint, the
             // raw session's OWN auth key, random MTProto session id
             // generated inside grammers per connection.
-            let mut sender = match connect_with_auth(
-                grammers_mtproto_transport(),
-                ServerAddr::Tcp {
-                    address: media_endpoint,
-                },
-                auth_key,
+            let mut sender = match tokio::time::timeout(
+                LANE_CONNECT_TIMEOUT,
+                connect_with_auth(
+                    grammers_mtproto_transport(),
+                    ServerAddr::Tcp {
+                        address: media_endpoint,
+                    },
+                    auth_key,
+                ),
             )
             .await
             {
-                Ok(s) => s,
-                Err(e) => {
+                Err(_) => {
+                    set_first_error(
+                        &first_error,
+                        "ERROR:LANE_CONNECT_TIMEOUT".to_string(),
+                    );
+                    return;
+                }
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
                     set_first_error(&first_error, format!("ERROR:LANE_CONNECT:{e}"));
                     return;
                 }
@@ -804,9 +820,22 @@ async fn upload_async(
                     query: tl::functions::help::GetConfig {},
                 },
             };
-            if let Err(e) = sender.invoke(&init).await {
-                set_first_error(&first_error, format!("ERROR:LANE_INIT:{}", rpc_name(&e)));
-                return;
+            match tokio::time::timeout(LANE_CONNECT_TIMEOUT, sender.invoke(&init)).await {
+                Err(_) => {
+                    set_first_error(
+                        &first_error,
+                        "ERROR:LANE_INIT_TIMEOUT".to_string(),
+                    );
+                    return;
+                }
+                Ok(Err(e)) => {
+                    set_first_error(
+                        &first_error,
+                        format!("ERROR:LANE_INIT:{}", rpc_name(&e)),
+                    );
+                    return;
+                }
+                Ok(Ok(_)) => {}
             }
             let mut file = match File::open(&path) {
                 Ok(f) => f,
@@ -849,27 +878,70 @@ async fn upload_async(
                     }
                     // invokeWithoutUpdates: media lanes never pull
                     // updates (official media-session rule).
-                    let result = if big {
-                        sender
-                            .invoke(&tl::functions::InvokeWithoutUpdates {
-                                query: tl::functions::upload::SaveBigFilePart {
-                                    file_id,
-                                    file_part: index as i32,
-                                    file_total_parts: total_parts as i32,
-                                    bytes: bytes.clone(),
-                                },
-                            })
+                    let invoke = async {
+                        if big {
+                            sender
+                                .invoke(&tl::functions::InvokeWithoutUpdates {
+                                    query: tl::functions::upload::SaveBigFilePart {
+                                        file_id,
+                                        file_part: index as i32,
+                                        file_total_parts: total_parts as i32,
+                                        bytes: bytes.clone(),
+                                    },
+                                })
+                                .await
+                        } else {
+                            sender
+                                .invoke(&tl::functions::InvokeWithoutUpdates {
+                                    query: tl::functions::upload::SaveFilePart {
+                                        file_id,
+                                        file_part: index as i32,
+                                        bytes: bytes.clone(),
+                                    },
+                                })
+                                .await
+                        }
+                    };
+                    let result = match tokio::time::timeout(
+                        LANE_PART_TIMEOUT,
+                        invoke,
+                    )
+                    .await
+                    {
+                        Ok(r) => r,
+                        Err(_) => {
+                            // Dead lane: count as attempt and
+                            // reconnect below via the error path
+                            // is complex; fail the lane honestly,
+                            // resume keeps acked parts.
+                            attempts += 1;
+                            if attempts >= MAX_PART_ATTEMPTS {
+                                set_first_error(
+                                    &first_error,
+                                    format!("ERROR:PART_TIMEOUT:{index}"),
+                                );
+                                return;
+                            }
+                            match reconnect_lane(
+                                media_endpoint,
+                                auth_key,
+                                api_id,
+                                &device_model,
+                                &system_version,
+                                &app_version,
+                            )
                             .await
-                    } else {
-                        sender
-                            .invoke(&tl::functions::InvokeWithoutUpdates {
-                                query: tl::functions::upload::SaveFilePart {
-                                    file_id,
-                                    file_part: index as i32,
-                                    bytes: bytes.clone(),
-                                },
-                            })
-                            .await
+                            {
+                                Ok(s2) => {
+                                    sender = s2;
+                                    continue;
+                                }
+                                Err(msg) => {
+                                    set_first_error(&first_error, msg);
+                                    return;
+                                }
+                            }
+                        }
                     };
                     match result {
                         Ok(true) => break,
@@ -891,6 +963,15 @@ async fn upload_async(
                                     set_first_error(
                                         &first_error,
                                         format!("ERROR:FLOOD_WAIT_EXHAUSTED:{seconds}"),
+                                    );
+                                    return;
+                                }
+                                if seconds > MAX_FLOOD_WAIT_SECONDS {
+                                    set_first_error(
+                                        &first_error,
+                                        format!(
+                                            "ERROR:FLOOD_WAIT_TOO_LONG:{seconds}"
+                                        ),
                                     );
                                     return;
                                 }
@@ -1067,12 +1148,16 @@ async fn reconnect_lane(
     grammers_mtsender::Sender<grammers_mtproto::transport::Full, grammers_mtproto::mtp::Encrypted>,
     String,
 > {
-    let mut sender = connect_with_auth(
-        grammers_mtproto_transport(),
-        ServerAddr::Tcp { address: endpoint },
-        auth_key,
+    let mut sender = tokio::time::timeout(
+        LANE_CONNECT_TIMEOUT,
+        connect_with_auth(
+            grammers_mtproto_transport(),
+            ServerAddr::Tcp { address: endpoint },
+            auth_key,
+        ),
     )
     .await
+    .map_err(|_| "ERROR:LANE_RECONNECT_TIMEOUT".to_string())?
     .map_err(|e| format!("ERROR:LANE_RECONNECT:{e}"))?;
     let init = tl::functions::InvokeWithLayer {
         layer: tl::LAYER,
@@ -1089,9 +1174,9 @@ async fn reconnect_lane(
             query: tl::functions::help::GetConfig {},
         },
     };
-    sender
-        .invoke(&init)
+    tokio::time::timeout(LANE_CONNECT_TIMEOUT, sender.invoke(&init))
         .await
+        .map_err(|_| "ERROR:LANE_REINIT_TIMEOUT".to_string())?
         .map_err(|e| format!("ERROR:LANE_REINIT:{}", rpc_name(&e)))?;
     Ok(sender)
 }
@@ -1452,7 +1537,7 @@ mod jni_bridge {
         };
         let value = match engine.upload(request, sink) {
             Ok(outcome) => format!(
-                "DONE:{}:{}:{}:{}:{}:{}:{}",
+                "DONE|{}|{}|{}|{}|{}|{}|{}",
                 outcome.message_id,
                 outcome.dc_id,
                 outcome.media_endpoint,
