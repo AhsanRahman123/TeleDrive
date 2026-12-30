@@ -68,8 +68,12 @@ fun FolderRow(
                 onLongClick = onLongClick
             )
             .padding(
-                horizontal = space.md,
-                vertical = if (compact) space.xs else space.sm
+                // vc280 Note 86: same breathing padding as file rows;
+                // Compact density unchanged.
+                horizontal = if (compact) space.md
+                else FileRowSpecs.List.horizontalPaddingDp.dp,
+                vertical = if (compact) space.xs
+                else FileRowSpecs.List.verticalPaddingDp.dp
             ),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -83,7 +87,10 @@ fun FolderRow(
         }
         Box(
             modifier = Modifier
-                .size(if (compact) 38.dp else 48.dp)
+                .size(
+                    if (compact) 38.dp
+                    else UiBreathing.FolderIconBoxDp.dp
+                )
                 .clip(MaterialTheme.shapes.medium)
                 .background(MaterialTheme.colorScheme.surfaceContainer),
             contentAlignment = Alignment.Center
@@ -91,14 +98,18 @@ fun FolderRow(
             Icon(
                 imageVector = Icons.Filled.Folder,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(
+                    if (compact) 24.dp else UiBreathing.FolderIconDp.dp
+                )
             )
             // vc241 corner map: pill bottom-left (reserving the badge
             // footprint), badge bottom-right when the pill is present —
-            // or top-right in this 38/48dp slot when a long number
+            // or top-right in this 38/56dp slot when a long number
             // would otherwise shrink below readable (selection lives
             // outside this box, so TopEnd is free here).
-            val slotDp = if (compact) 38f else 48f
+            val slotDp = if (compact) 38f
+            else UiBreathing.FolderIconBoxDp.toFloat()
             val (badgeAtTopEnd, pillReserved) = folderBadgePlacement(
                 number = number,
                 tileDp = slotDp,
@@ -130,7 +141,12 @@ fun FolderRow(
                 size = if (compact) 14.dp else 16.dp
             )
         }
-        Spacer(Modifier.width(if (compact) 10.dp else 14.dp))
+        Spacer(
+            Modifier.width(
+                if (compact) 10.dp
+                else FileRowSpecs.List.thumbnailSpacerDp.dp
+            )
+        )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = folder.name,

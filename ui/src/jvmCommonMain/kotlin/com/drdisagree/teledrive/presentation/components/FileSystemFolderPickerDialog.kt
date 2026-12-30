@@ -34,7 +34,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -186,23 +185,22 @@ fun FileSystemFolderPickerDialog(
                             .fillMaxWidth()
                             .horizontalScroll(quickChipsScrollState)
                             .padding(bottom = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         quickChips.forEach { chip ->
-                            FilterChip(
+                            SlimFilterChip(
                                 selected = currentPath == chip.path,
                                 onClick = { currentPath = chip.path },
-                                label = {
-                                    Text(
-                                        if (chip.isHome) stringResource(Res.string.picker_internal_storage)
-                                        else chip.label
-                                    )
+                                label = if (chip.isHome) {
+                                    stringResource(Res.string.picker_internal_storage)
+                                } else {
+                                    chip.label
                                 },
                                 leadingIcon = {
                                     Icon(
                                         imageVector = if (chip.isHome) Icons.Filled.Home else if (chip.label == "Download") Icons.Filled.SystemUpdateAlt else Icons.Filled.Folder,
                                         contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
                             )
@@ -271,27 +269,34 @@ fun FileSystemFolderPickerDialog(
                                                 .clickable(role = Role.Button) {
                                                     currentPath = item.path
                                                 }
-                                                .padding(vertical = 10.dp),
+                                                // vc280 Note 86 breathing row.
+                                                .padding(vertical = 12.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Box(
-                                                modifier = Modifier.size(44.dp),
+                                                modifier = Modifier.size(
+                                                    UiBreathing.FolderPickerIconBoxDp.dp
+                                                ),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Filled.Folder,
                                                     contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(
+                                                        UiBreathing.FolderPickerIconDp.dp
+                                                    )
                                                 )
                                                 NumberPillOverlay(
                                                     number = index + 1,
                                                     kindLabel = "Folder",
-                                                    tileDp = 44f,
+                                                    tileDp = UiBreathing
+                                                        .FolderPickerIconBoxDp.toFloat(),
                                                     realThumbnail = true,
                                                     placeholderNumberOnly = false
                                                 )
                                             }
-                                            Spacer(Modifier.width(12.dp))
+                                            Spacer(Modifier.width(14.dp))
                                             Text(
                                                 text = item.name,
                                                 style = MaterialTheme.typography.bodyLarge,

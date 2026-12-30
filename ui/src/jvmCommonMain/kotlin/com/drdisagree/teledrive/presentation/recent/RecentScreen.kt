@@ -31,7 +31,6 @@ import androidx.compose.material3.DropdownMenuItem
 import com.drdisagree.teledrive.presentation.properties.PropertiesDialog
 import com.drdisagree.teledrive.presentation.properties.SelectionTitleWithSize
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -64,7 +63,12 @@ import com.drdisagree.teledrive.presentation.common.AppBackHandler
 import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.components.BottomBarSnackbarHost
 import com.drdisagree.teledrive.presentation.components.ConfirmDialog
+import com.drdisagree.teledrive.presentation.components.AnimatedFilterBar
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
+import com.drdisagree.teledrive.presentation.components.FiltersStrip
+import com.drdisagree.teledrive.presentation.components.SlimFilterChip
+import com.drdisagree.teledrive.presentation.components.UiBreathing
+import com.drdisagree.teledrive.presentation.components.rememberFiltersCollapsed
 import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import com.drdisagree.teledrive.presentation.components.EmptyState
 import com.drdisagree.teledrive.presentation.components.FileListItem
@@ -484,37 +488,44 @@ fun RecentScreen(
                         .fillMaxSize()
                         .padding(top = padding.calculateTopPadding())
                 ) {
+                    // vc280 Note 86: kind chips open collapsed by
+                    // default and remember his choice for Recent; the
+                    // strip names the active kind while collapsed.
+                    var recentFiltersCollapsed by
+                        rememberFiltersCollapsed("recent")
+                    FiltersStrip(
+                        collapsed = recentFiltersCollapsed,
+                        onToggle = {
+                            recentFiltersCollapsed = !recentFiltersCollapsed
+                        },
+                        activeLabel = kindFilter?.let {
+                            "${it.label()} (${shown.size})"
+                        }
+                    )
+                    AnimatedFilterBar(collapsed = recentFiltersCollapsed) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FilterChip(
+                        SlimFilterChip(
                             selected = kindFilter == null,
                             onClick = { kindFilter = null },
-                            label = {
-                                Text(
-                                    "${stringResource(Res.string.recent_filter_all)} " +
-                                        "(${all.size})"
-                                )
-                            }
+                            label = "${stringResource(Res.string.recent_filter_all)} " +
+                                "(${all.size})"
                         )
                         kindsPresent.forEach { category ->
-                            Spacer(Modifier.width(8.dp))
-                            FilterChip(
+                            Spacer(Modifier.width(6.dp))
+                            SlimFilterChip(
                                 selected = kindFilter == category,
                                 onClick = {
                                     kindFilter =
                                         if (kindFilter == category) null else category
                                 },
-                                label = {
-                                    Text(
-                                        "${category.label()} " +
-                                            "(${all.count { it.file.category == category }})"
-                                    )
-                                }
+                                label = "${category.label()} " +
+                                    "(${all.count { it.file.category == category }})"
                             )
                         }
                         Spacer(Modifier.width(12.dp))
@@ -523,6 +534,7 @@ fun RecentScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
                     }
                     Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(
@@ -534,7 +546,9 @@ fun RecentScreen(
                             contentPadding = PaddingValues(
                                 start = 8.dp,
                                 end = 8.dp,
-                                top = 4.dp,
+                                // vc280 Note 86: first row clear of
+                                // the small scroll pill.
+                                top = UiBreathing.scrollPillTopClearanceDp().dp,
                                 bottom = 8.dp + padding.calculateBottomPadding() +
                                     LocalBottomBarInset.current +
                                     transferBubbleDockClearanceNow()
@@ -582,8 +596,11 @@ fun RecentScreen(
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        // vc280 Note 86: aligned under
+                                        // the row text (8 list + 16 row
+                                        // padding + 64 thumb + 16 spacer).
                                         modifier = Modifier.padding(
-                                            start = 72.dp,
+                                            start = 104.dp,
                                             bottom = 6.dp
                                         )
                                     )

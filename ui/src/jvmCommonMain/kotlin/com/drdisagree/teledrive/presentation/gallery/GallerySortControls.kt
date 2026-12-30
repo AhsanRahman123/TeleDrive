@@ -11,7 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
+import com.drdisagree.teledrive.presentation.components.SlimFilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -183,35 +183,35 @@ fun GallerySortControls(
             horizontalArrangement = Arrangement.spacedBy(space.sm)
         ) {
             GALLERY_PANEL_SORT_FIELDS.forEach { field ->
-                FilterChip(
+                SlimFilterChip(
                     selected = field == sortField,
                     onClick = {
                         val (nextField, nextDirection) =
                             galleryPanelFieldSelection(sortDirection, field)
                         onSortSelected(nextField, nextDirection)
                     },
-                    label = { Text(stringResource(sortFieldLabelRes(field))) }
+                    label = stringResource(sortFieldLabelRes(field))
                 )
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(space.sm)) {
-            FilterChip(
+            SlimFilterChip(
                 selected = sortDirection == SortDirection.ASCENDING,
                 onClick = {
                     val (nextField, nextDirection) =
                         galleryPanelDirectionSelection(sortField, SortDirection.ASCENDING)
                     onSortSelected(nextField, nextDirection)
                 },
-                label = { Text(stringResource(Res.string.files_sort_ascending)) }
+                label = stringResource(Res.string.files_sort_ascending)
             )
-            FilterChip(
+            SlimFilterChip(
                 selected = sortDirection == SortDirection.DESCENDING,
                 onClick = {
                     val (nextField, nextDirection) =
                         galleryPanelDirectionSelection(sortField, SortDirection.DESCENDING)
                     onSortSelected(nextField, nextDirection)
                 },
-                label = { Text(stringResource(Res.string.files_sort_descending)) }
+                label = stringResource(Res.string.files_sort_descending)
             )
         }
     }

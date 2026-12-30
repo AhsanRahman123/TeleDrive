@@ -70,8 +70,8 @@ fun FileDetailsItem(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            // vc189 Note 40: the spacious Details density (FileRowSpecs.Details),
-            // unchanged — List compactness lives in FileListItem, not here.
+            // vc280 Note 86: the spacious Details density
+            // (FileRowSpecs.Details) with the shared breathing padding.
             .padding(
                 horizontal = FileRowSpecs.Details.horizontalPaddingDp.dp,
                 vertical = if (compact) 2.dp else FileRowSpecs.Details.verticalPaddingDp.dp

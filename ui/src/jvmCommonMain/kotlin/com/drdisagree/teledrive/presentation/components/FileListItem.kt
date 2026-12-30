@@ -74,10 +74,13 @@ fun FileListItem(
                 onLongClick = onLongClick
             )
             .padding(
-                horizontal = space.md,
-                // vc189 Note 40: the compact List density (FileRowSpecs.List);
-                // the spacious rendering belongs to FileDetailsItem only.
-                vertical = if (compact) space.xs else space.sm
+                // vc280 Note 86: comfortable rows breathe at the
+                // FileRowSpecs.List values; Compact density keeps
+                // its tighter 12/4 dp exactly as before.
+                horizontal = if (compact) space.md
+                else FileRowSpecs.List.horizontalPaddingDp.dp,
+                vertical = if (compact) space.xs
+                else FileRowSpecs.List.verticalPaddingDp.dp
             ),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -95,9 +98,9 @@ fun FileListItem(
                 number = number,
                 contentDescription = null,
                 modifier = Modifier
-                    // vc189 Note 40: compact List slot from FileRowSpecs.List
-                    // (48dp originally, 56dp since vc184 P7). The type label
-                    // inside scales with this slot via TypeLabelSizing.
+                    // vc280 Note 86: comfortable slot from
+                    // FileRowSpecs.List (64dp). The type label inside
+                    // scales with this slot via TypeLabelSizing.
                     // Decode stays bounded by the thumbnail store's fixed cap.
                     .size(if (compact) 38.dp else FileRowSpecs.List.thumbnailDp.dp)
                     .clip(MaterialTheme.shapes.medium)
@@ -140,7 +143,7 @@ fun FileListItem(
             Icon(
                 imageVector = Icons.Filled.Star,
                 contentDescription = stringResource(Res.string.common_content_description_favorite),
-                modifier = Modifier.size(14.dp),
+                modifier = Modifier.size(16.dp),
                 tint = MaterialTheme.colorScheme.tertiary
             )
         }
@@ -151,7 +154,7 @@ fun FileListItem(
                 contentDescription = stringResource(
                     Res.string.common_content_description_available_offline
                 ),
-                modifier = Modifier.size(14.dp),
+                modifier = Modifier.size(16.dp),
                 tint = MaterialTheme.colorScheme.secondary
             )
         }

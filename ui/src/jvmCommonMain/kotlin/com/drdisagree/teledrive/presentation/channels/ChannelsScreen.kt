@@ -3,6 +3,9 @@ package com.drdisagree.teledrive.presentation.channels
 import androidx.compose.foundation.layout.fillMaxHeight
 import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
+import com.drdisagree.teledrive.presentation.components.UiBreathing
+import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
+import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearanceNow
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -248,14 +251,21 @@ fun ChannelsScreen(
                         .padding(end = 10.dp)
                 .keyboardCollection(keyboard, channels.size, shortcuts),
             // Explicit: Scaffold top inset is on the Box, not repeated.
-            // Top is the 64 dp scroll-pill clearance (Files pattern:
-            // pill 8 dp offset + 48 dp tall + 8 dp air); bottom keeps
-            // the old 96 dp plus the Scaffold bottom inset.
+            // vc280 Note 86: top derives from the small scroll pill;
+            // bottom now carries the bottom-nav inset + FAB/bubble
+            // clearance (UiBreathing) — the old 96 dp ignored the nav
+            // pill, so the last drive could rest under it.
             contentPadding = PaddingValues(
                 start = padding.calculateStartPadding(layoutDirection) + 16.dp,
                 end = padding.calculateEndPadding(layoutDirection) + 16.dp,
-                top = 64.dp,
-                bottom = 96.dp + padding.calculateBottomPadding()
+                top = UiBreathing.scrollPillTopClearanceDp().dp,
+                bottom = padding.calculateBottomPadding() +
+                    UiBreathing.listBottomClearanceDp(
+                        bottomBarInsetDp =
+                            LocalBottomBarInset.current.value.toInt(),
+                        bubbleClearanceDp =
+                            transferBubbleDockClearanceNow().value.toInt()
+                    ).dp
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {

@@ -28,13 +28,16 @@ class FileRowSpecTest {
 
     @Test
     fun `list rows are tighter than details rows`() {
-        assertTrue(
-            "List vertical padding ${FileRowSpecs.List.verticalPaddingDp} must stay below " +
-                "Details ${FileRowSpecs.Details.verticalPaddingDp}",
-            FileRowSpecs.List.verticalPaddingDp < FileRowSpecs.Details.verticalPaddingDp
+        // vc280 Note 86: padding/spacer are shared breathing values now;
+        // the variants differ by thumbnail (and title size), not by
+        // squeezing List's air back out.
+        assertEquals(
+            FileRowSpecs.Details.verticalPaddingDp,
+            FileRowSpecs.List.verticalPaddingDp
         )
-        assertTrue(
-            FileRowSpecs.List.thumbnailSpacerDp < FileRowSpecs.Details.thumbnailSpacerDp
+        assertEquals(
+            FileRowSpecs.Details.thumbnailSpacerDp,
+            FileRowSpecs.List.thumbnailSpacerDp
         )
     }
 
@@ -42,22 +45,26 @@ class FileRowSpecTest {
     fun `list row height is meaningfully shorter so more files fit per screen`() {
         // Row height = thumbnail + top/bottom padding. List must beat
         // Details by a visible margin, not a token 1-2 dp.
-        assertEquals(72, FileRowSpecs.List.rowHeightDp)
-        assertEquals(100, FileRowSpecs.Details.rowHeightDp)
-        assertTrue(FileRowSpecs.Details.rowHeightDp - FileRowSpecs.List.rowHeightDp >= 20)
+        assertEquals(88, FileRowSpecs.List.rowHeightDp)
+        assertEquals(104, FileRowSpecs.Details.rowHeightDp)
+        assertTrue(FileRowSpecs.Details.rowHeightDp - FileRowSpecs.List.rowHeightDp >= 16)
     }
 
     @Test
     fun `specs are pinned to the recovered list and current details values`() {
-        // List: the recovered compact spec — FileListItem's plain branch
-        // before 2e362dfd (48 dp thumb / 8 dp pad / 14 dp spacer), with the
-        // thumbnail at the 56 dp vc184 P7 set for that branch.
-        assertEquals(56, FileRowSpecs.List.thumbnailDp)
-        assertEquals(8, FileRowSpecs.List.verticalPaddingDp)
-        assertEquals(14, FileRowSpecs.List.thumbnailSpacerDp)
-        // Details: the spacious rendering Pranto approved, unchanged.
+        // vc280 Note 86: comfortable List is original-class or roomier
+        // (upstream 48 dp thumb / 12 dp side / 8 dp vertical / 14 dp
+        // spacer) — 64 dp thumb, 16 dp side, 12 dp vertical, 16 dp
+        // spacer. Compact density keeps its own tighter values in the
+        // row composables; this spec is the comfortable default.
+        assertEquals(64, FileRowSpecs.List.thumbnailDp)
+        assertEquals(16, FileRowSpecs.List.horizontalPaddingDp)
+        assertEquals(12, FileRowSpecs.List.verticalPaddingDp)
+        assertEquals(16, FileRowSpecs.List.thumbnailSpacerDp)
+        // Details: still the roomiest variant, same breathing padding.
         assertEquals(80, FileRowSpecs.Details.thumbnailDp)
-        assertEquals(10, FileRowSpecs.Details.verticalPaddingDp)
+        assertEquals(16, FileRowSpecs.Details.horizontalPaddingDp)
+        assertEquals(12, FileRowSpecs.Details.verticalPaddingDp)
         assertEquals(16, FileRowSpecs.Details.thumbnailSpacerDp)
     }
 }

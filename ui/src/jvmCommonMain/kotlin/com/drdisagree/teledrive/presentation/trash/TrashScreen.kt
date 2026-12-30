@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
+import com.drdisagree.teledrive.presentation.components.LocalCompactLayout
+import com.drdisagree.teledrive.presentation.components.UiBreathing
 import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -388,6 +390,9 @@ fun TrashScreen(
         // scroll pill, scrollbar) starts below the TopAppBar instead of
         // running under it with only contentPadding carrying the inset.
         val layoutDirection = LocalLayoutDirection.current
+        // vc280 Note 86: comfortable trash rows match file rows;
+        // Compact density keeps the old 44 dp slot.
+        val compactRows = LocalCompactLayout.current
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -409,14 +414,13 @@ fun TrashScreen(
                     .keyboardCollection(keyboard, state.rows.size, shortcuts)
                     .then(dragSelect),
                 // Explicit: Scaffold top inset is on the Box, not
-                // repeated. Top is the 64 dp scroll-pill clearance
-                // (Files pattern: pill 8 dp offset + 48 dp tall + 8 dp
-                // air). Bottom keeps the checker fix (nav-hidden list
-                // the bubble floats over) plus the Scaffold bottom inset.
+                // repeated. vc280 Note 86: top derives from the small
+                // scroll pill; bottom keeps the checker fix (nav-hidden
+                // list the bubble floats over) plus the Scaffold inset.
                 contentPadding = PaddingValues(
-                    start = padding.calculateStartPadding(layoutDirection) + 12.dp,
-                    end = padding.calculateEndPadding(layoutDirection) + 12.dp,
-                    top = 64.dp,
+                    start = padding.calculateStartPadding(layoutDirection) + 8.dp,
+                    end = padding.calculateEndPadding(layoutDirection) + 8.dp,
+                    top = UiBreathing.scrollPillTopClearanceDp().dp,
                     bottom = 12.dp + padding.calculateBottomPadding() +
                         LocalBottomBarInset.current +
                         transferBubbleDockClearanceNow()
@@ -493,7 +497,10 @@ fun TrashScreen(
                                 showSelectionOverflow = true
                             }
                         }
-                        .padding(horizontal = space.md, vertical = space.sm),
+                        .padding(
+                            horizontal = if (compactRows) space.md else 16.dp,
+                            vertical = if (compactRows) space.sm else 12.dp
+                        ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (row.selectable) {
@@ -510,13 +517,13 @@ fun TrashScreen(
                             number = index + 1,
                             contentDescription = null,
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(if (compactRows) 44.dp else UiBreathing.FolderIconBoxDp.dp)
                                 .clip(MaterialTheme.shapes.medium)
                         )
 
                         is TrashItem.Folder -> Box(
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(if (compactRows) 44.dp else UiBreathing.FolderIconBoxDp.dp)
                                 .clip(MaterialTheme.shapes.medium)
                                 .background(MaterialTheme.colorScheme.surfaceContainer),
                             contentAlignment = Alignment.Center
@@ -524,18 +531,23 @@ fun TrashScreen(
                             Icon(
                                 imageVector = Icons.Filled.Folder,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(
+                                    if (compactRows) 24.dp
+                                    else UiBreathing.FolderIconDp.dp
+                                )
                             )
                             NumberPillOverlay(
                                 number = index + 1,
                                 kindLabel = "Folder",
-                                tileDp = 44f,
+                                tileDp = if (compactRows) 44f
+                                else UiBreathing.FolderIconBoxDp.toFloat(),
                                 realThumbnail = true,
                                 placeholderNumberOnly = false
                             )
                         }
                     }
-                    Spacer(Modifier.width(14.dp))
+                    Spacer(Modifier.width(if (compactRows) 14.dp else 16.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = item.name,

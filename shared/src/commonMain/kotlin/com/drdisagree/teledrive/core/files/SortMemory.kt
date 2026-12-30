@@ -10,12 +10,15 @@ package com.drdisagree.teledrive.core.files
  *  - `sort.<surface>`   = "FIELD|DIRECTION" (enum names, surface's own)
  *  - `scroll.<surface>` = "index,offset" first visible item
  *  - `place.<surface>`  = folder id / path the surface was left in
+ *  - `filters.<surface>` = "collapsed" / "expanded" (vc280 Note 86:
+ *    filter bars open collapsed by default and stay as he left them)
  *
  * Decoding is forgiving: a malformed or stale value decodes to null and
  * the surface falls back to its default — never a crash, never a blank.
  */
 object SortMemory {
 
+    fun filtersKey(surface: String): String = "filters.$surface"
     fun sortKey(surface: String): String = "sort.$surface"
     fun scrollKey(surface: String): String = "scroll.$surface"
     fun placeKey(surface: String): String = "place.$surface"
@@ -54,4 +57,20 @@ object SortMemory {
 
     fun putPlace(raw: String, surface: String, place: String?): String =
         BrowsingState.put(raw, placeKey(surface), place)
+
+    /**
+     * vc280 Note 86: whether [surface]'s filter bar is put away.
+     * No stored choice (or a malformed one) means collapsed — the
+     * list gets the screen first, filters are one tap away on the
+     * strip, and whatever he chooses is remembered per surface.
+     */
+    fun filtersCollapsed(raw: String, surface: String): Boolean =
+        BrowsingState.get(raw, filtersKey(surface)) != "expanded"
+
+    fun putFiltersCollapsed(raw: String, surface: String, collapsed: Boolean): String =
+        BrowsingState.put(
+            raw,
+            filtersKey(surface),
+            if (collapsed) "collapsed" else "expanded"
+        )
 }
