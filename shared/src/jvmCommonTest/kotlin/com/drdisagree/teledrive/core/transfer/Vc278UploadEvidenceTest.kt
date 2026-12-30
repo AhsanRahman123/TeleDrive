@@ -31,8 +31,14 @@ class Vc278UploadEvidenceTest {
         assertNull(recorder.recordProgress("t1", 6_000_000L, 1_000L))
         assertNull(recorder.recordProgress("t1", 12_000_000L, 2_000L))
         assertNull(recorder.recordProgress("t1", 18_000_000L, 3_000L))
-        // Frozen: same-byte repeats must not reset the clock.
-        assertNull(recorder.recordProgress("t1", 18_000_000L, 8_000L))
+        // Frozen: same-byte repeats must not reset the
+        // clock. vc281: the first repeat past the gap
+        // threshold reports the ongoing stall once; later
+        // repeats inside it stay quiet.
+        val ongoing = recorder.recordProgress("t1", 18_000_000L, 8_000L)
+        assertNotNull(ongoing)
+        assertTrue(ongoing!!.ongoing)
+        assertEquals(5_000L, ongoing.gapMs)
         assertNull(recorder.recordProgress("t1", 18_000_000L, 14_000L))
         // Movement resumes 15 s after the last increase.
         val gap = recorder.recordProgress("t1", 19_000_000L, 18_000L)
