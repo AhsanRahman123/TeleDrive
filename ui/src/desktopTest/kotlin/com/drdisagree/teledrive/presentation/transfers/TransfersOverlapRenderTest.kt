@@ -182,7 +182,7 @@ class TransfersOverlapRenderTest {
             viewport.top >= appBar.bottom - 1f)
         assertTrue("pill top ${pill.top} < appbar bottom ${appBar.bottom}",
             pill.top >= appBar.bottom - 1f)
-        // Toolbar rests clear of the pill (64 dp clearance > 8 + 48).
+        // Toolbar rests clear of the pill touch box (60 dp > 8 + 48).
         assertTrue("search top ${search.top} under pill bottom ${pill.bottom}",
             search.top >= pill.bottom)
         // Search is full width at 360 dp: placeholder fully readable.
@@ -243,7 +243,7 @@ class TransfersOverlapRenderTest {
         assertTrue(transfers.contains(".padding(top = padding.calculateTopPadding())"))
         // vc278: island shell band pushes the whole screen;
         // vc280 Note 86: list keeps only the derived small-pill
-        // clearance (UiBreathing, 53 dp).
+        // clearance (UiBreathing, 60 dp).
         assertTrue(transfers.contains("top = islandTopClearance"))
         assertTrue(
             transfers.contains(

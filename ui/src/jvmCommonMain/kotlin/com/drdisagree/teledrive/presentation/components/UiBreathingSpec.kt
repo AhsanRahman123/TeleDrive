@@ -51,15 +51,14 @@ object UiBreathing {
 
     /**
      * Top content padding for a list with the scroll pill floating
-     * over its top end: the pill visual's bottom edge plus 8 dp of
-     * air. The visual is centred in its 48 dp touch box, so this is
-     * 8 + 11 + 26 + 8 = 53 dp — the first row rests clear of the
-     * pill he can see, without vc209's 64 dp dead gap.
+     * over its top end: the pill TOUCH box's bottom edge plus 4 dp
+     * of air — 8 + 48 + 4 = 60 dp. Clearing only the 26 dp visual
+     * (53 dp) left the invisible touch box overlapping the first
+     * row's top edge and stealing its taps (TransfersOverlap
+     * render proof); 60 still beats vc209's 64 dp dead gap.
      */
     fun scrollPillTopClearanceDp(): Int =
-        ScrollPillTopOffsetDp +
-            (ScrollPillTouchHeightDp - ScrollPillVisualHeightDp) / 2 +
-            ScrollPillVisualHeightDp + 8
+        ScrollPillTopOffsetDp + ScrollPillTouchHeightDp + 4
 
     /**
      * The FAB zone a list's last row must clear even with no bottom
