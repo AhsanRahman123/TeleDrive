@@ -1,11 +1,18 @@
 package com.drdisagree.teledrive.presentation.search
 
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import com.drdisagree.teledrive.presentation.components.DesktopHorizontalScrollbar
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.Alignment
 import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
+import com.drdisagree.teledrive.presentation.components.AnimatedFilterBar
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
+import com.drdisagree.teledrive.presentation.components.FiltersStrip
+import com.drdisagree.teledrive.presentation.components.SlimFilterChip
+import com.drdisagree.teledrive.presentation.components.UiBreathing
+import com.drdisagree.teledrive.presentation.components.rememberFiltersCollapsed
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,7 +48,6 @@ import com.drdisagree.teledrive.presentation.properties.SelectionTitleWithSize
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import com.drdisagree.teledrive.presentation.components.TooltipIconButton
 import androidx.compose.material3.MaterialTheme
@@ -311,6 +317,48 @@ fun SearchScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            // vc280 Note 86: filter chips open collapsed by default
+            // and remember his choice for Search; the strip names the
+            // active category while collapsed, and Sort sits on the
+            // strip row so it stays reachable either way.
+            var searchFiltersCollapsed by rememberFiltersCollapsed("search")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FiltersStrip(
+                    collapsed = searchFiltersCollapsed,
+                    onToggle = {
+                        searchFiltersCollapsed = !searchFiltersCollapsed
+                    },
+                    activeLabel = state.filters.category?.label()
+                        ?: state.filters.fileType?.uppercase()
+                )
+                Spacer(Modifier.weight(1f))
+                // vc226 Sort control, moved to the strip row in vc280
+                // so sorting stays reachable while filters are
+                // collapsed; same SortMenu/setSort state as before.
+                Box {
+                    TextButton(onClick = { showSortMenu = true }) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Sort,
+                            contentDescription = stringResource(Res.string.files_sort)
+                        )
+                        Text(stringResource(Res.string.files_sort))
+                    }
+                    SortMenu(
+                        expanded = showSortMenu,
+                        current = state.filters.sortField,
+                        direction = state.filters.sortDirection,
+                        onDismiss = { showSortMenu = false },
+                        onSelect = { field, direction ->
+                            showSortMenu = false
+                            viewModel.setSort(field, direction)
+                        }
+                    )
+                }
+            }
+            AnimatedFilterBar(collapsed = searchFiltersCollapsed) {
             Row(modifier = Modifier.fillMaxWidth()) {
             Box(modifier = Modifier.weight(1f)) {
                     Row(
@@ -319,7 +367,7 @@ fun SearchScreen(
                     .horizontalScroll(searchFiltersScrollState)
                     .padding(bottom = 8.dp)
                     .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 // vc205 (report 84 note 2): in the Documents / Archives
                 // sections, a Type selector whose list is GENERATED from
@@ -335,18 +383,18 @@ fun SearchScreen(
                     state.filters.category == FileCategory.ARCHIVE
                 ) {
                     Box {
-                        FilterChip(
+                        SlimFilterChip(
                             selected = state.filters.fileType != null,
                             onClick = { showTypeMenu = true },
-                            label = {
-                                Text(
-                                    state.filters.fileType
-                                        ?.let { "Type: ${it.uppercase()}" }
-                                        ?: "Type: All"
-                                )
-                            },
+                            label = state.filters.fileType
+                                ?.let { "Type: ${it.uppercase()}" }
+                                ?: "Type: All",
                             trailingIcon = {
-                                Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                                Icon(
+                                    Icons.Filled.ArrowDropDown,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
                         )
                         DropdownMenu(
@@ -372,25 +420,25 @@ fun SearchScreen(
                         }
                     }
                 }
-                FilterChip(
+                SlimFilterChip(
                     selected = state.filters.backedUpOnly,
                     onClick = { viewModel.setBackedUpOnly(!state.filters.backedUpOnly) },
-                    label = { Text(stringResource(Res.string.app_backed_up)) }
+                    label = stringResource(Res.string.app_backed_up)
                 )
-                FilterChip(
+                SlimFilterChip(
                     selected = state.filters.notBackedUpOnly,
                     onClick = { viewModel.setNotBackedUpOnly(!state.filters.notBackedUpOnly) },
-                    label = { Text(stringResource(Res.string.app_not_backed_up)) }
+                    label = stringResource(Res.string.app_not_backed_up)
                 )
                 FileCategory.entries.filter { it != FileCategory.OTHER }.forEach { category ->
-                    FilterChip(
+                    SlimFilterChip(
                         selected = state.filters.category == category,
                         onClick = {
                             viewModel.setCategory(
                                 if (state.filters.category == category) null else category
                             )
                         },
-                        label = { Text(category.label()) }
+                        label = category.label()
                     )
                 }
             }
@@ -399,30 +447,6 @@ fun SearchScreen(
                         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(8.dp)
                     )
                 }
-            // vc226: the folder-browsing Sort control, same shared
-            // SortMenu and same setSort state the files query already
-            // used — fixed at the end of the chips row so the chips
-            // keep their scroll and the search field never moves. The
-            // chosen sort orders BOTH the Folders and Files sections
-            // and is independent of the chips.
-            Box {
-                TextButton(onClick = { showSortMenu = true }) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Sort,
-                        contentDescription = stringResource(Res.string.files_sort)
-                    )
-                    Text(stringResource(Res.string.files_sort))
-                }
-                SortMenu(
-                    expanded = showSortMenu,
-                    current = state.filters.sortField,
-                    direction = state.filters.sortDirection,
-                    onDismiss = { showSortMenu = false },
-                    onSelect = { field, direction ->
-                        showSortMenu = false
-                        viewModel.setSort(field, direction)
-                    }
-                )
             }
             }
 
@@ -473,9 +497,12 @@ fun SearchScreen(
                     // over — reserve inset + dock clearance so the
                     // last result scrolls clear of the bubble.
                     contentPadding = PaddingValues(
-                        start = 12.dp,
-                        end = 12.dp,
-                        top = 12.dp,
+                        start = 8.dp,
+                        end = 8.dp,
+                        // vc280 Note 86: first result rests clear of
+                        // the small scroll pill (was 12 dp, pill sat
+                        // on the first row).
+                        top = UiBreathing.scrollPillTopClearanceDp().dp,
                         bottom = 12.dp + LocalBottomBarInset.current +
                             transferBubbleDockClearanceNow()
                     )

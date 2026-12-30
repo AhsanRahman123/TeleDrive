@@ -110,7 +110,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import com.drdisagree.teledrive.presentation.components.TooltipIconButton
-import androidx.compose.material3.FilterChip
+import com.drdisagree.teledrive.presentation.components.SlimFilterChip
+import com.drdisagree.teledrive.presentation.components.UiBreathing
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
@@ -416,10 +417,11 @@ private fun AlbumGrid(
                 .padding(end = 10.dp)
                 .then(albumDragSelect)
                 .keyboardCollection(keyboard, albums.size, shortcuts),
+            // vc280 Note 86: first row clear of the small scroll pill.
             contentPadding = PaddingValues(
                 start = 12.dp,
                 end = 12.dp,
-                top = 12.dp,
+                top = UiBreathing.scrollPillTopClearanceDp().dp,
                 bottom = 12.dp + bottomPadding
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -480,10 +482,11 @@ private fun AlbumGrid(
                 .then(albumDragSelect)
                 .keyboardCollection(keyboard, albums.size, shortcuts)
                 .pinchZoom(onZoomIn = onZoomIn, onZoomOut = onZoomOut),
+            // vc280 Note 86: first row clear of the small scroll pill.
             contentPadding = PaddingValues(
                 start = 12.dp,
                 end = 12.dp,
-                top = 12.dp,
+                top = UiBreathing.scrollPillTopClearanceDp().dp,
                 bottom = 12.dp + bottomPadding
             ),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1418,24 +1421,24 @@ fun GalleryScreen(
                     horizontalArrangement = Arrangement.spacedBy(space.sm)
                 ) {
                     if (state.isAlbumView) {
-                        FilterChip(
+                        SlimFilterChip(
                             selected = state.filters.mediaType == GalleryMediaType.ALL,
                             onClick = { viewModel.setMediaTypeFilter(GalleryMediaType.ALL) },
-                            label = { Text(stringResource(Res.string.gallery_tab_all)) }
+                            label = stringResource(Res.string.gallery_tab_all)
                         )
-                        FilterChip(
+                        SlimFilterChip(
                             selected = state.filters.mediaType == GalleryMediaType.PHOTOS,
                             onClick = { viewModel.setMediaTypeFilter(GalleryMediaType.PHOTOS) },
-                            label = { Text(stringResource(Res.string.gallery_tab_photos)) }
+                            label = stringResource(Res.string.gallery_tab_photos)
                         )
-                        FilterChip(
+                        SlimFilterChip(
                             selected = state.filters.mediaType == GalleryMediaType.VIDEOS,
                             onClick = { viewModel.setMediaTypeFilter(GalleryMediaType.VIDEOS) },
-                            label = { Text(stringResource(Res.string.gallery_tab_videos)) }
+                            label = stringResource(Res.string.gallery_tab_videos)
                         )
                     }
                     if (audioShuffleContext) {
-                        FilterChip(
+                        SlimFilterChip(
                             selected = false,
                             onClick = {
                                 shuffleScope.launch {
@@ -1443,46 +1446,50 @@ fun GalleryScreen(
                                         ?.let { (id, sequence) -> onOpenFile(id, sequence) }
                                 }
                             },
-                            label = { Text(stringResource(Res.string.gallery_shuffle_all)) },
+                            label = stringResource(Res.string.gallery_shuffle_all),
                             leadingIcon = {
-                                Icon(Icons.Filled.Shuffle, contentDescription = null)
+                                Icon(
+                                    Icons.Filled.Shuffle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
                             }
                         )
                     }
-                    FilterChip(
+                    SlimFilterChip(
                         selected = state.filters.favoritesOnly,
                         onClick = { viewModel.setFavoritesFilter(!state.filters.favoritesOnly) },
-                        label = { Text(stringResource(Res.string.collection_favorites_title)) }
+                        label = stringResource(Res.string.collection_favorites_title)
                     )
-                    FilterChip(
+                    SlimFilterChip(
                         selected = state.filters.availableOfflineOnly,
                         onClick = { viewModel.setOfflineFilter(!state.filters.availableOfflineOnly) },
-                        label = { Text(stringResource(Res.string.collection_offline_title)) }
+                        label = stringResource(Res.string.collection_offline_title)
                     )
-                    FilterChip(
+                    SlimFilterChip(
                         selected = state.filters.backedUpOnly,
                         onClick = { viewModel.setBackedUpFilter(!state.filters.backedUpOnly) },
-                        label = { Text(stringResource(Res.string.gallery_filter_backed_up)) }
+                        label = stringResource(Res.string.gallery_filter_backed_up)
                     )
-                    FilterChip(
+                    SlimFilterChip(
                         selected = state.filters.notBackedUpOnly,
                         onClick = { viewModel.setNotBackedUpFilter(!state.filters.notBackedUpOnly) },
-                        label = { Text(stringResource(Res.string.gallery_filter_not_backed_up)) }
+                        label = stringResource(Res.string.gallery_filter_not_backed_up)
                     )
-                    FilterChip(
+                    SlimFilterChip(
                         selected = state.filters.missingThumbnailOnly,
                         onClick = { viewModel.setMissingThumbnailFilter(!state.filters.missingThumbnailOnly) },
-                        label = { Text(stringResource(Res.string.gallery_filter_no_thumbnail)) }
+                        label = stringResource(Res.string.gallery_filter_no_thumbnail)
                     )
-                    FilterChip(
+                    SlimFilterChip(
                         selected = state.filters.withThumbnailOnly,
                         onClick = { viewModel.setWithThumbnailFilter(!state.filters.withThumbnailOnly) },
-                        label = { Text(stringResource(Res.string.gallery_filter_with_thumbnail)) }
+                        label = stringResource(Res.string.gallery_filter_with_thumbnail)
                     )
-                    FilterChip(
+                    SlimFilterChip(
                         selected = advancedFiltersExpanded,
                         onClick = { advancedFiltersExpanded = !advancedFiltersExpanded },
-                        label = { Text("Advanced filters") }
+                        label = "Advanced filters"
                     )
                     if (state.hasActiveFilters) {
                         TextButton(onClick = viewModel::clearFilters) {
@@ -2108,7 +2115,7 @@ fun GalleryScreen(
                         contentPadding = PaddingValues(
                             start = 8.dp,
                             end = 8.dp,
-                            top = 8.dp,
+                            top = UiBreathing.scrollPillTopClearanceDp().dp,
                             bottom = 8.dp + padding.calculateBottomPadding() +
                                 LocalBottomBarInset.current +
                                 transferBubbleDockClearanceNow()
@@ -2299,7 +2306,7 @@ fun GalleryScreen(
                         contentPadding = PaddingValues(
                             start = 12.dp,
                             end = 12.dp,
-                            top = 12.dp,
+                            top = UiBreathing.scrollPillTopClearanceDp().dp,
                             bottom = 12.dp + padding.calculateBottomPadding() +
                                 LocalBottomBarInset.current +
                                 transferBubbleDockClearanceNow()

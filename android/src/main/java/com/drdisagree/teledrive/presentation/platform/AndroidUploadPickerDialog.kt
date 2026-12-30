@@ -66,7 +66,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -110,6 +109,8 @@ import com.drdisagree.teledrive.core.files.countFolderSelection
 import com.drdisagree.teledrive.core.files.folderSizeBytes
 import com.drdisagree.teledrive.core.files.minimalFolderRoots
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
+import com.drdisagree.teledrive.presentation.components.SlimFilterChip
+import com.drdisagree.teledrive.presentation.components.UiBreathing
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.picker_folder_mode_title
@@ -682,7 +683,7 @@ fun AndroidUploadPickerDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         roots.forEach { root ->
-                            FilterChip(
+                            SlimFilterChip(
                                 selected = currentRoot?.path == root.path,
                                 onClick = {
                                     currentPath = root.path
@@ -690,12 +691,12 @@ fun AndroidUploadPickerDialog(
                                     if (!multiFolderMode) selectedPaths = emptySet()
                                     search = ""
                                 },
-                                label = { Text(root.name, maxLines = 1) },
+                                label = root.name,
                                 leadingIcon = {
                                     Icon(
                                         if (root.removable) Icons.Filled.Storage else Icons.Filled.Folder,
                                         contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
                             )
@@ -750,16 +751,10 @@ fun AndroidUploadPickerDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FilterChip(
+                        SlimFilterChip(
                             selected = showHiddenFiles,
                             onClick = { onShowHiddenFilesChange(!showHiddenFiles) },
-                            label = {
-                                Text(
-                                    stringResource(Res.string.picker_show_hidden),
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
+                            label = stringResource(Res.string.picker_show_hidden)
                         )
                         Box {
                             TextButton(onClick = { filterExpanded = true }) {
@@ -925,13 +920,13 @@ fun AndroidUploadPickerDialog(
                                 // vc210 Note 9: in search mode the results pill
                                 // floats TopEnd over this grid (same anchor and
                                 // offsets as Files), so the top content padding
-                                // grows to UPLOAD_PICKER_SCROLL_PILL_TOP_CLEARANCE
+                                // grows to UiBreathing.scrollPillTopClearanceDp()
                                 // and the first row rests fully clear of it.
                                 // Outside search mode there is no pill and the
                                 // padding is the previous 12.dp, unchanged.
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                                     start = 12.dp,
-                                    top = if (searchMode) UPLOAD_PICKER_SCROLL_PILL_TOP_CLEARANCE else 12.dp,
+                                    top = if (searchMode) UiBreathing.scrollPillTopClearanceDp().dp else 12.dp,
                                     end = 12.dp,
                                     bottom = 12.dp
                                 ),
@@ -968,17 +963,20 @@ fun AndroidUploadPickerDialog(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize()
                                     .then(if (folderMode && !multiFolderMode) Modifier else listDragSelect),
-                                // vc210 Note 9: same top clearance as the grid
-                                // branch above — 64.dp in search mode so the
-                                // first result row rests clear of the pill,
-                                // the previous 6.dp outside search mode.
+                                // vc280 Note 86: same derived pill
+                                // clearance as the grid branch in search
+                                // mode; breathing bottom/spacing outside.
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                                     start = 12.dp,
-                                    top = if (searchMode) UPLOAD_PICKER_SCROLL_PILL_TOP_CLEARANCE else 6.dp,
+                                    top = if (searchMode) {
+                                        UiBreathing.scrollPillTopClearanceDp().dp
+                                    } else {
+                                        6.dp
+                                    },
                                     end = 12.dp,
-                                    bottom = 6.dp
+                                    bottom = 12.dp
                                 ),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 itemsIndexed(entries, key = { _, it -> it.file.absolutePath }) { index, entry ->
                                     UploadPickerListItem(
@@ -1203,13 +1201,17 @@ private fun UploadPickerListItem(
         Modifier.clickable(onClick = onClick)
     }
     Row(
-        modifier = Modifier.fillMaxWidth().then(rowClick).padding(vertical = 7.dp),
+        // vc280 Note 86: breathing picker row (60 dp thumb, 10 dp
+        // vertical padding).
+        modifier = Modifier.fillMaxWidth().then(rowClick).padding(
+            vertical = UiBreathing.PickerRowVerticalPaddingDp.dp
+        ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (showSelection) {
             Checkbox(checked = selected, onCheckedChange = { onToggle() })
         }
-        Box(modifier = Modifier.size(54.dp)) {
+        Box(modifier = Modifier.size(UiBreathing.PickerRowThumbDp.dp)) {
             UploadPickerPreview(
                 entry = entry,
                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))
@@ -1218,7 +1220,7 @@ private fun UploadPickerListItem(
             NumberPillOverlay(
                 number = number,
                 kindLabel = if (entry.isDirectory) "Folder" else "File",
-                tileDp = 54f,
+                tileDp = UiBreathing.PickerRowThumbDp.toFloat(),
                 realThumbnail = true,
                 placeholderNumberOnly = false,
                 // Video play icon owns BottomEnd (22dp + 4dp padding):
@@ -1226,7 +1228,7 @@ private fun UploadPickerListItem(
                 reservedEndDp = 24f
             )
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 entry.file.name.ifBlank { entry.file.absolutePath },
@@ -1624,20 +1626,6 @@ private fun filterLabel(filter: UploadPickerFilter): String =
             UploadPickerFilter.OTHER -> Res.string.picker_filter_other
         }
     )
-
-/**
- * vc210 Note 9: top content padding for the search-results list/grid so its
- * first row rests fully clear of the scroll edge pill — the picker's twin of
- * the Files screen's FILES_SCROLL_PILL_TOP_CLEARANCE (64.dp, vc209 ITEM 9),
- * with the same derivation: the pill (DesktopScrollEdgeControls) is anchored
- * Alignment.TopEnd over the results with padding(top = 8.dp, end = 14.dp),
- * and its footprint is two default Material 3 IconButtons side by side —
- * 48 dp tall. Its bottom edge therefore floats 8 + 48 = 56 dp below the
- * results' top edge; 64 dp clears it with the same 8 dp of air the pill's
- * own top offset uses. Applied only in search mode (the only mode with a
- * pill); browsing keeps its previous top padding.
- */
-private val UPLOAD_PICKER_SCROLL_PILL_TOP_CLEARANCE = 64.dp
 
 private fun formatUploadBytes(bytes: Long): String {
     if (bytes < 1024L) return "$bytes B"

@@ -103,6 +103,7 @@ import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockCleara
 import com.drdisagree.teledrive.presentation.components.CollectionShortcuts
 import com.drdisagree.teledrive.presentation.components.ConfirmDialog
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
+import com.drdisagree.teledrive.presentation.components.UiBreathing
 import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import com.drdisagree.teledrive.presentation.components.EmptyState
 import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
@@ -911,15 +912,14 @@ fun TransfersScreen(
 }
 
 /**
- * vc260: top content padding so the first item (the toolbar) rests fully
- * clear of the scroll edge pill, the Files pattern
- * (FILES_SCROLL_PILL_TOP_CLEARANCE). The pill is anchored TopEnd with
- * padding(top = 8.dp, end = 14.dp) and is 48 dp tall, so its bottom edge
- * floats 56 dp below the viewport top; 64 dp clears it with 8 dp of air.
- * The viewport itself starts below the TopAppBar (Box top padding), so
- * this clearance is measured from below the bar, never under it.
+ * vc280 Note 86: top content padding so the first item (the toolbar)
+ * rests fully clear of the small scroll pill, derived from the pill
+ * visual in UiBreathing (53 dp, was a fixed 64 dp). The viewport
+ * itself starts below the TopAppBar (Box top padding), so this
+ * clearance is measured from below the bar, never under it.
  */
-internal val TRANSFERS_SCROLL_PILL_TOP_CLEARANCE = 64.dp
+internal val TRANSFERS_SCROLL_PILL_TOP_CLEARANCE =
+    UiBreathing.scrollPillTopClearanceDp().dp
 
 /**
  * vc260: below this content width the search field gets its own full-width

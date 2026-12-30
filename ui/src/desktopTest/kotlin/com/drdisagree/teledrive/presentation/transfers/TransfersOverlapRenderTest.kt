@@ -243,7 +243,8 @@ class TransfersOverlapRenderTest {
         val transfers = source("$base/transfers/TransfersScreen.kt")
         assertTrue(transfers.contains(".padding(top = padding.calculateTopPadding())"))
         // vc278: island shell band pushes the whole screen;
-        // list keeps only the 64 dp scroll-pill clearance.
+        // vc280 Note 86: list keeps only the derived small-pill
+        // clearance (UiBreathing, 53 dp).
         assertTrue(transfers.contains("top = islandTopClearance"))
         assertTrue(
             transfers.contains(
@@ -251,7 +252,7 @@ class TransfersOverlapRenderTest {
                     "TRANSFERS_SCROLL_PILL_TOP_CLEARANCE"
             )
         )
-        assertTrue(transfers.contains("internal val TRANSFERS_SCROLL_PILL_TOP_CLEARANCE = 64.dp"))
+        assertTrue(transfers.contains("UiBreathing.scrollPillTopClearanceDp().dp"))
         // The old double-counting pattern must not come back.
         assertTrue(!transfers.contains("contentPadding = padding.add("))
         for (screen in listOf("channels/ChannelsScreen.kt", "trash/TrashScreen.kt")) {
@@ -260,8 +261,8 @@ class TransfersOverlapRenderTest {
                 text.contains(".padding(top = padding.calculateTopPadding())"))
             assertTrue("$screen still double-counts Scaffold padding",
                 !text.contains("contentPadding = padding.add("))
-            assertTrue("$screen missing 64 dp pill clearance",
-                text.contains("top = 64.dp"))
+            assertTrue("$screen missing derived pill clearance",
+                text.contains("top = UiBreathing.scrollPillTopClearanceDp().dp"))
         }
     }
 

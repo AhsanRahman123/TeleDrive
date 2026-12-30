@@ -173,20 +173,27 @@ private fun ScrollEdgeControlRow(
     onTop: () -> Unit,
     onBottom: () -> Unit
 ) {
-    // vc278 Note 70: much smaller visual (76x30dp glass pill,
-    // 18dp arrows), same 48dp touch points on each half.
-    // Pressed feedback is clipped to each half-pill shape,
-    // never a rectangular box (Note 31).
+    // vc280 Note 86: small visual (64x26dp glass pill, 16dp
+    // arrows — UiBreathing), same 48dp touch points on each half,
+    // so it stops reading as a big control parked over the list
+    // while tapping it never got harder. Pressed feedback is
+    // clipped to each half-pill shape, never a rectangular box.
     Box(
         modifier = modifier
             .zIndex(2f)
-            .size(width = 96.dp, height = 48.dp)
+            .size(
+                width = UiBreathing.ScrollPillTouchWidthDp.dp,
+                height = UiBreathing.ScrollPillTouchHeightDp.dp
+            )
             .testTag("scroll-edge-pill"),
         contentAlignment = Alignment.Center
     ) {
         Box(
             modifier = Modifier
-                .size(width = 76.dp, height = 30.dp)
+                .size(
+                    width = UiBreathing.ScrollPillVisualWidthDp.dp,
+                    height = UiBreathing.ScrollPillVisualHeightDp.dp
+                )
                 .clip(RoundedCornerShape(50.dp))
                 .background(
                     MaterialTheme.colorScheme.surface
@@ -222,7 +229,7 @@ private fun ScrollEdgeControlRow(
                     imageVector = Icons.Filled.KeyboardArrowUp,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(UiBreathing.ScrollPillArrowDp.dp)
                 )
             }
             Box(
@@ -242,7 +249,7 @@ private fun ScrollEdgeControlRow(
             ) {
                 if (jumping) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(14.dp),
                         strokeWidth = 2.dp,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -253,7 +260,7 @@ private fun ScrollEdgeControlRow(
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme
                             .onSurface,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(UiBreathing.ScrollPillArrowDp.dp)
                     )
                 }
             }

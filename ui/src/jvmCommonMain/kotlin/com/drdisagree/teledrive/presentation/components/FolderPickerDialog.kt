@@ -227,27 +227,35 @@ fun FolderPickerDialog(
                                     .keyboardCollectionItem(keyboard, index)
                                     .fillMaxWidth()
                                     .clickable(role = Role.Button) { path = path + folder.id }
-                                    .padding(vertical = 10.dp),
+                                    // vc280 Note 86: breathing picker row
+                                    // (52 dp icon box + 12 dp vertical).
+                                    .padding(vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
-                                    modifier = Modifier.size(44.dp),
+                                    modifier = Modifier.size(
+                                        UiBreathing.FolderPickerIconBoxDp.dp
+                                    ),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Folder,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(
+                                            UiBreathing.FolderPickerIconDp.dp
+                                        )
                                     )
                                     NumberPillOverlay(
                                         number = index + 1,
                                         kindLabel = "Folder",
-                                        tileDp = 44f,
+                                        tileDp = UiBreathing
+                                            .FolderPickerIconBoxDp.toFloat(),
                                         realThumbnail = true,
                                         placeholderNumberOnly = false
                                     )
                                 }
-                                Spacer(Modifier.width(12.dp))
+                                Spacer(Modifier.width(14.dp))
                                 Text(
                                     text = folder.name,
                                     style = MaterialTheme.typography.bodyLarge,
@@ -323,13 +331,14 @@ fun FolderPickerDialog(
     }
 }
 /**
- * Picker sheet height: breadcrumb + one 64 dp row per folder,
+ * Picker sheet height: breadcrumb + one 76 dp row per folder
+ * (vc280 Note 86 breathing row: 52 dp icon box + 12 dp padding),
  * capped at 560 dp (the list then scrolls and fills the whole
  * section), floored so the empty state still reads as a sheet.
  * [extraDp] covers fixed rows a picker variant adds (quick
  * chips, path line, SAF button). Pure, pinned by tests.
  */
 fun folderPickerColumnHeightDp(childCount: Int, extraDp: Float = 36f): Float {
-    val rows = childCount.coerceAtLeast(0) * 64f
+    val rows = childCount.coerceAtLeast(0) * 76f
     return (extraDp + rows).coerceIn(160f, 560f)
 }

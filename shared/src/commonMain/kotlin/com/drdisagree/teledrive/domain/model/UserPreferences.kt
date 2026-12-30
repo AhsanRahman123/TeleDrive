@@ -53,8 +53,15 @@ data class UserPreferences(
     /** vc233: the Gallery header stack (tabs/search/chips/advanced filters)
      * is put away by his tap on the strip under it and stays away — across
      * leaving/returning to Gallery and app restarts — until he taps the
-     * strip again. Scrolling never changes it. Default: header shown. */
-    val galleryHeaderCollapsed: Boolean = false,
+     * strip again. Scrolling never changes it.
+     * vc280 Note 86: default is now collapsed (filters put away, list
+     * first); see migrateGalleryHeaderDefaultOnce for stored values. */
+    val galleryHeaderCollapsed: Boolean = true,
+    /** vc280 Note 86: one-time collapse of the stored pre-vc280 default
+     * (false, written by any earlier settings save). Once true, the
+     * strip tap is his again and is never forced collapsed a second
+     * time. */
+    val galleryHeaderDefaultMigrationDone: Boolean = false,
     val layoutDensity: LayoutDensity = LayoutDensity.COMFORTABLE,
     /** vc277 (Notes 25/81/82): hidden/system folders are not listed by
      * default; his Show-hidden toggle is respected once he sets it. */

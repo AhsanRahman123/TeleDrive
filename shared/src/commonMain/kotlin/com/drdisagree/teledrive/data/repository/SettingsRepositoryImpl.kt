@@ -12,6 +12,7 @@ import com.drdisagree.teledrive.domain.model.AudioGalleryMode
 import com.drdisagree.teledrive.domain.model.AppLanguage
 import com.drdisagree.teledrive.domain.model.UserPreferences
 import com.drdisagree.teledrive.domain.model.migrateCacheLimitOnce
+import com.drdisagree.teledrive.domain.model.migrateGalleryHeaderDefaultOnce
 import com.drdisagree.teledrive.domain.model.migrateShowHiddenDefaultOnce
 import com.drdisagree.teledrive.domain.model.PdfEngine
 import com.drdisagree.teledrive.domain.model.PlayerBackingStrength
@@ -94,7 +95,12 @@ class SettingsRepositoryImpl(
         // vc277: same read-side pattern for the show-hidden default —
         // a stored pre-vc277 true reads as off until the next write
         // persists the migration flag; his toggle then wins forever.
-        return migrateShowHiddenDefaultOnce(migrateCacheLimitOnce(UserPreferences(
+        // vc280 Note 86: same read-side pattern for the Gallery header
+        // default — a stored pre-vc280 false (expanded) reads as
+        // collapsed until the next write persists the migration flag;
+        // his strip tap then wins forever.
+        return migrateGalleryHeaderDefaultOnce(
+            migrateShowHiddenDefaultOnce(migrateCacheLimitOnce(UserPreferences(
             onboardingComplete = this[PreferenceKeys.ONBOARDING_COMPLETE]
                 ?: defaults.onboardingComplete,
             storageChatId = this[PreferenceKeys.STORAGE_CHAT_ID],
@@ -152,6 +158,9 @@ class SettingsRepositoryImpl(
             albumGridSize = this[PreferenceKeys.ALBUM_GRID_SIZE] ?: defaults.albumGridSize,
             galleryHeaderCollapsed = this[PreferenceKeys.GALLERY_HEADER_COLLAPSED]
                 ?: defaults.galleryHeaderCollapsed,
+            galleryHeaderDefaultMigrationDone =
+                this[PreferenceKeys.GALLERY_HEADER_DEFAULT_MIGRATION_DONE]
+                    ?: defaults.galleryHeaderDefaultMigrationDone,
             layoutDensity = enumOrDefault(
                 this[PreferenceKeys.LAYOUT_DENSITY],
                 defaults.layoutDensity
@@ -333,7 +342,7 @@ class SettingsRepositoryImpl(
             allowMeteredTransfers = this[PreferenceKeys.ALLOW_METERED_TRANSFERS]
                 ?: defaults.allowMeteredTransfers,
             debugLogging = this[PreferenceKeys.DEBUG_LOGGING] ?: defaults.debugLogging
-        )).preferences)
+        )).preferences))
     }
 
     private fun androidx.datastore.preferences.core.MutablePreferences.write(prefs: UserPreferences) {
@@ -374,6 +383,8 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.GRID_SIZE] = prefs.gridSize
         this[PreferenceKeys.ALBUM_GRID_SIZE] = prefs.albumGridSize
         this[PreferenceKeys.GALLERY_HEADER_COLLAPSED] = prefs.galleryHeaderCollapsed
+        this[PreferenceKeys.GALLERY_HEADER_DEFAULT_MIGRATION_DONE] =
+            prefs.galleryHeaderDefaultMigrationDone
         this[PreferenceKeys.LAYOUT_DENSITY] = prefs.layoutDensity.name
         this[PreferenceKeys.SHOW_HIDDEN_FILES] = prefs.showHiddenFiles
         this[PreferenceKeys.SHOW_HIDDEN_DEFAULT_MIGRATION_DONE] =

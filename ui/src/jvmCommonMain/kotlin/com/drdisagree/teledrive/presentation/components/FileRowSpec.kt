@@ -14,14 +14,18 @@ package com.drdisagree.teledrive.presentation.components
  * single source both row composables read, and FileRowSpecTest pins them
  * apart so the collapse cannot silently recur.
  *
- * [List] is the recovered compact spec: the values FileListItem's plain
- * (non-prominent) branch carried before 2e362dfd — 48 dp thumbnail /
- * 8 dp vertical padding / 14 dp spacer / bodyLarge title / bodySmall
- * subtitle — with the thumbnail at 56 dp, the size vc184 P7 deliberately
- * set for that same branch ("Files LIST (48->56)"). It is also the spec
- * Gallery, Search and Collection rows still render with today.
+ * [List] was the recovered compact spec (56 dp thumbnail / 8 dp
+ * vertical padding). vc280 Note 86: Pranto put the original TeleDrive
+ * beside ours and ours read compact and cluttered, so the comfortable
+ * List spec is now original-class or roomier — 64 dp thumbnail /
+ * 16 dp side padding / 12 dp vertical padding / 16 dp spacer. The
+ * Compact density setting keeps its own tighter values in the row
+ * composables and is not this spec. Gallery, Search, Recent and
+ * Collection rows render with this same spec.
  *
- * [Details] is the current spacious FileDetailsItem rendering, unchanged.
+ * [Details] stays the roomiest variant (80 dp thumbnail) with the
+ * same breathing padding; the variants differ by thumbnail and title
+ * size, never by squeezing List's air back out.
  */
 data class FileRowSpec(
     val thumbnailDp: Int,
@@ -35,16 +39,16 @@ data class FileRowSpec(
 
 object FileRowSpecs {
     val List = FileRowSpec(
-        thumbnailDp = 56,
-        horizontalPaddingDp = 12,
-        verticalPaddingDp = 8,
-        thumbnailSpacerDp = 14
+        thumbnailDp = 64,
+        horizontalPaddingDp = 16,
+        verticalPaddingDp = 12,
+        thumbnailSpacerDp = 16
     )
 
     val Details = FileRowSpec(
         thumbnailDp = 80,
-        horizontalPaddingDp = 12,
-        verticalPaddingDp = 10,
+        horizontalPaddingDp = 16,
+        verticalPaddingDp = 12,
         thumbnailSpacerDp = 16
     )
 }

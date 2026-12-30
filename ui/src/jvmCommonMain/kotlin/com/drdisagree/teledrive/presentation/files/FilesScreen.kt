@@ -34,7 +34,6 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -173,7 +172,12 @@ import com.drdisagree.teledrive.presentation.components.FileInfoSheet
 import com.drdisagree.teledrive.presentation.components.FileListItem
 import com.drdisagree.teledrive.presentation.components.FileDetailsItem
 import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
+import com.drdisagree.teledrive.presentation.components.AnimatedFilterBar
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
+import com.drdisagree.teledrive.presentation.components.FiltersStrip
+import com.drdisagree.teledrive.presentation.components.SlimFilterChip
+import com.drdisagree.teledrive.presentation.components.UiBreathing
+import com.drdisagree.teledrive.presentation.components.rememberFiltersCollapsed
 import com.drdisagree.teledrive.presentation.components.FolderGridItem
 import com.drdisagree.teledrive.presentation.components.FolderInfoSheet
 import com.drdisagree.teledrive.presentation.components.FolderPickerDialog
@@ -1384,71 +1388,60 @@ fun FilesScreen(
                             )
                         }
                     }
-                    // vc235 item 17: kind filter chips with counts, behind a
-                    // manual Hide/Show strip (vc233 pattern, never auto-hide).
-                    var showKindChips by remember(state.folderId) { mutableStateOf(true) }
-                    Row(
-                        modifier = Modifier.fillMaxWidth()
-                            .padding(horizontal = space.md),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(onClick = { showKindChips = !showKindChips }) {
-                            Text(if (showKindChips) "Hide filters" else "Show filters")
+                    // vc280 Note 86: kind filter chips with counts open
+                    // collapsed by default (the list gets the screen
+                    // first) and remember his choice for Files across
+                    // folders and restarts. Collapsed, the strip still
+                    // names the active kind so a narrowed list never
+                    // looks unfiltered.
+                    var kindFiltersCollapsed by rememberFiltersCollapsed("files")
+                    FiltersStrip(
+                        collapsed = kindFiltersCollapsed,
+                        onToggle = {
+                            kindFiltersCollapsed = !kindFiltersCollapsed
+                        },
+                        activeLabel = state.kindFilter?.let {
+                            "${it.label} · ${files.itemCount}"
                         }
-                        if (state.kindFilter != null) {
-                            Text(
-                                text = "${state.kindFilter?.label} · ${files.itemCount}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    if (showKindChips) {
+                    )
+                    AnimatedFilterBar(collapsed = kindFiltersCollapsed) {
                         Row(
                             modifier = Modifier.fillMaxWidth()
                                 .horizontalScroll(rememberScrollState())
                                 .padding(horizontal = space.md, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            FilterChip(
+                            SlimFilterChip(
                                 selected = state.kindFilter == null,
                                 onClick = { viewModel.setKindFilter(null) },
-                                label = {
-                                    Text(
-                                        when {
-                                            state.kindTotal <= 0 -> "All"
-                                            state.includeSubfolders ->
-                                                "All ${state.kindTotal} incl. subfolders"
-                                            else -> "All ${state.kindTotal}"
-                                        }
-                                    )
+                                label = when {
+                                    state.kindTotal <= 0 -> "All"
+                                    state.includeSubfolders ->
+                                        "All ${state.kindTotal} incl. subfolders"
+                                    else -> "All ${state.kindTotal}"
                                 }
                             )
                             state.kindCounts.forEach { (kind, count) ->
-                                FilterChip(
+                                SlimFilterChip(
                                     selected = state.kindFilter == kind,
                                     onClick = {
                                         viewModel.setKindFilter(
                                             if (state.kindFilter == kind) null else kind
                                         )
                                     },
-                                    label = { Text("${kind.pluralLabel} $count") }
+                                    label = "${kind.pluralLabel} $count"
                                 )
                             }
-                            FilterChip(
+                            SlimFilterChip(
                                 selected = state.includeSubfolders,
                                 onClick = {
                                     viewModel.setIncludeSubfolders(!state.includeSubfolders)
                                 },
-                                label = {
-                                    Text(
-                                        if (state.includeSubfolders) {
-                                            "Including subfolders"
-                                        } else {
-                                            "This folder"
-                                        }
-                                    )
+                                label = if (state.includeSubfolders) {
+                                    "Including subfolders"
+                                } else {
+                                    "This folder"
                                 }
                             )
                         }
@@ -2053,22 +2046,31 @@ private fun FilesContent(
         // the bubble dock clearance, so the last row can always scroll
         // fully clear of every floating element.
         contentPadding = padding.add(
-            horizontal = 12.dp,
-            // vc209 ITEM 9: the scroll edge pill (DesktopScrollEdgeControls
-            // at the call site below) is anchored TopEnd over this list —
-            // vc208's F2 cleared the BOTTOM floating stack but missed this
-            // top one, so the first row rested under the pill and the pill
-            // sat on its filename text (Pranto's vc208 screenshot). The
-            // named top clearance below is measured from the pill's own
-            // footprint in code; see FILES_SCROLL_PILL_TOP_CLEARANCE.
-            top = FILES_SCROLL_PILL_TOP_CLEARANCE,
+            // vc280 Note 86: rows carry 16 dp side padding now, so the
+            // list inset drops to 8 dp in list/details (24 dp total,
+            // original class); grid tiles keep their 12 dp inset.
+            horizontal = if (state.viewMode == ViewMode.GRID) 12.dp else 8.dp,
+            // vc280 Note 86: top clearance derives from the small
+            // scroll pill's visual footprint (UiBreathing) — first
+            // row rests clear of the pill without the old 64 dp gap.
+            top = UiBreathing.scrollPillTopClearanceDp().dp,
+            // vc280 Note 86: reserve only what actually floats — the
+            // FAB zone when no bubble is docked, the bubble dock
+            // clearance when it is. The passed padding already carries
+            // the bottom-nav inset, so the last row always scrolls
+            // fully clear of FAB + nav without a 168 dp dead tail.
             bottom = maxOf(
-                FILES_FLOATING_LAYER_CLEARANCE,
+                UiBreathing.FabZoneDp.dp,
                 transferBubbleDockClearanceNow()
             )
         ),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        // vc280 Note 86: grid tiles keep 10 dp gutters; list/details
+        // rows already carry 12 dp vertical padding, so 4 dp between
+        // rows is the breathing gap (34 dp of air was double-counting).
+        verticalArrangement = Arrangement.spacedBy(
+            if (state.viewMode == ViewMode.GRID) 10.dp else 4.dp
+        )
     ) {
         items(
             count = state.folders.size,
@@ -2461,32 +2463,6 @@ private const val ROOT_KEY = "__root__"
 
 private const val FAB_SCROLL_THRESHOLD = 6f
 
-/**
- * vc208 F2: bottom content padding added under the Files list so its last
- * row scrolls clear of the whole floating stack. vc238 slice E: the
- * tallest member is now the transfer bubble at its default dock — its top
- * floats 252 dp above the window bottom; the padding passed in already
- * carries the 88 dp nav-pill inset, so 168 dp here (the bubble dock
- * clearance, TransferBubbleDockClearance) clears bubble, strip, FAB and
- * pill alike. The old 160 dp stopped 4 dp short of the bubble's top edge.
- */
-private val FILES_FLOATING_LAYER_CLEARANCE = 168.dp
-
-/**
- * vc209 ITEM 9: top content padding for the Files list so its first row
- * rests fully clear of the scroll edge pill. The pill
- * (DesktopScrollEdgeControls) is anchored Alignment.TopEnd over the list
- * with padding(top = 8.dp, end = 14.dp); its footprint, measured from
- * ScrollEdgeControlRow's code, is two default Material 3 IconButtons side
- * by side at Arrangement.spacedBy(0.dp) — 48 dp tall (96 dp wide). Its
- * bottom edge therefore floats 8 + 48 = 56 dp below the list's top edge;
- * 64 dp clears it with the same 8 dp of air the pill's own top offset
- * uses. (The pill is NOT bottom-anchored, so F2's bottom clearance could
- * never cover it — this is the top-extreme twin of that fix: like bottom
- * content padding, top content padding guarantees clearance at the
- * list's resting top position.) The pill itself is not moved or resized.
- */
-private val FILES_SCROLL_PILL_TOP_CLEARANCE = 64.dp
 
 
 /** Draws over the item, since both item shapes paint their own background. */
