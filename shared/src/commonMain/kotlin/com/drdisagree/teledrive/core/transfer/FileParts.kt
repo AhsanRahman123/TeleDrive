@@ -60,12 +60,19 @@ object FileParts {
 
     fun asFirstPart(
         manifest: RemoteFileManifest,
-        partCount: Int = countFor(manifest.sizeBytes)
+        partCount: Int = countFor(
+            manifest.sizeBytes, partSizeFor(manifest.sizeBytes)
+        ),
+        // vc282: recorded first-part size wins; legacy splits
+        // are 512 MiB, parallel splits 32 MiB — never recompute
+        // a recorded slice from the current default.
+        recordedPartSize: Long? = null
     ): RemoteFileManifest = manifest.copy(
         version = RemoteFileManifest.PART_VERSION,
         partCount = partCount,
         partIndex = 0,
-        partOffset = offsetOf(0),
-        partSize = sizeOf(0, manifest.sizeBytes)
+        partOffset = 0L,
+        partSize = recordedPartSize
+            ?: sizeOf(0, manifest.sizeBytes, partSizeFor(manifest.sizeBytes))
     )
 }

@@ -890,7 +890,14 @@ class SyncRepositoryImpl(
         } else if (manifest != null && damagedSplitCount != null &&
             manifest.fileId !in known.firstPartStored
         ) {
-            recordPart(document, FileParts.asFirstPart(manifest, damagedSplitCount))
+            recordPart(
+                document,
+                FileParts.asFirstPart(
+                    manifest, damagedSplitCount,
+                    recordedPartSize = document.sizeBytes
+                        .takeIf { it in 1 until manifest.sizeBytes }
+                )
+            )
         }
         val queueCaptionRepair = manifest != null && damagedSplitCount != null &&
                 existing?.pendingPublish != true && captionRepairsQueued.add(manifest.fileId)

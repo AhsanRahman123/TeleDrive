@@ -1194,8 +1194,18 @@ class FileRepositoryImpl(
                 version = RemoteFileManifest.PART_VERSION,
                 partCount = candidate.partTotal,
                 partIndex = index,
-                partOffset = FileParts.offsetOf(index),
-                partSize = FileParts.sizeOf(index, candidate.copy.sizeBytes),
+                // vc282: recorded source slice wins over any
+                // recomputed default part size.
+                partOffset = candidate.sourceParts.getOrNull(index)
+                    ?.plainOffset ?: FileParts.offsetOf(
+                        index,
+                        FileParts.partSizeFor(candidate.copy.sizeBytes)
+                    ),
+                partSize = candidate.sourceParts.getOrNull(index)
+                    ?.plainSize ?: FileParts.sizeOf(
+                        index, candidate.copy.sizeBytes,
+                        FileParts.partSizeFor(candidate.copy.sizeBytes)
+                    ),
                 partHash = candidate.sourceParts.getOrNull(index)?.plainHash
             )
         }

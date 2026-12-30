@@ -85,7 +85,11 @@ class FileManifestPublisher(
         )
         val partCount = maxOf(filePartDao.countOf(entity.id), entity.partCount)
         return if (partCount > 1) {
-            FileParts.asFirstPart(fileManifest, partCount)
+            FileParts.asFirstPart(
+                fileManifest, partCount,
+                recordedPartSize = filePartDao.partsOf(entity.id)
+                    .firstOrNull { it.partIndex == 0 }?.plainSize
+            )
         } else {
             fileManifest
         }
