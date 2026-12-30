@@ -127,11 +127,11 @@ class Vc276SourceTest {
         assertTrue(tdlib.contains("registerNetworkCallback"))
     }
 
-    // Guardian defect 2: the network callback must not churn
-    // SetNetworkType/reconnect on every capability change
-    // mid-upload. It declares only when the computed type
-    // (WiFi/mobile/other/none) actually changed since the
-    // last declaration; start still declares once.
+    // Guardian defect 2 + vc281: the network callback must
+    // not churn SetNetworkType/reconnect on capability
+    // change mid-upload, and start no longer force-
+    // declares either — seeded silent, available/lost
+    // only, 10 s settle (upstream watcher shape).
     @Test
     fun guardianNetworkCallbackDeclaresOnlyOnTypeChange() {
         val tdlib = main("core/telegram/TdLibTelegramClient.kt")
@@ -149,12 +149,14 @@ class Vc276SourceTest {
             "network callback still reconnects unconditionally",
             callback.contains("reconnect()")
         )
-        // Start (parameters ready) still declares once, and
-        // that is the only unconditional reconnect launch.
+        // vc281: no unconditional reconnect launch at all;
+        // parameters-ready seeds silently instead.
         assertEquals(
-            1,
+            0,
             tdlib.split("scope.launch { reconnect() }").size - 1
         )
+        assertTrue(tdlib.contains("seedNetworkDeclaration"))
+        assertFalse(callback.contains("onCapabilitiesChanged"))
     }
 
     // T4: opening Transfers / changing concurrency must not

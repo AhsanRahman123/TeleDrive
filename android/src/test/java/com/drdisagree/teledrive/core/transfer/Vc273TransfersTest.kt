@@ -383,7 +383,7 @@ class Vc273TransfersTest {
     // ------------------------------------------------------------ tests
 
     @Test
-    fun `timed mixed batch - small files finish while big runs, max 6 parallel, next starts on finish`() =
+    fun `timed mixed batch - one outgoing at a time vc281, next starts on finish`() =
         runBlocking {
             val dao = FakeTransferDao()
             val fileDao = UploadFileDao()
@@ -400,33 +400,29 @@ class Vc273TransfersTest {
             )
             val elapsed = System.currentTimeMillis() - startedAt
 
-            // All eight completed; the batch took about the big
-            // file's time, not big + seven smalls in a lane.
+            // vc281 (upstream Android): one outgoing claimed
+            // at a time, so the batch is serial — big plus
+            // seven smalls in one lane, each starting the
+            // moment the previous finishes. All eight
+            // completed, none starved or stranded.
             for (id in listOf("big") + (1..7).map { "small$it" }) {
                 assertEquals(
                     TransferState.COMPLETED, dao.byId("t-$id")!!.state
                 )
             }
-            assertTrue("elapsed ${elapsed}ms", elapsed < 4_500)
-            // Truly parallel up to his max, never above it.
-            assertTrue(
-                "max in flight ${telegram.maxInFlight.get()}",
-                telegram.maxInFlight.get() in 2..6
-            )
-            // Small files were not starved behind the big one.
-            assertTrue(
-                "finishes ${telegram.finishes}",
-                telegram.finishes.indexOf("small1.bin") <
-                    telegram.finishes.indexOf("big.bin")
-            )
-            // First six starts are the queue head, in order.
+            assertTrue("elapsed ${elapsed}ms", elapsed < 6_500)
+            // Exactly one outgoing in flight at any moment,
+            // even at user max 6 (downloads use other slots).
             assertEquals(
-                listOf(
-                    "big.bin", "small1.bin", "small2.bin",
-                    "small3.bin", "small4.bin", "small5.bin"
-                ),
-                telegram.starts.take(6)
+                "max in flight ${telegram.maxInFlight.get()}",
+                1, telegram.maxInFlight.get()
             )
+            // Queue order is honoured start to finish.
+            assertEquals(
+                listOf("big.bin") + (1..7).map { "small$it.bin" },
+                telegram.starts
+            )
+            assertEquals(telegram.starts, telegram.finishes)
             Unit
         }
 
