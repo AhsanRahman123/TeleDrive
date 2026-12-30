@@ -212,7 +212,7 @@ class Vc276SourceTest {
         assertTrue(executor.contains("UPLOAD_FIRST_BYTE"))
         assertTrue(
             executor.contains(
-                "val hashUpFront = uploadSize <= EAGER_HASH_LIMIT"
+                "val hashUpFront = uploadSize <= PRE_UPLOAD_HASH_LIMIT"
             )
         )
         assertFalse(executor.contains("THUMBNAIL_WAIT_MS = 3_000L"))

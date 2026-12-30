@@ -132,7 +132,7 @@ class TransferQueueControlsTest {
                         bytes += 100_000
                         emit(TelegramDownloadEvent.Progress(bytes, 40_000_000))
                     }
-                    emit(TelegramDownloadEvent.Completed(h.payloadFile().absolutePath, 1000))
+                    emit(TelegramDownloadEvent.Completed(h.payloadFile(40_000_000).absolutePath, 40_000_000))
                 }
             } else {
                 flow { delay(60_000) }
@@ -386,7 +386,7 @@ class TransferQueueControlsTest {
             h.telegram.script = { _ ->
                 flow {
                     emit(TelegramDownloadEvent.Progress(5_000, 10_000))
-                    emit(TelegramDownloadEvent.Completed(h.payloadFile().absolutePath, 1000))
+                    emit(TelegramDownloadEvent.Completed(h.payloadFile(10_000).absolutePath, 10_000))
                 }
             }
 
@@ -498,11 +498,24 @@ class TransferQueueControlsTest {
         val drainer: TransferQueueDrainer
         val scheduler: WorkerScheduler
         val repository: TransferRepositoryImpl
-        private val payload = File(workDir, "payload-${System.nanoTime()}").apply {
-            writeBytes(ByteArray(1000) { 7 })
-        }
+        // vc280: the executor verifies the written copy's size
+        // against the recorded size, so the fake payload carries
+        // the file's real byte count.
+        private val payloads = ConcurrentHashMap<Long, File>()
 
-        fun payloadFile(): File = payload
+        fun payloadFile(size: Long): File = payloads.computeIfAbsent(size) {
+            File(workDir, "payload-$size-${System.nanoTime()}").apply {
+                outputStream().use { out ->
+                    val chunk = ByteArray(64 * 1024) { 7 }
+                    var left = size
+                    while (left > 0) {
+                        val n = minOf(left, chunk.size.toLong()).toInt()
+                        out.write(chunk, 0, n)
+                        left -= n
+                    }
+                }
+            }
+        }
 
         init {
             val codec = ManifestCodec(StreamCrypto(), unused())
@@ -610,7 +623,13 @@ class TransferQueueControlsTest {
                 var bytes = 0L
                 while (true) {
                     if (telegram.completing) {
-                        emit(TelegramDownloadEvent.Completed(payload.absolutePath, 1000))
+                        val size = fileDao.files[remoteFileId.removePrefix("r-")]
+                            ?.sizeBytes ?: 10_000
+                        emit(
+                            TelegramDownloadEvent.Completed(
+                                payloadFile(size).absolutePath, size
+                            )
+                        )
                         return@flow
                     }
                     emit(TelegramDownloadEvent.Progress(bytes, 10_000))
