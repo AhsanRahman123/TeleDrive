@@ -62,6 +62,7 @@ import com.drdisagree.teledrive.domain.repository.StorageExplorerEntry
 import com.drdisagree.teledrive.domain.repository.StorageExplorerRepository
 import com.drdisagree.teledrive.domain.repository.StorageExplorerRoot
 import com.drdisagree.teledrive.domain.repository.StorageExplorerSnapshot
+import com.drdisagree.teledrive.domain.repository.honestClearMessage
 import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.platform.LocalFileSharer
@@ -813,20 +814,34 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                         scope.launch {
                             busy = true
                             try {
+                                // vc280 Note 50: before/after are the
+                                // same measured piles the page shows;
+                                // the message carries freed AND
+                                // remaining, never a bare "cleared".
+                                val beforeBytes = clearableCacheBytes + telegramDownloadBytes
                                 val paths = clearableCacheEntries.map { it.path }
-                                val result = if (paths.isEmpty()) null else repository.delete(paths)
+                                if (paths.isNotEmpty()) repository.delete(paths)
                                 val cleared = repository.clearTelegramDownloads()
-                                message = buildString {
-                                    if (result != null) {
-                                        append("Removed " + result.deletedFiles + " cache files · " +
-                                            Formatters.bytes(result.deletedBytes) + " freed. ")
-                                    }
-                                    append(if (cleared) "Telegram downloaded cache cleared."
-                                        else "Telegram cache could not be cleared.")
-                                }
                                 selectedPaths = emptySet()
                                 loading = true
-                                snapshotState = repository.scan()
+                                val after = repository.scan()
+                                snapshotState = after
+                                val afterBytes = after.entries
+                                    .filter {
+                                        !it.isDirectory &&
+                                            ((it.canDelete && it.category == CATEGORY_CACHE) ||
+                                                it.category == CATEGORY_TELEGRAM_DOWNLOADS)
+                                    }
+                                    .sumOf { it.sizeBytes }
+                                message = honestClearMessage(
+                                    label = "Downloaded cache",
+                                    freedBytes = (beforeBytes - afterBytes)
+                                        .coerceAtLeast(0L),
+                                    remainingBytes = afterBytes,
+                                    skippedReason = if (cleared) null else
+                                        "Telegram could not clear its downloaded copies.",
+                                    formatBytes = Formatters::bytes
+                                )
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {

@@ -295,10 +295,10 @@ class TrashRepositoryImpl(
         secureFileDeleter.delete(file)
     }
 
-    override suspend fun emptyTrash(): AppResult<Unit> =
+    override suspend fun emptyTrash(): AppResult<Int> =
         guardTrashAction("empty trash") { emptyTrashGuarded() }
 
-    private suspend fun emptyTrashGuarded(): AppResult<Unit> {
+    private suspend fun emptyTrashGuarded(): AppResult<Int> {
         val chatId = activeChannel.id()
         val files = fileDao.trashInChat(chatId)
         SafeLog.d(TAG, "Emptying trash: ${files.size} files")
@@ -312,7 +312,7 @@ class TrashRepositoryImpl(
         recordDeleted(folders.map { it.id to it.chatId })
         folders.forEach { folderDao.delete(it.id) }
         if (folders.isNotEmpty()) markFolderStateDirty()
-        return AppResult.Success(Unit)
+        return AppResult.Success(files.size + folders.size)
     }
 
     override suspend fun clearExpired(days: Int): AppResult<Int> {

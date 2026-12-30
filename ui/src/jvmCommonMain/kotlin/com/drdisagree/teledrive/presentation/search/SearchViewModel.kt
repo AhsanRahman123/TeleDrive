@@ -12,6 +12,7 @@ import com.drdisagree.teledrive.presentation.common.batchEnqueueSummaryOrNull
 import com.drdisagree.teledrive.presentation.common.batchSkipReasonText
 import com.drdisagree.teledrive.presentation.common.batchSummaryMessage
 import com.drdisagree.teledrive.presentation.files.CutItems
+import com.drdisagree.teledrive.presentation.files.RenameTarget
 import com.drdisagree.teledrive.presentation.components.planCopyLinks
 import com.drdisagree.teledrive.presentation.components.planSelectionShare
 import com.drdisagree.teledrive.presentation.files.CopyLinksRequest
@@ -89,6 +90,14 @@ class SearchViewModel(
     private val routeCategory: FileCategory? = runCatching {
         savedStateHandle.toRoute<Route.Search>().category
     }.getOrNull()?.let { name -> FileCategory.entries.firstOrNull { it.name == name } }
+
+    /** vc280: folder scope from the route, seeded at construction. */
+    private val scopeFolderId: String? = runCatching {
+        savedStateHandle.toRoute<Route.Search>().searchFolderId
+    }.getOrNull()
+    private val scopeFolderName: String? = runCatching {
+        savedStateHandle.toRoute<Route.Search>().searchFolderName
+    }.getOrNull()
 
     private val query = MutableStateFlow("")
 
@@ -172,7 +181,7 @@ class SearchViewModel(
         // Search memory. Plain Search keeps vc235 item 20 exactly: the
         // search text survives force stop, written continuously
         // (debounced) as he types; clear stays two-way.
-        if (routeCategory == null) viewModelScope.launch {
+        if (routeCategory == null && scopeFolderId == null) viewModelScope.launch {
             val saved = BrowsingState.get(
                 (settingsRepository.preferences.firstOrNull()?.browsingState ?: ""), "search.query"
             )
@@ -200,29 +209,35 @@ class SearchViewModel(
      * search and clears the flag at once.
      */
     private fun markSearchPending() {
-        val f = filters.value
-        val active = query.value.isNotBlank() || f.category != null ||
-            f.backedUpOnly || f.notBackedUpOnly || f.minSizeMb != null ||
-            f.fileType != null
-        searching.update { active }
+        searching.update { searchIsActive(query.value, filters.value) }
     }
+
+    /**
+     * vc280 Note 65 false-empty fix: files and folders for one query
+     * land together. Before, they were two flows and [searching]
+     * cleared when the FILE flow emitted — a folder-only match (or
+     * a slow folder query) painted "No results" over results that
+     * existed. combine() waits for both first emissions of the
+     * current query before anything is shown as settled.
+     */
+    private data class SearchOutcome(
+        val files: List<com.drdisagree.teledrive.domain.model.DriveFile>,
+        val truncated: Boolean,
+        val folders: List<com.drdisagree.teledrive.domain.model.DriveFolder>
+    )
 
     private val results = combine(
         query.debounce(250.milliseconds).distinctUntilChanged(),
         filters
     ) { text, filterValues -> text to filterValues }
         .flatMapLatest { (text, filterValues) ->
-            if (text.isBlank() && filterValues.category == null &&
-                !filterValues.backedUpOnly && !filterValues.notBackedUpOnly &&
-                filterValues.minSizeMb == null
-            ) {
-                flowOf(emptyList<com.drdisagree.teledrive.domain.model.DriveFile>() to false)
+            if (!searchIsActive(text, filterValues)) {
+                flowOf(SearchOutcome(emptyList(), false, emptyList()))
             } else {
                 searching.update { true }
-                fileRepository.observeFiles(
-                    searchFileQuerySpec(text, filterValues)
+                val fileFlow = fileRepository.observeFiles(
+                    searchFileQuerySpec(text, filterValues, scopeFolderId)
                 ).map { list ->
-                    searching.update { false }
                     // vc205 (report 84 note 2): the discovered type
                     // filter applies BEFORE the result cap, by the
                     // same label the files show (fileMatchesType), so
@@ -232,6 +247,39 @@ class SearchViewModel(
                         list.filter { fileMatchesType(it, type) }
                     } ?: list
                     typed.take(SEARCH_RESULT_LIMIT) to (typed.size > SEARCH_RESULT_LIMIT)
+                }
+                val fileOnlyFilterActive = filterValues.category != null ||
+                        filterValues.backedUpOnly ||
+                        filterValues.notBackedUpOnly ||
+                        filterValues.minSizeMb != null ||
+                        filterValues.fileType != null
+                val folderFlow = if (text.isBlank() || fileOnlyFilterActive) {
+                    flowOf(emptyList())
+                } else {
+                    val matched = fileRepository.searchFolders(
+                        text,
+                        showHidden = true,
+                        showArchived = true,
+                        allDrives = scopeFolderId == null,
+                        sortField = filterValues.sortField,
+                        sortDirection = filterValues.sortDirection
+                    )
+                    if (scopeFolderId == null) {
+                        matched
+                    } else {
+                        // vc280: scoped folder results are the open
+                        // folder's matching subfolders only.
+                        combine(matched, fileRepository.observeAllFolders()) { folders, all ->
+                            val parentById = all.associate { it.id to it.parentId }
+                            folders.filter {
+                                folderInSearchScope(it.id, scopeFolderId, parentById)
+                            }
+                        }
+                    }
+                }
+                combine(fileFlow, folderFlow) { filePair, folderList ->
+                    searching.update { false }
+                    SearchOutcome(filePair.first, filePair.second, folderList)
                 }
             }
         }
@@ -254,7 +302,7 @@ class SearchViewModel(
                 flowOf(emptyList())
             } else {
                 fileRepository.observeFiles(
-                    searchFileQuerySpec(text, filterValues)
+                    searchFileQuerySpec(text, filterValues, scopeFolderId)
                 ).map { list -> fileTypeCounts(list) }
             }
         }
@@ -262,45 +310,22 @@ class SearchViewModel(
         // gate search results (it re-runs the whole section query).
         .onStart { emit(emptyList()) }
 
-    private val folderResults = combine(
-        query.debounce(250.milliseconds).distinctUntilChanged(),
-        filters
-    ) { text, filterValues -> text to filterValues }
-        .flatMapLatest { (text, filterValues) ->
-            val fileOnlyFilterActive = filterValues.category != null ||
-                    filterValues.backedUpOnly ||
-                    filterValues.notBackedUpOnly ||
-                    filterValues.minSizeMb != null ||
-                    filterValues.fileType != null
-            if (text.isBlank() || fileOnlyFilterActive) {
-                flowOf(emptyList())
-            } else {
-                fileRepository.searchFolders(
-                    text,
-                    showHidden = true,
-                    showArchived = true,
-                    allDrives = true,
-                    sortField = filterValues.sortField,
-                    sortDirection = filterValues.sortDirection
-                )
-            }
-        }
-
     private val base: Flow<SearchUiState> = combine(
         query,
         filters,
         results,
-        searching,
-        folderResults
-    ) { text, filterValues, resultPair, isSearching, folderList ->
+        searching
+    ) { text, filterValues, outcome, isSearching ->
         SearchUiState(
             query = text,
             filters = filterValues,
-            results = resultPair.first,
-            resultsTruncated = resultPair.second,
-            folders = folderList,
+            results = outcome.files,
+            resultsTruncated = outcome.truncated,
+            folders = outcome.folders,
             searching = isSearching,
-            searched = text.isNotBlank() || filterValues != SearchFilters()
+            searched = searchIsActive(text, filterValues),
+            scopeFolderId = scopeFolderId,
+            scopeFolderName = scopeFolderName
         )
     }.combine(availableTypes) { state, types -> state.copy(fileTypes = types) }
 
@@ -422,10 +447,51 @@ class SearchViewModel(
         }
     }
 
-    fun favoriteSelected() {
+    fun favoriteSelected(favorite: Boolean = true) {
         val ids = uiState.value.selection.toList()
         clearSelection()
-        viewModelScope.launch { fileRepository.setFilesFavorite(ids, true) }
+        viewModelScope.launch { fileRepository.setFilesFavorite(ids, favorite) }
+    }
+
+    /** vc280 full actions: hide/archive from search, same as Files. */
+    fun hideSelected(hidden: Boolean) {
+        val ids = uiState.value.selection.toList()
+        clearSelection()
+        viewModelScope.launch {
+            if (ids.isNotEmpty()) fileRepository.setFilesHidden(ids, hidden)
+        }
+    }
+
+    fun archiveSelected(archived: Boolean) {
+        val ids = uiState.value.selection.toList()
+        clearSelection()
+        viewModelScope.launch {
+            if (ids.isNotEmpty()) fileRepository.setFilesArchived(ids, archived)
+        }
+    }
+
+    /** vc280 full actions: rename the single selected result. */
+    private val _renameTarget = MutableStateFlow<RenameTarget?>(null)
+    val renameTarget: StateFlow<RenameTarget?> = _renameTarget.asStateFlow()
+
+    fun requestRenameSelected() {
+        val file = uiState.value.selectedFiles.singleOrNull() ?: return
+        _renameTarget.value = RenameTarget(file.id, file.name, isFolder = false)
+    }
+
+    fun dismissRename() {
+        _renameTarget.value = null
+    }
+
+    fun confirmRename(newName: String) {
+        val target = _renameTarget.value ?: return
+        _renameTarget.value = null
+        clearSelection()
+        viewModelScope.launch {
+            val result = fileRepository.renameFile(target.id, newName)
+            (result as? AppResult.Failure)
+                ?.let { _messages.tryEmit(it.error.toUiText()) }
+        }
     }
 
     fun setSelectedAvailableOffline(available: Boolean) {

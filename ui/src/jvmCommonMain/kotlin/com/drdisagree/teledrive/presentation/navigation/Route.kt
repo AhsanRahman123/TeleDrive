@@ -110,7 +110,17 @@ sealed interface Route {
      * name, or null for the plain unfiltered Search.
      */
     @Serializable
-    data class Search(val category: String? = null) : Route
+    data class Search(
+        val category: String? = null,
+        /**
+         * vc280: opened from inside a folder, search is scoped to
+         * that folder's subtree. Distinct key names so no other
+         * route parse on this entry can mistake it for its own
+         * folder argument (the vc265 GalleryAlbum lesson).
+         */
+        val searchFolderId: String? = null,
+        val searchFolderName: String? = null
+    ) : Route
 
     @Serializable
     data object Trash : Route

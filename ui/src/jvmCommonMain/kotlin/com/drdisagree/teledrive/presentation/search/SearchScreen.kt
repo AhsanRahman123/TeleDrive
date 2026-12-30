@@ -31,7 +31,13 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarOutline
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.outlined.Search
@@ -80,10 +86,9 @@ import com.drdisagree.teledrive.presentation.components.onDesktopContextClick
 import com.drdisagree.teledrive.presentation.components.FolderRow
 import com.drdisagree.teledrive.presentation.components.keyboardCollection
 import com.drdisagree.teledrive.presentation.components.keyboardCollectionItem
-import com.drdisagree.teledrive.presentation.components.LoadingState
+import com.drdisagree.teledrive.presentation.components.FileListSkeleton
+import com.drdisagree.teledrive.presentation.components.RenameDialog
 import com.drdisagree.teledrive.presentation.components.FileLoading
-import com.drdisagree.teledrive.presentation.components.FileLoadingState
-import com.drdisagree.teledrive.presentation.components.LoadingStage
 import com.drdisagree.teledrive.presentation.components.MenuAction
 import com.drdisagree.teledrive.presentation.components.SortMenu
 import com.drdisagree.teledrive.presentation.components.label
@@ -118,7 +123,12 @@ import com.drdisagree.teledrive.resources.common_move_trash
 import com.drdisagree.teledrive.resources.common_remove_from_offline
 import com.drdisagree.teledrive.resources.common_select
 import com.drdisagree.teledrive.resources.common_select_all
+import com.drdisagree.teledrive.resources.common_rename
+import com.drdisagree.teledrive.resources.common_rename_file
+import com.drdisagree.teledrive.resources.files_archive
+import com.drdisagree.teledrive.resources.files_hide
 import com.drdisagree.teledrive.resources.files_sort
+import com.drdisagree.teledrive.resources.preview_remove_favorites
 import com.drdisagree.teledrive.resources.search_open_folder
 import com.drdisagree.teledrive.resources.search_section_files
 import com.drdisagree.teledrive.resources.search_section_folders
@@ -182,6 +192,16 @@ fun SearchScreen(
     }
 
     AppBackHandler(enabled = selectionMode) { viewModel.clearSelection() }
+    val renameTarget by viewModel.renameTarget.collectAsStateWithLifecycle()
+    renameTarget?.let { target ->
+        RenameDialog(
+            title = stringResource(Res.string.common_rename_file),
+            initialValue = target.name,
+            confirmLabel = stringResource(Res.string.common_rename),
+            onConfirm = viewModel::confirmRename,
+            onDismiss = viewModel::dismissRename
+        )
+    }
     if (showProperties && state.selection.isNotEmpty()) {
         PropertiesDialog(
             fileIds = state.selection,
@@ -269,7 +289,13 @@ fun SearchScreen(
                         OutlinedTextField(
                             value = state.query,
                             onValueChange = viewModel::setQuery,
-                            placeholder = { Text(stringResource(Res.string.app_search_files)) },
+                            placeholder = {
+                                Text(
+                                    state.scopeFolderName
+                                        ?.let { "Search in $it" }
+                                        ?: stringResource(Res.string.app_search_files)
+                                )
+                            },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                             trailingIcon = {
@@ -438,26 +464,32 @@ fun SearchScreen(
                         onCut = { if (viewModel.hasSelection()) { viewModel.cutSelected(); true } else false }
                     )
             ) {
-                when {
-                state.searching -> FileLoading(
-                    state = FileLoadingState(
-                        stage = LoadingStage.SEARCHING,
-                        name = state.query.takeIf { it.isNotBlank() }
+                when (
+                    searchEmptyState(
+                        searching = state.searching,
+                        searched = state.searched,
+                        resultCount = state.results.size,
+                        folderCount = state.folders.size
                     )
-                )
-                !state.searched -> EmptyState(
+                ) {
+                // vc280 Notes 65/74: loading skeleton, never a
+                // false "No results" while the query still runs.
+                SearchEmptyState.LOADING -> FileListSkeleton()
+                SearchEmptyState.IDLE -> EmptyState(
                     icon = Icons.Outlined.Search,
-                    title = stringResource(Res.string.app_search_drive),
+                    title = state.scopeFolderName
+                        ?.let { "Search in $it" }
+                        ?: stringResource(Res.string.app_search_drive),
                     description = stringResource(Res.string.app_search_name_filter_type)
                 )
 
-                state.results.isEmpty() && state.folders.isEmpty() -> EmptyState(
+                SearchEmptyState.EMPTY -> EmptyState(
                     icon = Icons.Outlined.Search,
                     title = stringResource(Res.string.app_no_results),
                     description = stringResource(Res.string.app_nothing_matches_search)
                 )
 
-                else -> Box(modifier = Modifier.fillMaxSize()) {
+                SearchEmptyState.RESULTS -> Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
@@ -586,47 +618,61 @@ private fun SearchSelectionBar(
 ) {
     val selectedFile = state.selectedFiles.singleOrNull()
     val folderId = selectedFile?.folderId
-    val actions = buildList {
-        if (folderId != null && selectedFile?.isArchived != true) {
-            add(
-                MenuAction(
-                    label = stringResource(Res.string.search_open_folder),
-                    icon = Icons.Filled.FolderOpen
-                ) {
-                    viewModel.clearSelection()
-                    onOpenFolder(folderId, selectedFile?.id)
-                }
-            )
-        }
-        if (state.capabilities.canDownload) {
-            add(
-                MenuAction(
-                    label = stringResource(Res.string.common_download),
-                    icon = Icons.Filled.Download
-                ) { viewModel.downloadSelected() }
-            )
-        }
-        // vc235 item 1: Share + Copy link for any selection size.
-        add(
-            MenuAction(
+    // vc280: full file actions in search results, driven by the
+    // pure searchResultActions list so the menu can never quietly
+    // lose an action Files offers.
+    val actions = searchResultActions(
+        selectionCount = state.selection.size,
+        hasContainingFolder = folderId != null && selectedFile?.isArchived != true,
+        canDownload = state.capabilities.canDownload
+    ).map { action ->
+        when (action) {
+            SearchResultAction.OPEN_FOLDER -> MenuAction(
+                label = stringResource(Res.string.search_open_folder),
+                icon = Icons.Filled.FolderOpen
+            ) {
+                viewModel.clearSelection()
+                if (folderId != null) onOpenFolder(folderId, selectedFile?.id)
+            }
+            SearchResultAction.RENAME -> MenuAction(
+                label = stringResource(Res.string.common_rename),
+                icon = Icons.Filled.DriveFileRenameOutline
+            ) { viewModel.requestRenameSelected() }
+            SearchResultAction.COPY -> MenuAction(
+                label = "Copy",
+                icon = Icons.Filled.ContentCopy
+            ) { viewModel.copyToClipboardSelected() }
+            SearchResultAction.CUT -> MenuAction(
+                label = "Cut",
+                icon = Icons.Filled.ContentCut
+            ) { viewModel.cutSelected() }
+            SearchResultAction.DOWNLOAD -> MenuAction(
+                label = stringResource(Res.string.common_download),
+                icon = Icons.Filled.Download
+            ) { viewModel.downloadSelected() }
+            SearchResultAction.SHARE -> MenuAction(
                 label = stringResource(Res.string.common_share),
                 icon = Icons.Filled.Share
             ) { viewModel.shareSelected() }
-        )
-        add(
-            MenuAction(
+            SearchResultAction.COPY_LINK -> MenuAction(
                 label = stringResource(Res.string.common_copy_link),
                 icon = Icons.Filled.Link
             ) { onCopyLink() }
-        )
-        add(
-            MenuAction(
-                label = stringResource(Res.string.common_add_favorites),
-                icon = Icons.Filled.StarOutline
-            ) { viewModel.favoriteSelected() }
-        )
-        add(
-            MenuAction(
+            SearchResultAction.FAVORITE -> MenuAction(
+                label = stringResource(
+                    if (state.allSelectedFavorite) {
+                        Res.string.preview_remove_favorites
+                    } else {
+                        Res.string.common_add_favorites
+                    }
+                ),
+                icon = if (state.allSelectedFavorite) {
+                    Icons.Filled.Star
+                } else {
+                    Icons.Filled.StarOutline
+                }
+            ) { viewModel.favoriteSelected(!state.allSelectedFavorite) }
+            SearchResultAction.OFFLINE -> MenuAction(
                 label = stringResource(
                     if (state.allSelectedAvailableOffline) {
                         Res.string.common_remove_from_offline
@@ -636,21 +682,23 @@ private fun SearchSelectionBar(
                 ),
                 icon = Icons.Filled.OfflinePin
             ) { viewModel.setSelectedAvailableOffline(!state.allSelectedAvailableOffline) }
-        )
-        if (state.selection.isNotEmpty()) {
-            add(
-                MenuAction(
-                    label = "Properties",
-                    icon = Icons.Outlined.Info
-                ) { onProperties() }
-            )
-        }
-        add(
-            MenuAction(
+            SearchResultAction.HIDE -> MenuAction(
+                label = stringResource(Res.string.files_hide),
+                icon = Icons.Filled.VisibilityOff
+            ) { viewModel.hideSelected(true) }
+            SearchResultAction.ARCHIVE -> MenuAction(
+                label = stringResource(Res.string.files_archive),
+                icon = Icons.Filled.Archive
+            ) { viewModel.archiveSelected(true) }
+            SearchResultAction.PROPERTIES -> MenuAction(
+                label = "Properties",
+                icon = Icons.Outlined.Info
+            ) { onProperties() }
+            SearchResultAction.TRASH -> MenuAction(
                 label = stringResource(Res.string.common_move_trash),
                 icon = Icons.Filled.DeleteOutline
             ) { viewModel.trashSelected() }
-        )
+        }
     }
 
     TopAppBar(
@@ -708,3 +756,6 @@ private fun SearchSectionHeader(title: String, modifier: Modifier = Modifier) {
             .semantics { heading() }
     )
 }
+
+
+

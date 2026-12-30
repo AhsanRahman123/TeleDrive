@@ -179,7 +179,7 @@ import com.drdisagree.teledrive.presentation.components.FolderInfoSheet
 import com.drdisagree.teledrive.presentation.components.FolderPickerDialog
 import com.drdisagree.teledrive.presentation.components.FolderPickerLoadingDialog
 import com.drdisagree.teledrive.presentation.components.FolderRow
-import com.drdisagree.teledrive.presentation.components.LoadingState
+import com.drdisagree.teledrive.presentation.components.FileListSkeleton
 import com.drdisagree.teledrive.presentation.components.ErrorState
 import com.drdisagree.teledrive.presentation.components.rememberLoadTimedOut
 import com.drdisagree.teledrive.presentation.components.PagingAppendLoading
@@ -307,7 +307,7 @@ fun FilesScreen(
     onOpenFolder: (String) -> Unit,
     onOpenCrumb: (String?) -> Unit,
     onOpenFile: (String, PreviewSequence) -> Unit,
-    onOpenSearch: () -> Unit,
+    onOpenSearch: (folderId: String?, folderName: String?) -> Unit,
     onOpenTransfers: () -> Unit,
     onViewThumbnailQueue: () -> Unit,
     onNewNote: (String?) -> Unit,
@@ -1061,7 +1061,16 @@ fun FilesScreen(
                                     refreshing = refreshing,
                                     onRefresh = viewModel::refresh
                                 )
-                                TooltipIconButton(tooltip = stringResource(Res.string.files_search), onClick = onOpenSearch) {
+                                val searchFolderName = state.folderName.resolve()
+                                TooltipIconButton(
+                                    tooltip = stringResource(Res.string.files_search),
+                                    onClick = {
+                                        onOpenSearch(
+                                            state.folderId,
+                                            searchFolderName.takeIf { state.folderId != null }
+                                        )
+                                    }
+                                ) {
                                     Icon(
                                         Icons.Filled.Search,
                                         contentDescription = stringResource(Res.string.files_search)
@@ -1484,7 +1493,8 @@ fun FilesScreen(
                                 }
                             )
                         } else if (isLoading) {
-                            LoadingState()
+                            // vc280 Note 74: opening skeleton, not blank.
+                            FileListSkeleton()
                         } else if (isEmpty) {
                             EmptyState(
                                 icon = Icons.Outlined.FolderOff,
@@ -2520,3 +2530,4 @@ private const val FOCUS_TINT_ALPHA = 0.9f
 private const val FOCUS_FILL_SCALE = 0.25f
 private val FOCUS_OUTLINE_WIDTH = 3.dp
 private val FOCUS_TINT_RADIUS = 18.dp
+
