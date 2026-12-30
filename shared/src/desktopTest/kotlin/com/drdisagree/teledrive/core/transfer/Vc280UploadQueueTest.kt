@@ -288,7 +288,7 @@ class Vc280UploadQueueTest {
                 telegram, database.filePartDao(), StreamCrypto(), unused(), dispatchers
             ),
             apkIconUploader = icons,
-            localCopyDeleder = unused()
+            localCopyDeleter = unused()
         )
     }
 
