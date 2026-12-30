@@ -212,5 +212,16 @@ data class UserPreferences(
     val skippedUpdateVersion: String = "",
 
     val proxyEnabled: Boolean = false,
-    val activeProxyId: String = ""
+    val activeProxyId: String = "",
+
+    /**
+     * vc283 fast-upload proof (Android only, default OFF): a second
+     * login with its own auth key uploads over parallel media lanes
+     * beside TDLib. Turning this on is the one-tap enable; the
+     * session is bound to the signed-in account and dies on account
+     * switch, logout, proxy use, or revocation. TDLib stays fallback.
+     */
+    val fastUploadEnabled: Boolean = false,
+    /** vc283 proof lanes: one of 1, 2, 4, 8 (test setting). */
+    val fastUploadLanes: Int = 4
 )

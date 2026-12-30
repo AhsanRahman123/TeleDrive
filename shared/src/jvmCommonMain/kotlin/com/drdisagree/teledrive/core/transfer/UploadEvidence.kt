@@ -59,7 +59,15 @@ class UploadEvidenceRecorder {
         val averageBytesPerSecond: Long,
         val progressEvents: Long,
         val networkDeclarations: Int,
-        val lastNetworkDeclarationAtMs: Long?
+        val lastNetworkDeclarationAtMs: Long?,
+        // vc283: per-transfer attribution. The old snapshot mixed
+        // every live transfer into one aggregate, so a split upload
+        // finishing beside a small one credited/blamed both.
+        val partsDone: Int = 0,
+        val partsTotal: Int = 0,
+        val lastPartIndex: Int = -1,
+        val movedBytes: Long = 0L,
+        val spanMs: Long = 0L
     ) {
         /** One exportable log line; every field is measured or explicitly unknown. */
         fun summaryLine(nowMs: Long): String {
@@ -85,6 +93,11 @@ class UploadEvidenceRecorder {
                 " progressEvents=$progressEvents" +
                 " networkDeclarations=$networkDeclarations" +
                 " lastNetworkDeclarationAgeMs=${age(lastNetworkDeclarationAtMs)}" +
+                " partsDone=$partsDone" +
+                " partsTotal=$partsTotal" +
+                " lastPartIndex=$lastPartIndex" +
+                " movedBytes=$movedBytes" +
+                " spanMs=$spanMs" +
                 " partSizeDcSessions=not-exposed-by-tdlib"
         }
     }
@@ -102,6 +115,18 @@ class UploadEvidenceRecorder {
         // as a completed gap (an ongoing gap already
         // reported still closes normally).
         var seededOnly: Boolean = false
+        // vc283 per-transfer counters (mirror of the globals,
+        // attributed to this key only).
+        var gaps: Int = 0
+        var gapHistogram: MutableMap<String, Int> = mutableMapOf()
+        var longestGapMs: Long = 0L
+        var totalGapMs: Long = 0L
+        var peakBytesPerSecond: Long = 0L
+        var progressEvents: Long = 0L
+        var partsDone: Int = 0
+        var partsTotal: Int = 0
+        var lastPartIndex: Int = -1
+        var lastPartAtMs: Long = 0L
     }
 
     private var uploadSignals = 0
@@ -165,6 +190,7 @@ class UploadEvidenceRecorder {
     ): Gap? {
         progressEvents++
         val track = tracks.getOrPut(key) { Track() }
+        track.progressEvents++
         if (track.firstBytes < 0L) {
             track.firstBytes = transferredBytes
             track.firstAtMs = nowMs
@@ -207,6 +233,13 @@ class UploadEvidenceRecorder {
             if (deltaMs > longestGapMs) longestGapMs = deltaMs
             val bucket = bucketOf(deltaMs)
             gapHistogram[bucket] = (gapHistogram[bucket] ?: 0) + 1
+            track.gaps++
+            track.totalGapMs += deltaMs
+            if (deltaMs > track.longestGapMs) {
+                track.longestGapMs = deltaMs
+            }
+            track.gapHistogram[bucket] =
+                (track.gapHistogram[bucket] ?: 0) + 1
             gap = Gap(
                 gapMs = deltaMs,
                 endedAtMs = nowMs,
@@ -220,6 +253,9 @@ class UploadEvidenceRecorder {
         } else if (deltaMs in PEAK_MIN_MS..GAP_MS) {
             val rate = deltaBytes * 1_000L / deltaMs
             if (rate > peakBytesPerSecond) peakBytesPerSecond = rate
+            if (rate > track.peakBytesPerSecond) {
+                track.peakBytesPerSecond = rate
+            }
         }
         track.lastBytes = transferredBytes
         track.lastIncreaseAtMs = nowMs
@@ -270,6 +306,69 @@ class UploadEvidenceRecorder {
             ongoing = true,
             uploadSignalsSinceIncrease =
                 uploadSignals - track.signalsAtLastIncrease
+        )
+    }
+
+    /**
+     * vc283: one finished split part for [key]. Per-part evidence
+     * was debug-level only, so an exported log could not show
+     * which part stalled or whether parts finished at all.
+     */
+    @Synchronized
+    fun recordPart(
+        key: String,
+        partIndex: Int,
+        partCount: Int,
+        nowMs: Long
+    ) {
+        val track = tracks.getOrPut(key) { Track() }
+        track.partsDone++
+        if (partCount > 0) track.partsTotal = partCount
+        track.lastPartIndex = partIndex
+        track.lastPartAtMs = nowMs
+    }
+
+    @Synchronized
+    fun hasTrack(key: String): Boolean = tracks.containsKey(key)
+
+    /** vc283: evidence for one transfer only, never the aggregate. */
+    @Synchronized
+    fun snapshotFor(key: String): Snapshot {
+        val track = tracks[key]
+        val moved = if (track != null && track.firstBytes >= 0L &&
+            track.lastBytes > track.firstBytes
+        ) {
+            track.lastBytes - track.firstBytes
+        } else {
+            0L
+        }
+        val span = if (track != null && moved > 0L) {
+            track.lastIncreaseAtMs - track.firstAtMs
+        } else {
+            0L
+        }
+        return Snapshot(
+            uploadSignals = uploadSignals,
+            downloadSignals = downloadSignals,
+            lastUploadSignalAtMs = lastUploadSignalAtMs,
+            lastDownloadSignalAtMs = lastDownloadSignalAtMs,
+            premiumUploadSpeedup = premiumUploadSpeedup,
+            premiumDownloadSpeedup = premiumDownloadSpeedup,
+            gaps = track?.gaps ?: 0,
+            gapHistogram = track?.gapHistogram?.toMap() ?: emptyMap(),
+            longestGapMs = track?.longestGapMs ?: 0L,
+            totalGapMs = track?.totalGapMs ?: 0L,
+            peakBytesPerSecond = track?.peakBytesPerSecond ?: 0L,
+            averageBytesPerSecond =
+                if (span > 0L) moved * 1_000L / span else 0L,
+            progressEvents = track?.progressEvents ?: 0L,
+            networkDeclarations = networkDeclarations,
+            lastNetworkDeclarationAtMs = lastNetworkDeclarationAtMs,
+            partsDone = track?.partsDone ?: 0,
+            partsTotal = track?.partsTotal ?: 0,
+            lastPartIndex = track?.lastPartIndex ?: -1,
+            movedBytes = moved,
+            spanMs = span
         )
     }
 

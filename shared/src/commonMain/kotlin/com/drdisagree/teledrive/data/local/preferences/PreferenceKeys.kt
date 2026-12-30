@@ -67,6 +67,8 @@ object PreferenceKeys {
     val SKIPPED_UPDATE_VERSION = stringPreferencesKey("skipped_update_version")
     val PROXY_ENABLED = booleanPreferencesKey("proxy_enabled")
     val ACTIVE_PROXY_ID = stringPreferencesKey("active_proxy_id")
+    val FAST_UPLOAD_ENABLED = booleanPreferencesKey("fast_upload_enabled")
+    val FAST_UPLOAD_LANES = intPreferencesKey("fast_upload_lanes")
     val TEXT_PREVIEW_SCALE = floatPreferencesKey("text_preview_scale")
     val PREVIEW_BACKGROUND_MODE = stringPreferencesKey("preview_background_mode")
     val IMAGE_FILMSTRIP_ENABLED = booleanPreferencesKey("image_filmstrip_enabled")

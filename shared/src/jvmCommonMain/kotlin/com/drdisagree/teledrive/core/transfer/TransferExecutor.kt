@@ -551,6 +551,35 @@ class TransferExecutor(
         }
     }
 
+    /**
+     * vc283: exactly one terminal evidence line per upload, both
+     * paths, every outcome. The split path emitted no UPLOAD_DONE
+     * and never forgot its recorder track; pause/fail/cancel on
+     * either path also leaked the track into the next aggregate.
+     * Idempotent: a second call finds no track and stays silent.
+     */
+    private fun closeUploadEvidence(
+        transferId: String,
+        outcomeLabel: String,
+        parts: Boolean
+    ) {
+        if (!UploadEvidenceRecorder.shared.hasTrack(transferId)) return
+        val snapshot = UploadEvidenceRecorder.shared
+            .snapshotFor(transferId)
+        val label = if (outcomeLabel == "completed") {
+            "UPLOAD_DONE"
+        } else {
+            "UPLOAD_END"
+        }
+        SafeLog.w(
+            "TransferDiagnostics",
+            "$label transferId=$transferId outcome=$outcomeLabel " +
+                "parts=$parts " +
+                snapshot.summaryLine(System.currentTimeMillis())
+        )
+        UploadEvidenceRecorder.shared.forget(transferId)
+    }
+
     /** Byte phase of an upload, inside the admission gate. */
     private suspend fun executeUploadBytes(
         transfer: TransferEntity,
@@ -822,16 +851,12 @@ class TransferExecutor(
                             }
                         releaseLocalCopy(transfer.type, entity, localPath, contentHash)
                         transferDao.setCompleted(transfer.id, System.currentTimeMillis())
-                        // vc278: one exportable evidence summary
-                        // per finished upload (signals, gaps,
-                        // peak vs average), then drop the track.
-                        SafeLog.w(
-                            "TransferDiagnostics",
-                            "UPLOAD_DONE transferId=${transfer.id} " +
-                                UploadEvidenceRecorder.shared.snapshot()
-                                    .summaryLine(System.currentTimeMillis())
+                        // vc278/vc283: one exportable evidence
+                        // summary per finished upload, attributed
+                        // to this transfer only, then drop the track.
+                        closeUploadEvidence(
+                            transfer.id, "completed", parts = false
                         )
-                        UploadEvidenceRecorder.shared.forget(transfer.id)
                         outcome = TransferOutcome.Completed
                     }
                 }
@@ -841,15 +866,23 @@ class TransferExecutor(
             }
             outcome
         } catch (e: TransferControlException) {
+            closeUploadEvidence(
+                transfer.id,
+                if (e.paused) "paused" else "canceled",
+                parts = false
+            )
             fileDao.setBackupStateIfLocalOnly(
                 entity.id,
                 if (e.paused) BackupState.QUEUED else BackupState.NONE
             )
             if (e.paused) TransferOutcome.Paused else TransferOutcome.Canceled
         } catch (e: TelegramException) {
+            closeUploadEvidence(transfer.id, "failed", parts = false)
             fileDao.setBackupStateIfLocalOnly(entity.id, BackupState.FAILED)
             TransferOutcome.Failed(e.message, e.retryAfterSeconds)
         } finally {
+            // Any other throw still closes the evidence track.
+            closeUploadEvidence(transfer.id, "error", parts = false)
             // Staging cleanup is owned by executeUploadBody,
             // which created it before the byte gate.
             rawIconPath?.let { File(it).delete() }
@@ -997,6 +1030,21 @@ class TransferExecutor(
                         }
 
                         is PartUploadEvent.PartDone -> {
+                            // vc283: per-part evidence at warning
+                            // level (was debug-only samples), so
+                            // the exported log shows each part.
+                            UploadEvidenceRecorder.shared.recordPart(
+                                transfer.id,
+                                event.partIndex,
+                                event.partCount,
+                                System.currentTimeMillis()
+                            )
+                            SafeLog.w(
+                                "TransferDiagnostics",
+                                "UPLOAD_PART transferId=${transfer.id} " +
+                                    "part=${event.partIndex + 1}/${event.partCount} " +
+                                    "parts=true"
+                            )
                             transferDao.setStage(transfer.id, null, System.currentTimeMillis())
                             checkControl(transfer.id)
                         }
@@ -1067,15 +1115,27 @@ class TransferExecutor(
                             }
                             releaseLocalCopy(transfer.type, entity, localPath, finalHash)
                             transferDao.setCompleted(transfer.id, System.currentTimeMillis())
+                            // vc283: split path now emits the same
+                            // UPLOAD_DONE evidence + forget as the
+                            // single path (it emitted neither).
+                            closeUploadEvidence(
+                                transfer.id, "completed", parts = true
+                            )
                             outcome = TransferOutcome.Completed
                         }
                     }
                 }
             outcome
         } catch (e: PartSourceChangedException) {
+            closeUploadEvidence(transfer.id, "failed", parts = true)
             fileDao.setBackupStateIfLocalOnly(entity.id, BackupState.FAILED)
             TransferOutcome.Failed(messages.verifyFailed)
         } catch (e: TransferControlException) {
+            closeUploadEvidence(
+                transfer.id,
+                if (e.paused) "paused" else "canceled",
+                parts = true
+            )
             fileDao.setBackupStateIfLocalOnly(
                 entity.id,
                 if (e.paused) BackupState.QUEUED else BackupState.NONE
@@ -1083,8 +1143,11 @@ class TransferExecutor(
             if (!e.paused) discardPartsIfFirstUpload(entity.id)
             if (e.paused) TransferOutcome.Paused else TransferOutcome.Canceled
         } catch (e: TelegramException) {
+            closeUploadEvidence(transfer.id, "failed", parts = true)
             fileDao.setBackupStateIfLocalOnly(entity.id, BackupState.FAILED)
             TransferOutcome.Failed(e.message, e.retryAfterSeconds)
+        } finally {
+            closeUploadEvidence(transfer.id, "error", parts = true)
         }
     }
 

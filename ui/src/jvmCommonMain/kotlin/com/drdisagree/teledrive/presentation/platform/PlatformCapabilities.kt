@@ -21,6 +21,9 @@ interface PlatformCapabilities {
 
     /** Android file manager exposes a fixed touch-first bulk-selection action bar. */
     val supportsTouchSelectionActionBar: Boolean get() = false
+
+    /** vc283: Android-only second-login fast-upload proof. */
+    val supportsFastUploadProof: Boolean get() = false
 }
 
 val LocalPlatformCapabilities = staticCompositionLocalOf<PlatformCapabilities> {

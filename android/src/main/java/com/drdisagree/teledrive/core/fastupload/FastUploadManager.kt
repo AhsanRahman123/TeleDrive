@@ -1,0 +1,516 @@
+package com.drdisagree.teledrive.core.fastupload
+
+import android.content.Context
+import android.os.Build
+import com.drdisagree.teledrive.core.common.SafeLog
+import com.drdisagree.teledrive.core.crypto.CredentialCipher
+import com.drdisagree.teledrive.core.telegram.RemoteDocument
+import com.drdisagree.teledrive.core.telegram.TelegramUploadEvent
+import com.drdisagree.teledrive.core.telegram.UploadWaitReason
+import com.drdisagree.teledrive.core.transfer.FastUploadProof
+import com.drdisagree.teledrive.domain.repository.SettingsRepository
+import java.io.File
+import java.security.MessageDigest
+import java.security.SecureRandom
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/**
+ * vc283 fast-upload proof manager (Android).
+ *
+ * One tap (the Settings toggle) enables a second Telegram login
+ * with its OWN auth key, confirmed by QR from the existing TDLib
+ * session. Uploads then run over parallel media-only lanes in the
+ * Rust engine and finish with a raw sendMedia; TDLib reconciles
+ * the landed message and stays the source of truth.
+ *
+ * Fallback contract: any failure before sendMedia returns
+ * [Result.UseTdlib] and the untouched TDLib path runs. A failure
+ * after sendMedia may have landed never re-sends through TDLib
+ * (that would duplicate); it reconciles or fails honestly.
+ * Revocation, account switch, proxy use, and logout all kill the
+ * raw session. The TDLib auth key is never read or reused.
+ */
+class FastUploadManager(
+    context: Context,
+    cipher: CredentialCipher,
+    private val settingsRepository: SettingsRepository
+) {
+    private val store = FastUploadSessionStore(context, cipher)
+    private val appContext = context.applicationContext
+
+    /** One fast upload at a time: parts queue here, lanes do the work. */
+    private val uploadMutex = Mutex()
+    private val enableMutex = Mutex()
+
+    /** TDLib-side callbacks, supplied by TdLibTelegramClient. */
+    class Host(
+        val confirmQr: suspend (String) -> Boolean,
+        val currentUserId: suspend () -> Long?,
+        val getDocument: suspend (Long, Long) -> RemoteDocument?
+    )
+
+    sealed interface Result {
+        /** Fast lane did not run; caller uses the TDLib path. */
+        data class UseTdlib(val reason: String) : Result
+
+        /** Fast lane owns this upload; collect its events. */
+        data class Fast(val events: Flow<TelegramUploadEvent>) : Result
+    }
+
+    suspend fun tryUpload(
+        host: Host,
+        chatId: Long,
+        localPath: String,
+        fileName: String,
+        mimeType: String,
+        caption: String
+    ): Result {
+        val prefs = settingsRepository.preferences.first()
+        val file = File(localPath)
+        if (!file.isFile) return Result.UseTdlib("no-file")
+        // Small files keep the TDLib path (thumbnail parity, no
+        // proof value); the stall lives on large uploads.
+        if (file.length() <= MIN_FAST_BYTES) return Result.UseTdlib("small")
+        val currentUserId = runCatching { host.currentUserId() }.getOrNull()
+        val block = FastUploadProof.blockReason(
+            enabled = prefs.fastUploadEnabled,
+            proxyEnabled = prefs.proxyEnabled,
+            hasSession = store.hasSession(),
+            boundUserId = store.boundUserId(),
+            currentUserId = currentUserId,
+            nativeAvailable = FastUploadNative.available
+        )
+        when (block) {
+            null -> Unit
+            FastUploadProof.BlockReason.NO_SESSION -> {
+                // One-tap enable: first eligible upload creates the
+                // second login. Failure falls back, never blocks.
+                val enabled = ensureEnabled(host)
+                if (!enabled) return Result.UseTdlib("enable-failed")
+            }
+            FastUploadProof.BlockReason.ACCOUNT_MISMATCH -> {
+                // Account switch kills the raw session immediately.
+                SafeLog.w(TAG, "FAST_UPLOAD account mismatch: raw session wiped")
+                wipeSession()
+                return Result.UseTdlib("account-mismatch")
+            }
+            else -> return Result.UseTdlib(block.name.lowercase())
+        }
+        val lanes = FastUploadProof.sanitizeLanes(prefs.fastUploadLanes)
+        return Result.Fast(
+            fastUploadFlow(host, chatId, file, fileName, mimeType, caption, lanes)
+        )
+    }
+
+    /**
+     * Create the second login: native exports a QR login token,
+     * TDLib confirms it internally (token never shown/logged/opened
+     * as a deeplink), native polls until SUCCESS and binds the
+     * session to the current account.
+     */
+    suspend fun ensureEnabled(host: Host): Boolean = enableMutex.withLock {
+        if (!FastUploadNative.available) return false
+        val prefs = settingsRepository.preferences.first()
+        if (!prefs.fastUploadEnabled || prefs.proxyEnabled) return false
+        val currentUserId = runCatching { host.currentUserId() }.getOrNull()
+            ?: return false
+        if (store.hasSession() && store.boundUserId() == currentUserId) {
+            if (openEngine() && authorizedUserId() == currentUserId) {
+                persistSession(currentUserId)
+                return true
+            }
+            // Revoked or dead: wipe and re-enable fresh below.
+            wipeSession()
+        } else if (store.hasSession()) {
+            wipeSession()
+        }
+        val credentials = settingsRepository.getTelegramCredentials()
+            ?: return false
+        val opened = withContext(Dispatchers.IO) {
+            FastUploadNative.nativeOpen(
+                null,
+                credentials.apiId,
+                credentials.apiHash,
+                FastUploadProof.DEVICE_MODEL,
+                "Android ${Build.VERSION.RELEASE}",
+                appVersion()
+            )
+        } ?: return false
+        store.saveSession(opened, currentUserId)
+        SafeLog.w(TAG, "FAST_UPLOAD enabling second login (device=${FastUploadProof.DEVICE_MODEL})")
+        val deadline = System.currentTimeMillis() + ENABLE_TIMEOUT_MS
+        var confirmed = false
+        while (System.currentTimeMillis() < deadline) {
+            val step = withContext(Dispatchers.IO) {
+                FastUploadNative.nativeExportLoginToken()
+            }
+            persistSession(currentUserId)
+            when {
+                step.startsWith("TOKEN:") -> {
+                    if (!confirmed) {
+                        // Internal only: straight into TDLib confirm.
+                        val link = "tg://login?token=" + step.removePrefix("TOKEN:")
+                        confirmed = runCatching { host.confirmQr(link) }
+                            .getOrDefault(false)
+                        SafeLog.w(TAG, "FAST_UPLOAD qr confirm accepted=$confirmed")
+                        if (!confirmed) {
+                            wipeSession()
+                            return false
+                        }
+                    }
+                    delay(1_000)
+                }
+                step.startsWith("SUCCESS:") -> {
+                    val userId = step.removePrefix("SUCCESS:").toLongOrNull()
+                    if (userId != null && userId != 0L && userId != currentUserId) {
+                        SafeLog.w(TAG, "FAST_UPLOAD qr success for other account: wiped")
+                        wipeSession()
+                        return false
+                    }
+                    persistSession(currentUserId)
+                    SafeLog.w(TAG, "FAST_UPLOAD second login ready")
+                    return true
+                }
+                step.contains("SESSION_PASSWORD_NEEDED") -> {
+                    SafeLog.w(TAG, "FAST_UPLOAD qr needs 2FA password: fallback")
+                    wipeSession()
+                    return false
+                }
+                step.startsWith("ERROR:") -> {
+                    SafeLog.w(TAG, "FAST_UPLOAD qr step failed: ${step.take(80)}")
+                    delay(1_000)
+                }
+                else -> delay(1_000)
+            }
+        }
+        SafeLog.w(TAG, "FAST_UPLOAD qr enable timed out: fallback")
+        wipeSession()
+        false
+    }
+
+    /** Dual logout half: raw auth.logOut + wipe. TDLib logout is the caller's. */
+    suspend fun disableAndLogout() {
+        if (FastUploadNative.available && store.hasSession()) {
+            runCatching {
+                if (openEngine()) {
+                    withContext(Dispatchers.IO) { FastUploadNative.nativeLogout() }
+                }
+            }
+        }
+        wipeSession()
+        SafeLog.w(TAG, "FAST_UPLOAD disabled, raw session logged out and wiped")
+    }
+
+    fun hasBoundSession(): Boolean = store.hasSession()
+
+    private fun fastUploadFlow(
+        host: Host,
+        chatId: Long,
+        file: File,
+        fileName: String,
+        mimeType: String,
+        caption: String,
+        lanes: Int
+    ): Flow<TelegramUploadEvent> = channelFlow {
+        uploadMutex.withLock {
+            val currentUserId = runCatching { host.currentUserId() }.getOrNull()
+            if (currentUserId == null || store.boundUserId() != currentUserId) {
+                wipeSession()
+                throw FastUploadFallbackException("account-mismatch")
+            }
+            if (!openEngine()) throw FastUploadFallbackException("open-failed")
+            when (val auth = authorizedState()) {
+                is AuthState.Revoked -> {
+                    SafeLog.w(TAG, "FAST_UPLOAD session revoked (${auth.name}): wiped, fallback")
+                    wipeSession()
+                    throw FastUploadFallbackException("revoked")
+                }
+                is AuthState.Authorized -> {
+                    if (auth.userId != currentUserId) {
+                        wipeSession()
+                        throw FastUploadFallbackException("account-mismatch")
+                    }
+                }
+                is AuthState.Unknown -> throw FastUploadFallbackException("auth-unknown")
+            }
+            persistSession(currentUserId)
+
+            val resumeKey = resumeKey(chatId, fileName, file.length(), caption)
+            val storedResume = store.loadResume(resumeKey)
+            val storedIdentity = storedResume?.let { parseResumeIdentity(it) }
+            val identity = FastUploadProof.ResumeIdentity(
+                sizeBytes = file.length(),
+                mtimeMs = file.lastModified(),
+                fileName = fileName,
+                chatId = chatId,
+                randomId = storedIdentity?.randomId ?: newRandomId()
+            )
+            val resumeJson = if (
+                FastUploadProof.resumeMatches(storedIdentity, identity)
+            ) {
+                storedResume.orEmpty()
+            } else {
+                if (storedResume != null) store.clearResume(resumeKey)
+                ""
+            }
+            SafeLog.w(
+                TAG,
+                "FAST_UPLOAD start lanes=$lanes bytes=${file.length()} " +
+                    "resume=${resumeJson.isNotEmpty()}"
+            )
+            trySend(TelegramUploadEvent.Waiting(UploadWaitReason.Connecting))
+            val progressChannel = Channel<TelegramUploadEvent>(Channel.UNLIMITED)
+            val relay = launch {
+                for (event in progressChannel) trySend(event)
+            }
+            val callback = object : FastUploadNative.Progress {
+                override fun onAcked(
+                    ackedBytes: Long,
+                    totalBytes: Long,
+                    partIndex: Int,
+                    totalParts: Int
+                ) {
+                    progressChannel.trySend(
+                        TelegramUploadEvent.Progress(ackedBytes, totalBytes)
+                    )
+                }
+
+                override fun onResumeState(json: String) {
+                    // Native echoes identity; keep ours authoritative.
+                    store.saveResume(resumeKey, json)
+                }
+
+                override fun onWait(seconds: Long, premium: Boolean) {
+                    SafeLog.w(
+                        TAG,
+                        "FAST_UPLOAD flood wait seconds=$seconds premium=$premium"
+                    )
+                    progressChannel.trySend(
+                        TelegramUploadEvent.Waiting(
+                            UploadWaitReason.FloodWait(seconds)
+                        )
+                    )
+                }
+            }
+            val outcome = try {
+                coroutineScope {
+                    val running = async(Dispatchers.IO) {
+                        FastUploadNative.nativeUpload(
+                        file.absolutePath,
+                        chatId,
+                        caption,
+                        mimeType,
+                        fileName,
+                        lanes,
+                        resumeJson,
+                        identity.randomId,
+                        identity.mtimeMs,
+                        callback
+                        )
+                    }
+                    // Pause/cancel must reach the native lanes
+                    // while the blocking JNI call is in flight.
+                    val cancelHook = currentCoroutineContext()
+                        .let { ctx ->
+                            ctx[kotlinx.coroutines.Job]
+                                ?.invokeOnCompletion { cause ->
+                                    if (cause is CancellationException) {
+                                        FastUploadNative
+                                            .nativeCancelUpload()
+                                    }
+                                }
+                        }
+                    try {
+                        running.await()
+                    } finally {
+                        cancelHook?.dispose()
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                FastUploadNative.nativeCancelUpload()
+                throw cancelled
+            } finally {
+                progressChannel.close()
+                relay.join()
+            }
+            persistSession(currentUserId)
+            if (!outcome.startsWith("DONE:")) {
+                SafeLog.w(TAG, "FAST_UPLOAD failed: ${outcome.take(120)}")
+                if (outcome.contains("AUTH_KEY_UNREGISTERED") ||
+                    outcome.contains("SESSION_REVOKED")
+                ) {
+                    wipeSession()
+                }
+                if (outcome.contains("SEND_MEDIA")) {
+                    // May have landed: never duplicate via TDLib.
+                    throw IllegalStateException(
+                        "Fast upload send outcome unknown: $outcome"
+                    )
+                }
+                throw FastUploadFallbackException(outcome)
+            }
+            val fields = outcome.removePrefix("DONE:").split(":")
+            val messageId = fields.getOrNull(0)?.toLongOrNull()
+                ?: throw IllegalStateException("Fast upload done without message id")
+            SafeLog.w(
+                TAG,
+                "FAST_UPLOAD done messageId=$messageId dc=${fields.getOrNull(1)} " +
+                    "mediaEndpoint=${fields.getOrNull(2)} acked=${fields.getOrNull(3)} " +
+                    "elapsedMs=${fields.getOrNull(4)} lanes=${fields.getOrNull(5)} " +
+                    "floodWaits=${fields.getOrNull(6)}"
+            )
+            trySend(TelegramUploadEvent.Waiting(UploadWaitReason.Finishing))
+            // Reconcile with TDLib: only its document completes us.
+            val document = reconcile(host, chatId, messageId)
+                ?: throw IllegalStateException(
+                    "Fast upload landed (message $messageId) but TDLib " +
+                        "did not surface it; not re-sending"
+                )
+            store.clearResume(resumeKey)
+            trySend(
+                TelegramUploadEvent.Progress(file.length(), file.length())
+            )
+            trySend(TelegramUploadEvent.Completed(document))
+        }
+    }
+
+    private suspend fun reconcile(
+        host: Host,
+        chatId: Long,
+        messageId: Long
+    ): RemoteDocument? {
+        repeat(RECONCILE_ATTEMPTS) {
+            if (!currentCoroutineContext().isActive) return null
+            val document = runCatching { host.getDocument(chatId, messageId) }
+                .getOrNull()
+            if (document != null) return document
+            delay(RECONCILE_DELAY_MS)
+        }
+        return null
+    }
+
+    private sealed interface AuthState {
+        data class Authorized(val userId: Long) : AuthState
+        data class Revoked(val name: String) : AuthState
+        data object Unknown : AuthState
+    }
+
+    private suspend fun authorizedState(): AuthState {
+        val raw = withContext(Dispatchers.IO) {
+            FastUploadNative.nativeAuthorizedUser()
+        }
+        return when {
+            raw.startsWith("YES:") ->
+                raw.removePrefix("YES:").toLongOrNull()
+                    ?.let { AuthState.Authorized(it) } ?: AuthState.Unknown
+            raw.startsWith("REVOKED:") ->
+                AuthState.Revoked(raw.removePrefix("REVOKED:"))
+            else -> AuthState.Unknown
+        }
+    }
+
+    private suspend fun authorizedUserId(): Long? =
+        (authorizedState() as? AuthState.Authorized)?.userId
+
+    private suspend fun openEngine(): Boolean {
+        if (!FastUploadNative.available) return false
+        val credentials = settingsRepository.getTelegramCredentials()
+            ?: return false
+        val blob = store.loadSession() ?: return false
+        val opened = withContext(Dispatchers.IO) {
+            FastUploadNative.nativeOpen(
+                blob,
+                credentials.apiId,
+                credentials.apiHash,
+                FastUploadProof.DEVICE_MODEL,
+                "Android ${Build.VERSION.RELEASE}",
+                appVersion()
+            )
+        }
+        return opened != null
+    }
+
+    private fun persistSession(boundUserId: Long) {
+        if (!FastUploadNative.available) return
+        runCatching {
+            FastUploadNative.nativeSessionBytes()?.let { blob ->
+                store.saveSession(blob, boundUserId)
+            }
+        }
+    }
+
+    private fun wipeSession() {
+        if (FastUploadNative.available) {
+            runCatching { FastUploadNative.nativeClose() }
+        }
+        store.wipe()
+    }
+
+    private fun appVersion(): String = runCatching {
+        appContext.packageManager
+            .getPackageInfo(appContext.packageName, 0).versionName
+    }.getOrNull() ?: "vc283"
+
+    private fun newRandomId(): Long {
+        val random = SecureRandom()
+        var value = 0L
+        while (value == 0L) value = random.nextLong()
+        return value
+    }
+
+    private fun resumeKey(
+        chatId: Long,
+        fileName: String,
+        size: Long,
+        caption: String
+    ): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$chatId|$fileName|$size|$caption".toByteArray())
+        return digest.joinToString("") { "%02x".format(it) }.take(32)
+    }
+
+    private fun parseResumeIdentity(
+        json: String
+    ): FastUploadProof.ResumeIdentity? {
+        fun longField(name: String): Long? =
+            Regex("\"$name\":(-?\\d+)").find(json)
+                ?.groupValues?.getOrNull(1)?.toLongOrNull()
+        val name = Regex("\"name\":\"((?:\\\\.|[^\"\\\\])*)\"").find(json)
+            ?.groupValues?.getOrNull(1)
+            ?.replace("\\\"", "\"")?.replace("\\\\", "\\")
+            ?: return null
+        return FastUploadProof.ResumeIdentity(
+            sizeBytes = longField("size") ?: return null,
+            mtimeMs = longField("mtime") ?: return null,
+            fileName = name,
+            chatId = longField("chatId") ?: return null,
+            randomId = longField("randomId") ?: return null
+        )
+    }
+
+    companion object {
+        private const val TAG = "FastUpload"
+        private const val MIN_FAST_BYTES: Long = 10L * 1024 * 1024
+        private const val ENABLE_TIMEOUT_MS: Long = 45_000
+        private const val RECONCILE_ATTEMPTS: Int = 30
+        private const val RECONCILE_DELAY_MS: Long = 1_000
+    }
+}
+
+/** Fast lane declined before sendMedia; caller runs the TDLib path. */
+class FastUploadFallbackException(reason: String) :
+    Exception("fast-upload fallback: $reason")

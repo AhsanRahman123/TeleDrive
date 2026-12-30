@@ -8,6 +8,8 @@ import android.util.Base64
 import android.os.Build
 import com.drdisagree.teledrive.BuildConfig
 import com.drdisagree.teledrive.core.common.SafeLog
+import com.drdisagree.teledrive.core.fastupload.FastUploadFallbackException
+import com.drdisagree.teledrive.core.fastupload.FastUploadManager
 import com.drdisagree.teledrive.core.files.MimeTypes
 import android.webkit.MimeTypeMap
 import com.drdisagree.teledrive.domain.model.Country
@@ -58,7 +60,10 @@ import kotlin.time.Duration.Companion.milliseconds
 class TdLibTelegramClient(
     private val context: Context,
     private val databaseKeyProvider: TdlibDatabaseKeyProvider,
-    private val pacer: TelegramPacer
+    private val pacer: TelegramPacer,
+    // vc283: second-login fast-upload proof beside TDLib. Default
+    // null keeps direct constructions (tests) on the TDLib path.
+    private val fastUploadManager: FastUploadManager? = null
 ) : TelegramClient {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -457,6 +462,19 @@ class TdLibTelegramClient(
         send(TdApi.RequestQrCodeAuthentication(LongArray(0)))
     }
 
+    /**
+     * vc283: confirm the fast-upload second login from this
+     * authorized session. The link is internal only: passed
+     * straight to TDLib, never shown, logged, or deeplinked.
+     */
+    override suspend fun confirmQrCodeAuthentication(link: String): Boolean =
+        runCatching {
+            send(TdApi.ConfirmQrCodeAuthentication(link))
+            true
+        }.onFailure {
+            SafeLog.w(TAG, "FAST_UPLOAD qr confirm failed")
+        }.getOrDefault(false)
+
     override suspend fun restartAuthentication() {
         val current = credentials ?: return
         runCatching { send(TdApi.Close()) }
@@ -496,6 +514,10 @@ class TdLibTelegramClient(
      * account stuck.
      */
     override suspend fun logout() {
+        // vc283 dual logout: the fast-upload second session must
+        // not survive sign-out. Raw logout + wipe first, while the
+        // account binding is still knowable.
+        runCatching { fastUploadManager?.disableAndLogout() }
         runCatching { send(TdApi.LogOut()) }
             .onFailure { SafeLog.w(TAG, "Remote sign out failed, dropping session locally") }
         runCatching { send(TdApi.Close()) }
@@ -1369,10 +1391,41 @@ class TdLibTelegramClient(
         mimeType: String,
         caption: String,
         thumbnailPath: String?
-    ): Flow<TelegramUploadEvent> = uploadDocumentImpl(
-        chatId, localPath, fileName, mimeType, caption,
-        thumbnailPath, internal = false
-    )
+    ): Flow<TelegramUploadEvent> = flow {
+        // vc283: fast lane first when enabled/eligible; any
+        // pre-sendMedia decline falls back to the untouched TDLib
+        // direct-send path below. Internal uploads never fast-lane.
+        val manager = fastUploadManager
+        var fastEvents: Flow<TelegramUploadEvent>? = null
+        if (manager != null) {
+            val host = FastUploadManager.Host(
+                confirmQr = { link -> confirmQrCodeAuthentication(link) },
+                currentUserId = {
+                    runCatching { getCurrentUser().id }.getOrNull()
+                },
+                getDocument = { c, m -> getDocument(c, m) }
+            )
+            when (val result = manager.tryUpload(
+                host, chatId, localPath, fileName, mimeType, caption
+            )) {
+                is FastUploadManager.Result.Fast -> fastEvents = result.events
+                is FastUploadManager.Result.UseTdlib ->
+                    SafeLog.w(TAG, "FAST_UPLOAD tdlib path: ${result.reason}")
+            }
+        }
+        if (fastEvents != null) {
+            try {
+                fastEvents.collect { emit(it) }
+                return@flow
+            } catch (fallback: FastUploadFallbackException) {
+                SafeLog.w(TAG, "FAST_UPLOAD fallback: ${fallback.message}")
+            }
+        }
+        uploadDocumentImpl(
+            chatId, localPath, fileName, mimeType, caption,
+            thumbnailPath, internal = false
+        ).collect { emit(it) }
+    }
 
     override fun uploadInternalDocument(
         chatId: Long,

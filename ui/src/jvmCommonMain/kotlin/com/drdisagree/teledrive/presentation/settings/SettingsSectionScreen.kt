@@ -27,6 +27,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import com.drdisagree.teledrive.core.media.LyricsSourcePrefs
+import com.drdisagree.teledrive.resources.settings_fast_upload
+import com.drdisagree.teledrive.resources.settings_fast_upload_lanes
+import com.drdisagree.teledrive.resources.settings_fast_upload_subtitle
 import com.drdisagree.teledrive.resources.settings_lyrics_romanization
 import com.drdisagree.teledrive.resources.storage_by_kind_subtitle
 import com.drdisagree.teledrive.resources.storage_by_kind_title
@@ -2161,6 +2164,8 @@ private fun AdvancedSection(
     onOpenProxy: () -> Unit
 ) {
     val prefs = state.preferences
+    val supportsFastUpload =
+        LocalPlatformCapabilities.current.supportsFastUploadProof
     SettingsGroup {
         add {
             SettingsClickRow(
@@ -2178,6 +2183,46 @@ private fun AdvancedSection(
                     viewModel.update { it.copy(transferConcurrency = value) }
                 }
             )
+        }
+        if (supportsFastUpload) {
+            add {
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.settings_fast_upload),
+                    subtitle = stringResource(
+                        Res.string.settings_fast_upload_subtitle
+                    ),
+                    checked = prefs.fastUploadEnabled,
+                    onChange = { value ->
+                        viewModel.update { it.copy(fastUploadEnabled = value) }
+                    }
+                )
+            }
+            if (prefs.fastUploadEnabled) {
+                add {
+                    // Proof lanes snap to 1/2/4/8 (ABAB test setting).
+                    SettingsSliderRow(
+                        title = stringResource(
+                            Res.string.settings_fast_upload_lanes
+                        ),
+                        value = when (prefs.fastUploadLanes) {
+                            1 -> 0
+                            2 -> 1
+                            8 -> 3
+                            else -> 2
+                        },
+                        range = 0..3,
+                        onChange = { index ->
+                            val lanes = listOf(1, 2, 4, 8)[index]
+                            viewModel.update {
+                                it.copy(fastUploadLanes = lanes)
+                            }
+                        },
+                        valueLabel = { index ->
+                            listOf(1, 2, 4, 8)[index].toString()
+                        }
+                    )
+                }
+            }
         }
         add {
             SettingsSliderRow(

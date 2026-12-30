@@ -188,6 +188,10 @@ class SettingsRepositoryImpl(
                 ?: defaults.skippedUpdateVersion,
             proxyEnabled = this[PreferenceKeys.PROXY_ENABLED] ?: defaults.proxyEnabled,
             activeProxyId = this[PreferenceKeys.ACTIVE_PROXY_ID] ?: defaults.activeProxyId,
+            fastUploadEnabled = this[PreferenceKeys.FAST_UPLOAD_ENABLED]
+                ?: defaults.fastUploadEnabled,
+            fastUploadLanes = this[PreferenceKeys.FAST_UPLOAD_LANES]
+                ?: defaults.fastUploadLanes,
             textPreviewScale = this[PreferenceKeys.TEXT_PREVIEW_SCALE]
                 ?: defaults.textPreviewScale,
             previewBackgroundMode = enumOrDefault(
@@ -403,6 +407,9 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.SKIPPED_UPDATE_VERSION] = prefs.skippedUpdateVersion
         this[PreferenceKeys.PROXY_ENABLED] = prefs.proxyEnabled
         this[PreferenceKeys.ACTIVE_PROXY_ID] = prefs.activeProxyId
+        this[PreferenceKeys.FAST_UPLOAD_ENABLED] = prefs.fastUploadEnabled
+        this[PreferenceKeys.FAST_UPLOAD_LANES] =
+            when (prefs.fastUploadLanes) { 1, 2, 4, 8 -> prefs.fastUploadLanes else -> 4 }
         this[PreferenceKeys.TEXT_PREVIEW_SCALE] = prefs.textPreviewScale
         this[PreferenceKeys.PREVIEW_BACKGROUND_MODE] = prefs.previewBackgroundMode.name
         this[PreferenceKeys.IMAGE_FILMSTRIP_ENABLED] = prefs.imageFilmstripEnabled

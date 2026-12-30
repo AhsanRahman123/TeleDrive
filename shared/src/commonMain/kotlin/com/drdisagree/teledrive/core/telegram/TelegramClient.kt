@@ -151,6 +151,15 @@ interface TelegramClient {
 
     suspend fun requestQrCodeAuthentication()
 
+    /**
+     * vc283: confirm a QR login for the app's own second session
+     * (fast-upload proof) from this already-authorized session.
+     * [link] is the internal tg://login token link: it is passed
+     * straight to TDLib, never shown, logged, or opened as a
+     * deeplink. Default false keeps desktop/test clients unchanged.
+     */
+    suspend fun confirmQrCodeAuthentication(link: String): Boolean = false
+
     /** TDLib offers no way back from QR login, so the client is closed and started again. */
     suspend fun restartAuthentication()
 
