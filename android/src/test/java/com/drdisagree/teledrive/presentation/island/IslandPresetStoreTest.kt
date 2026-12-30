@@ -34,6 +34,24 @@ class IslandPresetStoreTest {
     }
 
     @Test
+    fun unreadableStorageNeverThrows() {
+        // Guardian vc279: a preset path that is a plain file
+        // (not a directory) must read as absent, never crash.
+        val blocker = Files.createTempFile("island-presets", ".bin")
+            .toFile()
+        try {
+            val store = IslandPresetStore(blocker)
+            assertEquals(emptyList<String>(), store.list())
+            assertNull(store.save("Preset 1", IslandSettings.DEFAULT))
+            assertNull(store.load("Preset 1"))
+            assertFalse(store.delete("Preset 1"))
+            assertEquals("Preset 1", store.nextAutoName())
+        } finally {
+            blocker.delete()
+        }
+    }
+
+    @Test
     fun autoNamesAndSanitize() {
         val dir = Files.createTempDirectory("island-presets").toFile()
         try {

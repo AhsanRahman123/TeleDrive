@@ -21,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -4604,7 +4605,8 @@ internal fun IslandCustomizePanel() {
                     presetStore.nextAutoName(), settings
                 )
                 presetNames = presetStore.list()
-                feedback = "Saved preset $name"
+                feedback = if (name != null) "Saved preset $name"
+                else "Preset could not be saved"
             }
             IslandSettingToggle("Export file", "island-preset-export-file") {
                 exportFileLauncher.launch("island-settings.json")
@@ -4623,9 +4625,10 @@ internal fun IslandCustomizePanel() {
                     }
                 }
                 IslandSettingToggle("Delete $name", "island-preset-delete-$name") {
-                    presetStore.delete(name)
+                    val deleted = presetStore.delete(name)
                     presetNames = presetStore.list()
-                    feedback = "Deleted preset $name"
+                    feedback = if (deleted) "Deleted preset $name"
+                    else "Preset $name could not be deleted"
                 }
             }
         }
@@ -4791,6 +4794,20 @@ private fun IslandSettingToggle(
                 .collectAsStateWithLifecycle().value
         ).text
     )
+    // Guardian vc279: pressed feedback must be a real, visible
+    // frame — the pill deepens while held (animated, clipped
+    // to its own rounded shape, never a rectangular box).
+    val interaction = remember {
+        androidx.compose.foundation.interaction
+            .MutableInteractionSource()
+    }
+    val pressed by interaction.collectIsPressedAsState()
+    val pillAlpha by androidx.compose.animation.core
+        .animateFloatAsState(
+            targetValue = if (pressed) 0.38f else 0.18f,
+            animationSpec = tween(durationMillis = 120),
+            label = "island-chip-pressed"
+        )
     Text(
         text = label,
         style = MaterialTheme.typography.labelLarge,
@@ -4802,8 +4819,11 @@ private fun IslandSettingToggle(
                     50.dp
                 )
             )
-            .background(fg.copy(alpha = 0.18f))
-            .clickable { onTap() }
+            .background(fg.copy(alpha = pillAlpha))
+            .clickable(
+                interactionSource = interaction,
+                indication = null
+            ) { onTap() }
             .padding(horizontal = 14.dp, vertical = 8.dp)
             .testTag(tag)
     )

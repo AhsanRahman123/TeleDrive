@@ -12,18 +12,29 @@ import java.io.File
  */
 class IslandPresetStore(private val dir: File) {
 
-    fun list(): List<String> =
+    // Guardian vc279: preset files are user-reachable storage;
+    // every IO path is runCatching so a corrupt, unreadable or
+    // vanished preset file can never crash Customize — it reads
+    // as absent and the caller shows honest feedback.
+    fun list(): List<String> = runCatching {
         dir.listFiles { file -> file.isFile && file.extension == "json" }
             ?.map { it.nameWithoutExtension }
             ?.sortedWith(String.CASE_INSENSITIVE_ORDER)
             ?: emptyList()
+    }.getOrDefault(emptyList())
 
-    /** Saves [settings] under [name]; returns the stored name. */
-    fun save(name: String, settings: IslandSettings): String {
+    /**
+     * Saves [settings] under [name]; returns the stored name,
+     * or null when the file could not be written.
+     */
+    fun save(name: String, settings: IslandSettings): String? {
         val clean = sanitize(name)
-        dir.mkdirs()
-        File(dir, "$clean.json").writeText(settings.clamped().toJson())
-        return clean
+        return runCatching {
+            dir.mkdirs()
+            File(dir, "$clean.json")
+                .writeText(settings.clamped().toJson())
+            clean
+        }.getOrNull()
     }
 
     /** Next free auto name: "Preset 1", "Preset 2", … */
@@ -34,14 +45,15 @@ class IslandPresetStore(private val dir: File) {
         return "Preset $n"
     }
 
-    fun load(name: String): IslandSettings? {
+    fun load(name: String): IslandSettings? = runCatching {
         val file = File(dir, "${sanitize(name)}.json")
-        if (!file.isFile) return null
-        return IslandSettings.tryFromJson(file.readText())
-    }
+        if (!file.isFile) null
+        else IslandSettings.tryFromJson(file.readText())
+    }.getOrNull()
 
-    fun delete(name: String): Boolean =
+    fun delete(name: String): Boolean = runCatching {
         File(dir, "${sanitize(name)}.json").delete()
+    }.getOrDefault(false)
 
     companion object {
         fun from(context: Context): IslandPresetStore = IslandPresetStore(

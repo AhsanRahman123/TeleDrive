@@ -158,13 +158,21 @@ class Vc279EvidenceUiTest {
             .assertIsDisplayed()
         composeRule.waitForIdle()
         shot("01-presets-panel.png")
-        // Pressed Save chip follows its pill shape.
+        // Guardian vc279: genuine held frame. The old capture
+        // waited for idle after down(), which let the press
+        // settle back to the resting frame (02 was byte-equal
+        // to 01). Hold the pointer down with the clock under
+        // test control, advance only into the pressed
+        // animation, and capture while still held.
+        composeRule.mainClock.autoAdvance = false
         composeRule.onNodeWithTag("island-preset-save")
             .performTouchInput { down(center) }
-        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(160)
         shot("02-preset-save-pressed.png")
         composeRule.onNodeWithTag("island-preset-save")
             .performTouchInput { up() }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
         // The press released as a tap: Preset 1 file saved.
         composeRule.onNodeWithTag("island-preset-Preset 1")
             .performScrollTo()
