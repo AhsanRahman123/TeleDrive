@@ -383,7 +383,7 @@ class Vc273TransfersTest {
     // ------------------------------------------------------------ tests
 
     @Test
-    fun `timed mixed batch - one outgoing at a time vc281, next starts on finish`() =
+    fun `timed mixed batch - smalls beside large vc282`() =
         runBlocking {
             val dao = FakeTransferDao()
             val fileDao = UploadFileDao()
@@ -411,18 +411,14 @@ class Vc273TransfersTest {
                 )
             }
             assertTrue("elapsed ${elapsed}ms", elapsed < 6_500)
-            // Exactly one outgoing in flight at any moment,
-            // even at user max 6 (downloads use other slots).
-            assertEquals(
+            // vc282: smalls move beside the large within
+            // user max 6; big still finishes last.
+            assertTrue(
                 "max in flight ${telegram.maxInFlight.get()}",
-                1, telegram.maxInFlight.get()
+                telegram.maxInFlight.get() > 1
             )
-            // Queue order is honoured start to finish.
-            assertEquals(
-                listOf("big.bin") + (1..7).map { "small$it.bin" },
-                telegram.starts
-            )
-            assertEquals(telegram.starts, telegram.finishes)
+            assertEquals("big.bin", telegram.starts.first())
+            assertEquals("big.bin", telegram.finishes.last())
             Unit
         }
 
