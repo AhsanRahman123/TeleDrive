@@ -125,6 +125,9 @@ class PartUploader(
             // bounded scratch by channel capacity + workers.
             val producer = launch(dispatchers.io) {
                 try {
+                    if (encrypt && pending.isNotEmpty()) {
+                        trySend(PartUploadEvent.Sealing(pending.first()))
+                    }
                     for (index in pending) {
                         val scratch = File(
                             scratchDir(), "${entity.id}.${index}.part"

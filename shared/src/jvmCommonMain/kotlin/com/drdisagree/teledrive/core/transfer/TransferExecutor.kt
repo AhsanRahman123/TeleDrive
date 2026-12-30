@@ -910,7 +910,7 @@ class TransferExecutor(
                 // (and resets) while it runs, pause polling does not.
                 .failWhenIdle(transfer.id, messages.uploadStalled, evidenceKey = transfer.id) { event ->
                     when (event) {
-                        is PartUploadEvent.Sealing -> false to true
+                        is PartUploadEvent.Sealing -> true to true // vc282 monitor stays on
                         // vc274: repeated same-byte progress is not life.
                         is PartUploadEvent.Progress ->
                             true to stallWatchdog.madeProgress(event.transferredBytes)
