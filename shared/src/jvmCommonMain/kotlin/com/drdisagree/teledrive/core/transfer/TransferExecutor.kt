@@ -291,6 +291,12 @@ class TransferExecutor(
         // even failed. The body now polls checkControl between preparation steps, and
         // a control exception thrown there lands in this catch with exactly the
         // in-loop semantics — paused stays queued-paused, cancelled ends CANCELLED.
+        // vc281: one user outgoing owns prep + bytes.
+        // The drainer claim already serialises claimed
+        // uploads; the lane also holds internal/icon/
+        // publish bypassers behind this transfer and
+        // serialises any direct executor caller.
+        val lanePermit = OutgoingUploadLane.shared.acquireUser(entity.id)
         return try {
             executeUploadBody(transfer, entity, localPath, sourceFile)
         } catch (e: TransferControlException) {
@@ -305,6 +311,8 @@ class TransferExecutor(
             // keeps its parts (upstream 4f829594).
             if (!e.paused) discardPartsIfFirstUpload(entity.id)
             if (e.paused) TransferOutcome.Paused else TransferOutcome.Canceled
+        } finally {
+            lanePermit.release()
         }
     }
 
@@ -445,12 +453,12 @@ class TransferExecutor(
         checkControl(transfer.id)
 
         // Only the byte phase passes the admission gate:
-        // one large upload moves bytes at a time (the
+        // one outgoing moves bytes at a time (the
         // upstream serial lane that sustained full line
         // speed in the 2026-12-30 proof), small files
-        // overtake beside it up to the user's concurrency,
-        // running uploads are never preempted. The gate
-        // caps in-flight large files, never bytes/second.
+        // included; they win claim order, never a second
+        // byte lane. The gate caps in-flight outgoing
+        // files, never bytes/second.
         // vc276 (Note 75): preparation is done. Waiting for a
         // byte slot is its own truthful state, not Preparing
         // and not Waiting for Telegram (nothing is issued yet).
@@ -654,7 +662,10 @@ class TransferExecutor(
                                     "lastUploadSignalAgeMs=" +
                                     "${gap.lastUploadSignalAgeMs ?: "never"} " +
                                     "networkDeclarations=" +
-                                    "${gap.networkDeclarations}"
+                                    "${gap.networkDeclarations} " +
+                                    "ongoing=${gap.ongoing} " +
+                                    "uploadSignalsSinceIncrease=" +
+                                    "${gap.uploadSignalsSinceIncrease}"
                             )
                         }
                         if (!firstByteLogged &&

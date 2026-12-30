@@ -184,19 +184,16 @@ interface TelegramClient {
     /**
      * Cancelling the collection aborts the upload and deletes the pending message.
      *
-     * vc275 (Note 5): Android moves bytes first via
-     * PreliminaryUploadFile with size-band priority (small files
-     * first, up to the user's max moving together), then sends
-     * with InputFileId once bytes are up. Matching is order-safe
-     * (UploadSessionMatcher buffers terminal/progress updates
-     * until registration) and readiness is judged by bytes, never
-     * by isUploadingCompleted alone — the two vc273 hang defects.
-     * Waiting events name the full plain reason; the executor's
-     * changed-bytes stall watchdog bounds every wait. Desktop
-     * stays direct-send for now (named follow-up, not claimed).
-     * Preliminary upload is issued inside this flow on the
-     * already-staged path, so encrypted files upload their sealed
-     * staging file, never plaintext.
+     * vc281 (Android original = source of truth): direct
+     * send on both platforms — InputFileLocal inside
+     * SendMessage, no preliminary lane. Matching is
+     * order-safe (UploadSessionMatcher buffers
+     * terminal/progress updates until registration).
+     * Waiting events name the full plain reason; the
+     * executor's changed-bytes stall watchdog bounds
+     * every wait. The staged path is uploaded as-is, so
+     * encrypted files upload their sealed staging file,
+     * never plaintext.
      */
     fun uploadDocument(
         chatId: Long,
@@ -208,10 +205,11 @@ interface TelegramClient {
     ): Flow<TelegramUploadEvent>
 
     /**
-     * vc276 (Note 49): internal decoration uploads (folder
-     * state, index snapshot, key backup) at the LOWEST TDLib
-     * priority, never above user bytes. Platforms without a
-     * preliminary lane delegate to [uploadDocument].
+     * Internal decoration uploads (folder state, index
+     * snapshot, key backup). vc281: callers defer behind
+     * the user outgoing lane before issuing, so these
+     * never compete with user bytes; the send itself is
+     * the same direct path as [uploadDocument].
      */
     fun uploadInternalDocument(
         chatId: Long,

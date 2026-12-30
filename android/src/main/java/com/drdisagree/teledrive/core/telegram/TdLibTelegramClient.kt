@@ -383,9 +383,13 @@ class TdLibTelegramClient(
                 }
             } else {
                 parametersReady = true
-                // vc276: TDLib must be told the network type at
-                // start, not only on proxy change.
-                scope.launch { reconnect() }
+                // vc281 (upstream watcher shape): seed the
+                // network declaration silently. No forced
+                // initial SetNetworkType — that reopens
+                // every TDLib connection for a network that
+                // never changed. Only a settled available/
+                // lost change declares, after 10 s.
+                scope.launch { seedNetworkDeclaration() }
             }
         }
     }
@@ -560,8 +564,8 @@ class TdLibTelegramClient(
      */
     override suspend fun reconnect() {
         if (client == null || !parametersReady) return
-        // Forced declaration (start declares once through
-        // here; proxy change forces a fresh route). Records
+        // Forced declaration (proxy change forces a fresh
+        // route; vc281 removed the forced start one). Records
         // the declaration in the policy so the callback
         // stays quiet until a real settled change.
         networkTypeMutex.withLock {
@@ -571,16 +575,25 @@ class TdLibTelegramClient(
         }
     }
 
+    /** vc281: record the starting network without declaring it. */
+    private suspend fun seedNetworkDeclaration() {
+        if (client == null || !parametersReady) return
+        networkTypeMutex.withLock {
+            val (kind, key) = currentNetworkKindAndKey()
+            networkDeclarationPolicy.observe(
+                kind, key, System.currentTimeMillis()
+            )
+            lastDeclaredNetworkType =
+                kind.toTdNetworkType().javaClass.name
+        }
+    }
+
     /**
-     * Guardian defect 2 + vc277 callback path. Observes the
-     * default network and declares only a change that stays
-     * true through the policy's settle window; same-network
-     * capability churn and transient handover flips declare
-     * nothing, so SetNetworkType cannot reopen every TDLib
-     * connection (and kill in-flight upload parts) for a
-     * network that never really changed. Before parameters
-     * are ready nothing is recorded, so the start
-     * declaration still happens exactly once.
+     * vc281 callback path (available/lost only): declares
+     * only a change that stays true through the 10 s
+     * settle window, so SetNetworkType cannot reopen
+     * every TDLib connection (and kill in-flight upload
+     * parts) for a network that never really changed.
      */
     private suspend fun declareNetworkTypeIfChanged() {
         if (client == null || !parametersReady) return
@@ -716,15 +729,6 @@ class TdLibTelegramClient(
                     }
 
                     override fun onLost(network: Network) {
-                        scope.launch {
-                            declareNetworkTypeIfChanged()
-                        }
-                    }
-
-                    override fun onCapabilitiesChanged(
-                        network: Network,
-                        capabilities: NetworkCapabilities
-                    ) {
                         scope.launch {
                             declareNetworkTypeIfChanged()
                         }
@@ -1375,21 +1379,19 @@ class TdLibTelegramClient(
         thumbnailPath: String?,
         internal: Boolean
     ): Flow<TelegramUploadEvent> = callbackFlow<TelegramUploadEvent> {
-        // vc275 (Note 5): preliminary lane re-landed order-safe.
-        // Bytes move first via PreliminaryUploadFile (parallel per
-        // file, size-band priority so a small file is never
-        // starved behind a big one), then the message is sent
-        // with InputFileId once bytes are up. Both vc273 hang
-        // defects are designed out by UploadSessionMatcher:
-        // terminal/progress updates are buffered and replayed
-        // after registration (no dropped completion), and
-        // readiness is judged by uploadedSize >= size, never by
-        // waiting for isUploadingCompleted (TDLib sets that only
-        // after the file is sent). One inbox coroutine owns the
-        // matcher; no plain vars are shared across coroutines.
-        // The executor stall watchdog bounds every wait;
-        // vc275 changed its zero-byte semantics on purpose
-        // (repeated zero bytes are not life) per cause report.
+        // vc281 (Android original = source of truth):
+        // direct send, exactly the upstream shape — the
+        // local file rides inside SendMessage
+        // (InputFileLocal) and TDLib moves the bytes as
+        // part of sending that one message. No preliminary
+        // lane, no size-band priority, no second request
+        // competing with the send. The vc273 hang defects
+        // stay designed out by UploadSessionMatcher:
+        // terminal/progress updates are buffered and
+        // replayed after registration (no dropped
+        // completion), one inbox coroutine owns the
+        // matcher, and the executor stall watchdog bounds
+        // every wait.
         val thumbnail = thumbnailPath?.let {
             TdApi.InputThumbnail(TdApi.InputFileLocal(it), THUMBNAIL_EDGE, THUMBNAIL_EDGE)
         }
@@ -1399,14 +1401,13 @@ class TdLibTelegramClient(
         )
         val subscribed = CompletableDeferred<Unit>()
         val ready = CompletableDeferred<Unit>()
-        val fallback = CompletableDeferred<Unit>()
 
         // Guardian fix: the session (consumer, collector and
         // the issuing driver) lives in its OWN scope, not the
         // flow scope. Cancelling the flow sends CancelRequested
         // through the matcher and keeps the consumer/collector
-        // alive to execute DeleteLanded; a preliminary upload
-        // or SendMessage still in flight at cancel time still
+        // alive to execute DeleteLanded; a SendMessage
+        // still in flight at cancel time still
         // registers, and the matcher cancels/deletes the late
         // registration instead of orphaning/duplicating it.
         val sessionScope = CoroutineScope(
@@ -1418,7 +1419,7 @@ class TdLibTelegramClient(
             java.util.concurrent.atomic.AtomicBoolean(false)
         val sentMessageId =
             java.util.concurrent.atomic.AtomicLong(0L)
-        val preliminaryFileId =
+        val sentFileId =
             java.util.concurrent.atomic.AtomicInteger(-1)
         val lastUploadedBytes =
             java.util.concurrent.atomic.AtomicLong(0L)
@@ -1497,14 +1498,23 @@ class TdLibTelegramClient(
                                 )
                             )
                         }
-                        is UploadMatcherEffect.FallbackDirect ->
-                            fallback.complete(Unit)
-                        is UploadMatcherEffect.CancelPreliminary ->
-                            client?.send(
-                                TdApi.CancelPreliminaryUploadFile(
-                                    effect.fileId
-                                )
-                            ) { }
+                        is UploadMatcherEffect.CancelFile -> {
+                            // Direct send: cancelling the file
+                            // means deleting its pending
+                            // message. If SendMessage has not
+                            // returned yet, the late
+                            // MessageRegistered deletes it.
+                            val pendingId = sentMessageId.get()
+                            if (pendingId != 0L) {
+                                client?.send(
+                                    TdApi.DeleteMessages(
+                                        chatId,
+                                        longArrayOf(pendingId),
+                                        true
+                                    )
+                                ) { }
+                            }
+                        }
                         is UploadMatcherEffect.DeleteMessage ->
                             client?.send(
                                 TdApi.DeleteMessages(
@@ -1524,11 +1534,10 @@ class TdLibTelegramClient(
                         is UploadMatcherEffect.Canceled -> {
                             finished.set(true)
                             cancelRequested.set(true)
-                            // Wake a driver parked on ready/
-                            // fallback so it reaches its cancel
+                            // Wake anything parked on ready so it
+                            // reaches its cancel
                             // check instead of hanging.
                             ready.complete(Unit)
-                            fallback.complete(Unit)
                             close()
                         }
                     }
@@ -1626,7 +1635,7 @@ class TdLibTelegramClient(
         val rechecker = sessionScope.launch {
             while (!ready.isCompleted) {
                 delay(30_000L.milliseconds)
-                val fileId = preliminaryFileId.get().takeIf { it >= 0 } ?: continue
+                val fileId = sentFileId.get().takeIf { it >= 0 } ?: continue
                 if (ready.isCompleted) break
                 val current = runCatching {
                     send(TdApi.GetFile(fileId))
@@ -1647,152 +1656,80 @@ class TdLibTelegramClient(
 
         val driver = sessionScope.launch {
             try {
-        subscribed.await()
-        terminalSubscribed.await()
-        val sizeBytes = runCatching { File(localPath).length() }
-            .getOrDefault(-1L)
-        // vc276 (Note 49): one shared user priority; internal
-        // decoration uploads lowest, never above user bytes.
-        val priority = if (internal) {
-            com.drdisagree.teledrive.core.transfer
-                .UploadPriority.internalTdlibPriority()
-        } else {
-            com.drdisagree.teledrive.core.transfer
-                .UploadPriority.tdlibPriority(sizeBytes)
-        }
-        SafeLog.d(
-            TAG,
-            "Upload issued: chatId=$chatId file=$fileName " +
-                "size=$sizeBytes mime=$mimeType priority=$priority " +
-                "internal=$internal " +
-                "connection=${_connectionState.value} " +
-                "ahead=${aheadCount()}"
-        )
-
-        if (cancelRequested.get()) return@launch
-        val preliminary = if (sizeBytes == 0L) {
-            null
-        } else {
-            try {
-                send(
-                    TdApi.PreliminaryUploadFile(
-                        TdApi.InputFileLocal(localPath),
-                        TdApi.FileTypeDocument(),
-                        priority
-                    )
-                )
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: TelegramException) {
-                // Refused before any byte/message exists: direct
-                // send through the same matcher cannot duplicate.
-                SafeLog.w(
+                subscribed.await()
+                terminalSubscribed.await()
+                val sizeBytes = runCatching { File(localPath).length() }
+                    .getOrDefault(-1L)
+                SafeLog.d(
                     TAG,
-                    "Preliminary upload refused for $fileName " +
-                        "(${error.code}: ${error.message}); " +
-                        "direct send fallback"
+                    "Upload issued: chatId=$chatId file=$fileName " +
+                        "size=$sizeBytes mime=$mimeType " +
+                        "internal=$internal directSend=true " +
+                        "connection=${_connectionState.value} " +
+                        "ahead=${aheadCount()}"
                 )
-                inbox.trySend(UploadMatcherEvent.PreliminaryRefused)
-                fallback.await()
-                null
-            }
-        }
-
-        val content = if (preliminary != null) {
-            preliminaryFileId.set(preliminary.id)
-            inbox.trySend(
-                UploadMatcherEvent.PreliminaryRegistered(
-                    preliminary.id, sizeBytes
+                if (cancelRequested.get()) return@launch
+                // vc281: upstream Android direct send. The
+                // local file is the message content; TDLib
+                // uploads it as part of sending this one
+                // message (newer upstream carries an
+                // ownSend sendingId in MessageSendOptions;
+                // the tree in hand sends plain, and the
+                // matcher correlates by pending message id
+                // either way). Internal decoration takes
+                // the same path — it defers behind the user
+                // outgoing lane before it ever gets here,
+                // so it needs no priority of its own.
+                val content = TdApi.InputMessageDocument(
+                    TdApi.InputFileLocal(localPath),
+                    thumbnail,
+                    true,
+                    TdApi.FormattedText(caption, emptyArray())
                 )
-            )
-            if (cancelRequested.get()) return@launch
-            trySend(TelegramUploadEvent.Started(0L))
-            // Cached-file case: bytes may already be up with no
-            // further UpdateFile coming.
-            val current = runCatching {
-                send(TdApi.GetFile(preliminary.id))
-            }.getOrNull()
-            if (current != null) {
+                val floodSeconds = pacer.floodWaitSeconds
+                if (floodSeconds > 0) {
+                    trySend(
+                        TelegramUploadEvent.Waiting(
+                            UploadWaitReason.FloodWait(
+                                floodSeconds.toLong()
+                            )
+                        )
+                    )
+                }
+                val pending: TdApi.Message = paced {
+                    send(
+                        TdApi.SendMessage(
+                            chatId, null, null, null, null, content
+                        )
+                    )
+                }
+                sentMessageId.set(pending.id)
+                val pendingFileId =
+                    (pending.content as? TdApi.MessageDocument)
+                        ?.document?.document?.id
+                if (pendingFileId != null) {
+                    sentFileId.set(pendingFileId)
+                    inbox.trySend(
+                        UploadMatcherEvent.FileRegistered(
+                            pendingFileId, sizeBytes
+                        )
+                    )
+                }
+                trySend(TelegramUploadEvent.Started(pending.id))
+                // Registration is just another inbox event:
+                // a terminal update that already arrived is
+                // replayed by the matcher.
                 inbox.trySend(
-                    UploadMatcherEvent.FileProgress(
-                        fileId = current.id,
-                        uploadedBytes =
-                            current.remote?.uploadedSize ?: 0L,
-                        totalBytes = current.size.takeIf { it > 0 }
-                            ?: current.expectedSize,
-                        isUploadingCompleted =
-                            current.remote?.isUploadingCompleted == true
-                    )
+                    UploadMatcherEvent.MessageRegistered(pending.id)
                 )
-            }
-            ready.await()
-            SafeLog.d(
-                TAG,
-                "Upload bytes ready: file=$fileName " +
-                    "tdlibFileId=${preliminary.id} size=$sizeBytes"
-            )
-            val floodSeconds = pacer.floodWaitSeconds
-            if (floodSeconds > 0) {
-                trySend(
-                    TelegramUploadEvent.Waiting(
-                        UploadWaitReason.FloodWait(floodSeconds.toLong())
-                    )
+                SafeLog.d(
+                    TAG,
+                    "Upload send accepted: file=$fileName " +
+                        "messageId=${pending.id} " +
+                        "sendingState=" +
+                        "${pending.sendingState?.javaClass?.simpleName ?: "sent"} " +
+                        "tdlibFileId=${sentFileId.get()}"
                 )
-            } else {
-                trySend(
-                    TelegramUploadEvent.Waiting(
-                        UploadWaitReason.Finishing
-                    )
-                )
-            }
-            TdApi.InputMessageDocument(
-                TdApi.InputFileId(preliminary.id),
-                thumbnail,
-                true,
-                TdApi.FormattedText(caption, emptyArray())
-            )
-        } else {
-            TdApi.InputMessageDocument(
-                TdApi.InputFileLocal(localPath),
-                thumbnail,
-                true,
-                TdApi.FormattedText(caption, emptyArray())
-            )
-        }
-
-        if (cancelRequested.get()) return@launch
-        val pending: TdApi.Message =
-            paced { send(TdApi.SendMessage(chatId, null, null, null, null, content)) }
-        sentMessageId.set(pending.id)
-        if (preliminary == null) {
-            // Direct send (zero-byte or refused fallback): progress
-            // arrives under the pending message's file id.
-            val pendingFileId =
-                (pending.content as? TdApi.MessageDocument)
-                    ?.document?.document?.id
-            if (pendingFileId != null) {
-                preliminaryFileId.set(pendingFileId)
-                inbox.trySend(
-                    UploadMatcherEvent.PreliminaryRegistered(
-                        pendingFileId, sizeBytes
-                    )
-                )
-            }
-            trySend(TelegramUploadEvent.Started(pending.id))
-        }
-        // Registration is just another inbox event: a terminal
-        // update that already arrived is replayed by the matcher.
-        inbox.trySend(
-            UploadMatcherEvent.MessageRegistered(pending.id)
-        )
-        SafeLog.d(
-            TAG,
-            "Upload send accepted: file=$fileName " +
-                "messageId=${pending.id} " +
-                "sendingState=${pending.sendingState?.javaClass?.simpleName ?: "sent"} " +
-                "tdlibFileId=${preliminaryFileId.get()}"
-        )
-
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: TelegramException) {

@@ -277,22 +277,31 @@ class TransferQueueDrainer(
 
     private suspend fun nextClaimable(
         includeBackups: Boolean,
-        skip: Set<String> = emptySet()
+        skip: Set<String> = emptySet(),
+        includeUploads: Boolean = true
     ): TransferEntity? {
         val types = TransferType.entries.filter { type ->
             type != TransferType.ARCHIVE_DOWNLOAD &&
-                (includeBackups || type != TransferType.BACKUP)
+                (includeBackups || type != TransferType.BACKUP) &&
+                (includeUploads || type.isIncoming)
         }
         if (types.isEmpty()) return null
         return transferDao.nextQueuedOf(types, skip.size + 1).firstOrNull { it.id !in skip }
     }
 
     private suspend fun claimNextQueued(includeBackups: Boolean): String? = claimLock.withLock {
-        // The user's concurrency setting applies to uploads, backups and downloads alike.
-        // TDLib handles per-file network scheduling; the app only limits active transfer jobs.
+        // vc281 (upstream Android shape): one outgoing
+        // claimed at a time — preparation and bytes of a
+        // single upload/backup — while downloads use the
+        // other slots of the user's 1-6 setting. Claim
+        // order still favours a waiting small file ahead
+        // of a waiting large (priority column); it just
+        // never runs beside the running outgoing.
+        val uploading = executing.values.any { !it.isIncoming }
         val next = nextClaimable(
             includeBackups = includeBackups,
-            skip = executing.keys
+            skip = executing.keys,
+            includeUploads = !uploading
         ) ?: return@withLock null
         transferDao.setState(next.id, TransferState.RUNNING, System.currentTimeMillis())
         executing[next.id] = next.type

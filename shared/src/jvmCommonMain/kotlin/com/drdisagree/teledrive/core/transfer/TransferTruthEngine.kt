@@ -409,46 +409,15 @@ class TransferTruthEngine {
 }
 
 /**
- * Upload priorities. Claim order favours small files (vc275
- * Note 5). TDLib preliminary priority: strict size bands
- * (vc275: big 16 behind every smaller upload 24-32) made a
- * big file move only in gaps, but vc276's ONE shared
- * priority went too far the other way — TDLib documents
- * equal priority as FIFO ("the first one for which
- * preliminaryUploadFile was called will be uploaded
- * first"), so a small file admitted by the byte gate to
- * overtake still queued inside TDLib behind every large
- * file issued before it. vc277: every large file stays
- * equal (no large file starves another) and a small file
- * sits exactly one step above, so it overtakes queued
- * large files and finishes in seconds; the bounded gap
- * in a running big file is the small file's own size,
- * never an open-ended wait. Internal decoration uploads
- * (folder state, index snapshot, key backup) run at the
- * lowest priority, never above user bytes.
+ * Upload claim priority. vc281: direct send has no TDLib
+ * preliminary priority to set (the 24/25/1 bands are
+ * gone with the lane); small files win claim order ahead
+ * of a waiting large, and exactly one outgoing runs.
  */
 object UploadPriority {
 
-    /** TDLib preliminary-upload priority for large user files. */
-    const val USER_TDLIB_PRIORITY: Int = 24
-
-    /** One step above large files, for small-file overtake. */
-    const val SMALL_TDLIB_PRIORITY: Int = USER_TDLIB_PRIORITY + 1
-
-    /** At or below this, a file overtakes inside TDLib too. */
+    /** At or below this, a file counts as small for claim order. */
     const val SMALL_FILE_BYTES: Long = 10L * 1024 * 1024
-
-    /** Lowest TDLib priority for internal decoration uploads. */
-    const val INTERNAL_TDLIB_PRIORITY: Int = 1
-
-    fun tdlibPriority(sizeBytes: Long): Int =
-        if (sizeBytes in 1..SMALL_FILE_BYTES) {
-            SMALL_TDLIB_PRIORITY
-        } else {
-            USER_TDLIB_PRIORITY
-        }
-
-    fun internalTdlibPriority(): Int = INTERNAL_TDLIB_PRIORITY
 
     /**
      * App claim priority for uploads. Kept in 1..5 so a user's

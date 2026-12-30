@@ -57,57 +57,43 @@ class Vc280UploadEngineTest {
     }
 
     @Test
-    fun smallOvertakesBesideBigUpToUserMax() {
-        assertTrue(UploadByteGate.canAdmit(1, small, 2))
-        assertTrue(UploadByteGate.canAdmit(5, small, 6))
-        assertFalse(UploadByteGate.canAdmit(6, small, 6))
-        // User max 1 is serial by their choice, smalls included.
+    fun smallNeverBesideBigVc281() {
+        // vc281 supersedes the vc280 overtake: one
+        // outgoing at a time, every size, every max.
+        assertFalse(UploadByteGate.canAdmit(1, small, 2))
+        assertFalse(UploadByteGate.canAdmit(5, small, 6))
         assertFalse(UploadByteGate.canAdmit(1, small, 1))
         assertTrue(UploadByteGate.canAdmit(0, small, 1))
     }
 
     @Test
-    fun nextLargeStartsInstantlyAndSmallsDoNotStarveIt() =
+    fun nextOutgoingStartsInstantlyVc281() =
         runBlocking {
             val gate = UploadByteGate()
             val a = gate.acquire(big, 6)
-            // Small overtakes beside the running big file.
-            val s1 = withTimeout(1_000L) { gate.acquire(small, 6) }
-            // Next large waits for the lane, never preempts.
-            val bDeferred = async { gate.acquire(big, 6) }
+            val sDeferred = async { gate.acquire(small, 6) }
             delay(120L)
-            assertFalse(bDeferred.isCompleted)
-            s1.release()
-            delay(120L)
-            assertFalse(
-                "large lane still held by A",
-                bDeferred.isCompleted
-            )
+            assertFalse(sDeferred.isCompleted)
             a.release()
-            val b = withTimeout(1_000L) { bDeferred.await() }
-            b.release()
+            val s1 = withTimeout(1_000L) { sDeferred.await() }
+            s1.release()
         }
 
     @Test
-    fun endlessSmallsCannotStarveWaitingLarge() = runBlocking {
+    fun fifoOrderVc281() = runBlocking {
         val gate = UploadByteGate()
         val a = gate.acquire(big, 2)
         val bDeferred = async { gate.acquire(big, 2) }
         delay(80L)
-        // One small may overtake past waiting B (max 2 slots);
-        // the next small must queue behind B, so B starts as
-        // soon as A and the one overtaking small finish.
-        val s1 = withTimeout(1_000L) { gate.acquire(small, 2) }
-        val s2Deferred = async { gate.acquire(small, 2) }
+        val sDeferred = async { gate.acquire(small, 2) }
         delay(120L)
-        assertFalse(s2Deferred.isCompleted)
+        assertFalse(bDeferred.isCompleted)
+        assertFalse(sDeferred.isCompleted)
         a.release()
-        s1.release()
         val b = withTimeout(1_000L) { bDeferred.await() }
-        // Now s2 may overtake beside B.
-        val s2 = withTimeout(1_000L) { s2Deferred.await() }
-        s2.release()
         b.release()
+        val s1 = withTimeout(1_000L) { sDeferred.await() }
+        s1.release()
     }
 
     @Test

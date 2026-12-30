@@ -48,8 +48,9 @@ class Vc277UploadMovementTest {
     @Test
     fun transientNetworkFlipNeverDeclares() {
         val policy = NetworkTypeDeclarationPolicy()
+        // vc281: seeded silent, never force-declared.
         assertEquals(
-            NetworkDeclarationDecision.Declare,
+            NetworkDeclarationDecision.Suppress,
             policy.observe(DeclaredNetworkKind.WIFI, "wifi-1", 0L)
         )
         assertTrue(
@@ -169,23 +170,13 @@ class Vc277UploadMovementTest {
         assertFalse(notice.isFresh(1_000L + SpeedLimitNotice.TTL_MS * 4L))
     }
 
-    // Small files overtake queued large files inside
-    // TDLib by exactly one priority step (equal priority
-    // is FIFO, so vc276's shared 24 made the gate's
-    // overtake a lie); every large file stays equal so
-    // no large file starves another, and internal
-    // decoration stays lowest, never above user bytes.
+    // vc281: small files win claim order ahead of a
+    // waiting large; there is no TDLib priority step.
     @Test
-    fun smallUploadOvertakesByOnePriorityStep() {
-        val small = UploadPriority.tdlibPriority(500_000L)
-        val smallEdge = UploadPriority.tdlibPriority(10L * 1024 * 1024)
-        val medium = UploadPriority.tdlibPriority(50_000_000L)
-        val big = UploadPriority.tdlibPriority(1_800_000_000L)
-        assertEquals(small, smallEdge)
-        assertEquals(medium, big)
-        assertEquals(big + 1, small)
+    fun smallUploadWinsClaimOrder() {
         assertTrue(
-            UploadPriority.internalTdlibPriority() < big
+            UploadPriority.claimPriority(500_000L) >
+                UploadPriority.claimPriority(1_800_000_000L)
         )
     }
 }

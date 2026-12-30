@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.core.publish
 
+import com.drdisagree.teledrive.core.transfer.OutgoingUploadLane
 import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.core.files.Hashing
 import com.drdisagree.teledrive.core.telegram.RemoteDocument
@@ -1317,6 +1318,9 @@ class ManifestPostReplacer(
         caption: String
     ): RemoteDocument? {
         var document: RemoteDocument? = null
+        // vc281: publish replacement bytes defer behind a
+        // user outgoing; they never compete with it.
+        OutgoingUploadLane.shared.awaitInternalTurn()
         try {
             telegramClient.uploadDocument(
                 chatId = chatId,

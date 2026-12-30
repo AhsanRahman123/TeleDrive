@@ -37,7 +37,11 @@ class UploadEvidenceRecorder {
         val endedAtMs: Long,
         /** Age of the newest upload signal at gap end, or null if none ever. */
         val lastUploadSignalAgeMs: Long?,
-        val networkDeclarations: Int
+        val networkDeclarations: Int,
+        /** vc281: true while the stall is still ongoing. */
+        val ongoing: Boolean = false,
+        /** vc281: upload signals since this transfer last moved. */
+        val uploadSignalsSinceIncrease: Int = 0
     )
 
     data class Snapshot(
@@ -90,6 +94,8 @@ class UploadEvidenceRecorder {
         var lastIncreaseAtMs: Long = 0L
         var firstBytes: Long = -1L
         var firstAtMs: Long = 0L
+        var signalsAtLastIncrease: Int = 0
+        var ongoingReported: Boolean = false
     }
 
     private var uploadSignals = 0
@@ -139,7 +145,11 @@ class UploadEvidenceRecorder {
      * Returns the [Gap] when bytes resume after more than
      * [GAP_MS] without an increase; same-byte repeats never
      * reset the gap clock, so a frozen counter cannot hide
-     * its own stall.
+     * its own stall. vc281: a same-byte repeat past the
+     * threshold also returns the gap ONCE while it is
+     * still ongoing (with the upload signals recorded
+     * since this transfer last moved), so a stall that
+     * never resumes still leaves evidence in the log.
      */
     @Synchronized
     fun recordProgress(
@@ -154,9 +164,26 @@ class UploadEvidenceRecorder {
             track.firstAtMs = nowMs
             track.lastBytes = transferredBytes
             track.lastIncreaseAtMs = nowMs
+            track.signalsAtLastIncrease = uploadSignals
             return null
         }
-        if (transferredBytes <= track.lastBytes) return null
+        if (transferredBytes <= track.lastBytes) {
+            val stalledMs = nowMs - track.lastIncreaseAtMs
+            if (stalledMs > GAP_MS && !track.ongoingReported) {
+                track.ongoingReported = true
+                return Gap(
+                    gapMs = stalledMs,
+                    endedAtMs = nowMs,
+                    lastUploadSignalAgeMs = lastUploadSignalAtMs
+                        ?.let { (nowMs - it).coerceAtLeast(0L) },
+                    networkDeclarations = networkDeclarations,
+                    ongoing = true,
+                    uploadSignalsSinceIncrease =
+                        uploadSignals - track.signalsAtLastIncrease
+                )
+            }
+            return null
+        }
         val deltaBytes = transferredBytes - track.lastBytes
         val deltaMs = nowMs - track.lastIncreaseAtMs
         var gap: Gap? = null
@@ -171,7 +198,10 @@ class UploadEvidenceRecorder {
                 endedAtMs = nowMs,
                 lastUploadSignalAgeMs = lastUploadSignalAtMs
                     ?.let { (nowMs - it).coerceAtLeast(0L) },
-                networkDeclarations = networkDeclarations
+                networkDeclarations = networkDeclarations,
+                ongoing = false,
+                uploadSignalsSinceIncrease =
+                    uploadSignals - track.signalsAtLastIncrease
             )
         } else if (deltaMs in PEAK_MIN_MS..GAP_MS) {
             val rate = deltaBytes * 1_000L / deltaMs
@@ -179,6 +209,8 @@ class UploadEvidenceRecorder {
         }
         track.lastBytes = transferredBytes
         track.lastIncreaseAtMs = nowMs
+        track.signalsAtLastIncrease = uploadSignals
+        track.ongoingReported = false
         return gap
     }
 

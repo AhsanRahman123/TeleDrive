@@ -24,14 +24,14 @@ import kotlinx.coroutines.withTimeoutOrNull
  * per-file part parallelism saturates the line inside the
  * one large file; the gate never limits bytes per second.
  *
- * Inside the user's 1-6 active slots, a small file may
- * overtake beside the running big file (finishes in
- * seconds, never preempts it), bounded so an endless
- * small queue cannot starve the next large file: at most
- * userMax-1 smalls pass a waiting large, then smalls queue
- * behind it. Admission is FIFO otherwise, so the next
- * large starts the moment the lane frees. User max 1 is
- * fully serial by their choice. Downloads do not pass
+ * vc281 (Android original = source of truth): exactly
+ * ONE outgoing moves bytes at a time at every user
+ * maximum, small files included. A small file wins
+ * claim priority ahead of a waiting large (claim order
+ * in the drainer), but never moves bytes beside a
+ * running outgoing — upstream claims one outgoing at a
+ * time and lets downloads use the other 1-6 slots.
+ * Admission is FIFO otherwise. Downloads do not pass
  * this gate.
  */
 class UploadByteGate {
@@ -60,9 +60,6 @@ class UploadByteGate {
     private var active = 0
     private var nextSeq = 0L
     private val waiters = mutableListOf<Waiter>()
-
-    /** Smalls admitted past the oldest waiting large file. */
-    private var overtakesPastLarge = 0
 
     /**
      * Wait for admission. [controlCheck] runs every 250 ms
@@ -111,40 +108,16 @@ class UploadByteGate {
     }
 
     /**
-     * Admit every waiter the policy allows, oldest first.
-     * A small file may pass a waiting large file only
-     * [overtakesPastLarge] times per large file, so the
-     * next large is never starved by smalls and starts the
-     * moment the lane frees.
+     * Admit the oldest waiter into an empty lane. FIFO:
+     * the next outgoing starts the moment the lane frees,
+     * and no waiter ever runs beside another.
      */
     private fun admitLocked() {
-        while (true) {
-            val oldestLarge = waiters
-                .filter { it.sizeBytes > SMALL_FILE_BYTES }
-                .minByOrNull { it.seq }
-            val next = waiters
-                .filter { canAdmit(active, it.sizeBytes, it.userMax) }
-                .filter { waiter ->
-                    val passingLarge = oldestLarge != null &&
-                        waiter.sizeBytes <= SMALL_FILE_BYTES &&
-                        waiter.seq > oldestLarge.seq
-                    !passingLarge ||
-                        overtakesPastLarge <
-                        (waiter.userMax.coerceIn(1, 6) - 1)
-                            .coerceAtLeast(0)
-                }
-                .minByOrNull { it.seq } ?: return
-            waiters.remove(next)
-            active++
-            if (next.sizeBytes > SMALL_FILE_BYTES) {
-                overtakesPastLarge = 0
-            } else if (oldestLarge != null &&
-                next.seq > oldestLarge.seq
-            ) {
-                overtakesPastLarge++
-            }
-            next.admitted.complete(Unit)
-        }
+        if (active > 0) return
+        val next = waiters.minByOrNull { it.seq } ?: return
+        waiters.remove(next)
+        active++
+        next.admitted.complete(Unit)
     }
 
     companion object {
@@ -154,7 +127,7 @@ class UploadByteGate {
         /** Large uploads moving bytes at once: exactly one. */
         const val MAX_BYTE_SLOTS: Int = 1
 
-        /** At or below this, a file may overtake the byte cap. */
+        /** Claim-priority small threshold (drainer order only). */
         const val SMALL_FILE_BYTES: Long = 10L * 1024 * 1024
 
         private const val CONTROL_POLL_MS: Long = 250L
@@ -166,16 +139,16 @@ class UploadByteGate {
             sizeBytes: Long,
             userMax: Int
         ): Boolean {
+            // vc281: one outgoing byte lane at every user
+            // maximum and every size. The user's 1-6
+            // setting still bounds claimed slots (downloads
+            // beside the one outgoing); it never admits a
+            // second outgoing.
+            @Suppress("UNUSED_PARAMETER")
             val max = userMax.coerceIn(1, 6)
-            return if (sizeBytes <= SMALL_FILE_BYTES) {
-                // Small files overtake beside the big file,
-                // up to the user's own active maximum.
-                active < max
-            } else {
-                // One large byte lane: admitted only into an
-                // empty lane, at every user maximum.
-                active == 0
-            }
+            @Suppress("UNUSED_EXPRESSION")
+            sizeBytes
+            return active == 0
         }
     }
 }

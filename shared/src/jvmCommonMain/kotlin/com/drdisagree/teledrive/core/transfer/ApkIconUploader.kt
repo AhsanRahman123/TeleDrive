@@ -74,6 +74,12 @@ class ApkIconUploader(
             iconMimeType = "image/jpeg"
         }
 
+        // vc281: the icon is outgoing bytes too. It runs
+        // as part of its own transfer's preparation, but
+        // defers behind any other user outgoing.
+        OutgoingUploadLane.shared.awaitInternalTurn(
+            exceptOwner = entity.id
+        )
         SafeLog.d(TAG, "APK icon upload started for ${entity.name}")
         var resultId: String? = null
         try {

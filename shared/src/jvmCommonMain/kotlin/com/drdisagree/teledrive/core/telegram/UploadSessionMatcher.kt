@@ -1,8 +1,10 @@
 package com.drdisagree.teledrive.core.telegram
 
 /**
- * vc275 (Note 5): order-safe matching for one preliminary-upload
- * session. Pure and TdApi-free; the Android adapter maps TDLib
+ * vc275 (Note 5) + vc281: order-safe matching for one
+ * direct-send upload session (InputFileLocal inside
+ * SendMessage, the upstream Android shape; no
+ * preliminary lane). Pure and TdApi-free; the Android adapter maps TDLib
  * updates to these events and funnels them through ONE inbox
  * coroutine, so this state machine is the single owner of the
  * session state (vc273 shared plain vars across coroutines).
@@ -13,11 +15,10 @@ package com.drdisagree.teledrive.core.telegram
  *    registration, never dropped by an isCompleted check.
  *  - Defect B (readiness flag): Ready is judged by bytes
  *    (uploadedSize >= size) or an already-remote file, NEVER by
- *    waiting for isUploadingCompleted alone — TDLib only sets
- *    that after the file is sent in a message.
+ *    waiting for isUploadingCompleted alone.
  */
 sealed interface UploadMatcherEvent<out T> {
-    data class PreliminaryRegistered(
+    data class FileRegistered(
         val fileId: Int,
         val sizeBytes: Long
     ) : UploadMatcherEvent<Nothing>
@@ -48,8 +49,6 @@ sealed interface UploadMatcherEvent<out T> {
     ) : UploadMatcherEvent<Nothing>
 
     data object CancelRequested : UploadMatcherEvent<Nothing>
-
-    data object PreliminaryRefused : UploadMatcherEvent<Nothing>
 }
 
 sealed interface UploadMatcherEffect<out T> {
@@ -67,10 +66,7 @@ sealed interface UploadMatcherEffect<out T> {
         val message: String
     ) : UploadMatcherEffect<Nothing>
 
-    /** Preliminary refused before any byte/message: direct-send. */
-    data object FallbackDirect : UploadMatcherEffect<Nothing>
-
-    data class CancelPreliminary(
+    data class CancelFile(
         val fileId: Int
     ) : UploadMatcherEffect<Nothing>
 
@@ -88,14 +84,13 @@ sealed interface UploadMatcherEffect<out T> {
 
 class UploadSessionMatcher<T>(private val chatId: Long) {
 
-    private var preliminaryFileId: Int? = null
+    private var registeredFileId: Int? = null
     private var sizeBytes: Long = -1L
     private var pendingMessageId: Long? = null
     private var maxUploadedBytes: Long = 0L
     private var readyEmitted: Boolean = false
     private var terminalEmitted: Boolean = false
     private var cancelRequested: Boolean = false
-    private var fallbackEmitted: Boolean = false
 
     // Latest progress per file id seen before registration.
     private val bufferedProgress =
@@ -111,16 +106,16 @@ class UploadSessionMatcher<T>(private val chatId: Long) {
             // Guardian fix: cancel is not a wall registrations
             // bounce off. A preliminary upload or a sent message
             // that registers AFTER the cancel (cancel landed
-            // while PreliminaryUploadFile / SendMessage was in
+            // while SendMessage was in
             // flight, ids still unknown) is cancelled/deleted
             // here, and a success that lands after cancel is
             // deleted, never a silent duplicate.
             return when (event) {
-                is UploadMatcherEvent.PreliminaryRegistered -> {
-                    preliminaryFileId = event.fileId
+                is UploadMatcherEvent.FileRegistered -> {
+                    registeredFileId = event.fileId
                     sizeBytes = event.sizeBytes
                     listOf(
-                        UploadMatcherEffect.CancelPreliminary(event.fileId)
+                        UploadMatcherEffect.CancelFile(event.fileId)
                     )
                 }
                 is UploadMatcherEvent.MessageRegistered -> {
@@ -172,22 +167,21 @@ class UploadSessionMatcher<T>(private val chatId: Long) {
             return emptyList()
         }
         return when (event) {
-            is UploadMatcherEvent.PreliminaryRegistered ->
-                onPreliminaryRegistered(event)
+            is UploadMatcherEvent.FileRegistered ->
+                onFileRegistered(event)
             is UploadMatcherEvent.FileProgress -> onFileProgress(event)
             is UploadMatcherEvent.MessageRegistered ->
                 onMessageRegistered(event)
             is UploadMatcherEvent.SendSucceeded -> onTerminal(event)
             is UploadMatcherEvent.SendFailed -> onTerminal(event)
             is UploadMatcherEvent.CancelRequested -> onCancel()
-            is UploadMatcherEvent.PreliminaryRefused -> onRefused()
         }
     }
 
-    private fun onPreliminaryRegistered(
-        event: UploadMatcherEvent.PreliminaryRegistered
+    private fun onFileRegistered(
+        event: UploadMatcherEvent.FileRegistered
     ): List<UploadMatcherEffect<T>> {
-        preliminaryFileId = event.fileId
+        registeredFileId = event.fileId
         sizeBytes = event.sizeBytes
         val effects = mutableListOf<UploadMatcherEffect<T>>()
         bufferedProgress.remove(event.fileId)?.let { buffered ->
@@ -204,7 +198,7 @@ class UploadSessionMatcher<T>(private val chatId: Long) {
     private fun onFileProgress(
         event: UploadMatcherEvent.FileProgress
     ): List<UploadMatcherEffect<T>> {
-        val registered = preliminaryFileId
+        val registered = registeredFileId
         if (registered == null) {
             bufferedProgress[event.fileId] = event
             return emptyList()
@@ -308,12 +302,12 @@ class UploadSessionMatcher<T>(private val chatId: Long) {
         cancelRequested = true
         val effects = mutableListOf<UploadMatcherEffect<T>>()
         val pending = pendingMessageId
-        val fileId = preliminaryFileId
+        val fileId = registeredFileId
         when {
             pending != null ->
                 effects += UploadMatcherEffect.DeleteMessage(pending)
             fileId != null ->
-                effects += UploadMatcherEffect.CancelPreliminary(fileId)
+                effects += UploadMatcherEffect.CancelFile(fileId)
         }
         // Not terminalEmitted: late registrations after this
         // cancel must still be cancelled/deleted above.
@@ -321,15 +315,4 @@ class UploadSessionMatcher<T>(private val chatId: Long) {
         return effects
     }
 
-    private fun onRefused(): List<UploadMatcherEffect<T>> {
-        // Only safe before any byte/message exists: nothing to duplicate.
-        if (fallbackEmitted || pendingMessageId != null ||
-            maxUploadedBytes > 0L
-        ) {
-            return emptyList()
-        }
-        fallbackEmitted = true
-        preliminaryFileId = null
-        return listOf(UploadMatcherEffect.FallbackDirect)
-    }
 }

@@ -44,20 +44,8 @@ class Vc275StallAndGateTest {
 
     @Test
     fun `upload priority bands favour small files`() {
-        // vc277 Note 49: every large file shares one TDLib
-        // priority (strict bands starved the big file into
-        // wait-burst-wait); a small file is one step above
-        // because equal TDLib priority is FIFO and would
-        // defeat the byte gate's overtake. Claim order
-        // still favours small.
-        assertTrue(
-            UploadPriority.tdlibPriority(500_000L) ==
-                UploadPriority.tdlibPriority(50_000_000L) + 1
-        )
-        assertTrue(
-            UploadPriority.tdlibPriority(50_000_000L) ==
-                UploadPriority.tdlibPriority(700_000_000L)
-        )
+        // vc281: no TDLib preliminary priority exists;
+        // claim order still favours small files.
         assertTrue(
             UploadPriority.claimPriority(500_000L) >
                 UploadPriority.claimPriority(700_000_000L)

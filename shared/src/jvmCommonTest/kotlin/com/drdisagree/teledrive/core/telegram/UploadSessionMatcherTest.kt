@@ -15,7 +15,7 @@ class UploadSessionMatcherTest {
     @Test
     fun `vc273 race success before registration completes exactly once`() {
         val m = matcher()
-        m.onEvent(UploadMatcherEvent.PreliminaryRegistered(9, 100L))
+        m.onEvent(UploadMatcherEvent.FileRegistered(9, 100L))
         val early = m.onEvent(
             UploadMatcherEvent.FileProgress(9, 100L, 100L, false)
         )
@@ -35,7 +35,7 @@ class UploadSessionMatcherTest {
     @Test
     fun `vc273 race failure before registration fails with its error`() {
         val m = matcher()
-        m.onEvent(UploadMatcherEvent.PreliminaryRegistered(9, 100L))
+        m.onEvent(UploadMatcherEvent.FileRegistered(9, 100L))
         m.onEvent(UploadMatcherEvent.SendFailed(42L, 7L, 400, "bad"))
         val effects = m.onEvent(UploadMatcherEvent.MessageRegistered(7L))
         assertTrue(
@@ -48,7 +48,7 @@ class UploadSessionMatcherTest {
     @Test
     fun `readiness by bytes when isUploadingCompleted is false`() {
         val m = matcher()
-        m.onEvent(UploadMatcherEvent.PreliminaryRegistered(9, 100L))
+        m.onEvent(UploadMatcherEvent.FileRegistered(9, 100L))
         val effects = m.onEvent(
             UploadMatcherEvent.FileProgress(9, 100L, 100L, false)
         )
@@ -58,14 +58,14 @@ class UploadSessionMatcherTest {
     @Test
     fun `already remote file is ready and zero byte is ready`() {
         val m = matcher()
-        m.onEvent(UploadMatcherEvent.PreliminaryRegistered(9, 100L))
+        m.onEvent(UploadMatcherEvent.FileRegistered(9, 100L))
         assertTrue(
             m.onEvent(UploadMatcherEvent.FileProgress(9, 0L, 100L, true))
                 .any { it is UploadMatcherEffect.Ready }
         )
         val z = matcher()
         assertTrue(
-            z.onEvent(UploadMatcherEvent.PreliminaryRegistered(9, 0L))
+            z.onEvent(UploadMatcherEvent.FileRegistered(9, 0L))
                 .any { it is UploadMatcherEffect.Ready }
         )
     }
@@ -75,7 +75,7 @@ class UploadSessionMatcherTest {
         val m = matcher()
         m.onEvent(UploadMatcherEvent.FileProgress(9, 50L, 100L, false))
         val effects = m.onEvent(
-            UploadMatcherEvent.PreliminaryRegistered(9, 100L)
+            UploadMatcherEvent.FileRegistered(9, 100L)
         )
         assertTrue(
             effects.any {
@@ -88,7 +88,7 @@ class UploadSessionMatcherTest {
     @Test
     fun `terminal for another chat is ignored`() {
         val m = matcher()
-        m.onEvent(UploadMatcherEvent.PreliminaryRegistered(9, 100L))
+        m.onEvent(UploadMatcherEvent.FileRegistered(9, 100L))
         m.onEvent(UploadMatcherEvent.MessageRegistered(7L))
         val wrong = m.onEvent(
             UploadMatcherEvent.SendSucceeded(99L, 7L, 70L, "doc")
@@ -114,10 +114,10 @@ class UploadSessionMatcherTest {
     @Test
     fun `cancel before registration cancels preliminary`() {
         val m = matcher()
-        m.onEvent(UploadMatcherEvent.PreliminaryRegistered(9, 100L))
+        m.onEvent(UploadMatcherEvent.FileRegistered(9, 100L))
         val effects = m.onEvent(UploadMatcherEvent.CancelRequested)
         assertTrue(
-            effects.any { it is UploadMatcherEffect.CancelPreliminary }
+            effects.any { it is UploadMatcherEffect.CancelFile }
         )
         assertTrue(effects.any { it is UploadMatcherEffect.Canceled })
     }
@@ -153,10 +153,11 @@ class UploadSessionMatcherTest {
     }
 
     @Test
-    fun `preliminary refused falls back direct then completes`() {
+    fun `direct send completes without any preliminary lane`() {
+        // vc281: registration is the pending message and
+        // its file only; terminal replay still completes.
         val m = matcher()
-        val refused = m.onEvent(UploadMatcherEvent.PreliminaryRefused)
-        assertTrue(refused.any { it is UploadMatcherEffect.FallbackDirect })
+        m.onEvent(UploadMatcherEvent.FileRegistered(9, 100L))
         m.onEvent(UploadMatcherEvent.MessageRegistered(7L))
         val done = m.onEvent(
             UploadMatcherEvent.SendSucceeded(42L, 7L, 70L, "doc")
@@ -167,7 +168,7 @@ class UploadSessionMatcherTest {
     @Test
     fun `progress is monotonic`() {
         val m = matcher()
-        m.onEvent(UploadMatcherEvent.PreliminaryRegistered(9, 100L))
+        m.onEvent(UploadMatcherEvent.FileRegistered(9, 100L))
         m.onEvent(UploadMatcherEvent.FileProgress(9, 80L, 100L, false))
         val effects = m.onEvent(
             UploadMatcherEvent.FileProgress(9, 40L, 100L, false)
@@ -186,11 +187,11 @@ class UploadSessionMatcherTest {
         // PreliminaryUploadFile returns AFTER the cancel: the
         // late registration must cancel it, never emit Ready.
         val late = m.onEvent(
-            UploadMatcherEvent.PreliminaryRegistered(9, 100L)
+            UploadMatcherEvent.FileRegistered(9, 100L)
         )
         assertTrue(
             late.any {
-                it is UploadMatcherEffect.CancelPreliminary &&
+                it is UploadMatcherEffect.CancelFile &&
                     it.fileId == 9
             }
         )

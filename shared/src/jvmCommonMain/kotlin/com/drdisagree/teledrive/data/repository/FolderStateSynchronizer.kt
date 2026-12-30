@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.data.repository
 
+import com.drdisagree.teledrive.core.transfer.OutgoingUploadLane
 import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.core.crypto.CryptoKeys
 import com.drdisagree.teledrive.core.crypto.StreamCrypto
@@ -79,6 +80,10 @@ class FolderStateSynchronizer(
         staging.writeBytes(
             if (prefs.encryptFiles && prefs.keyBackupCreated) seal(payload) else payload
         )
+        // vc281: internal decoration defers behind a user
+        // outgoing (outside the bounded wait below, so a
+        // long user upload cannot fail the publish).
+        OutgoingUploadLane.shared.awaitInternalTurn()
         try {
             // Bounded: an upload flow that never completes must fail the publish, not
             // hold the publish worker (and its notification) open forever.

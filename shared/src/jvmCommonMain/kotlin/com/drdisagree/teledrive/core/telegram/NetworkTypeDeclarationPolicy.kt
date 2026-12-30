@@ -33,13 +33,14 @@ sealed interface NetworkDeclarationDecision {
  * twice and compounded Telegram's FLOOD_PREMIUM_WAIT part
  * waits into wait-burst-wait.
  *
- * This policy declares only a change that stays true for
- * [SETTLE_MS]: the first declaration is immediate (start),
- * a sustained switch (including same type on a new network,
- * which TDLib still wants declared) declares once after
- * settling, and a flip that returns inside the window
- * declares nothing at all. Capability churn on the declared
- * network is always suppressed.
+ * vc281 (upstream Android watcher shape): seeded silent —
+ * the network present when watching starts is not a
+ * change and is never force-declared — then only a change
+ * that stays true for [SETTLE_MS] (10 s, upstream's
+ * settle) declares, once. A flip that returns inside the
+ * window declares nothing at all. The Android callback
+ * listens to available/lost only; capability churn never
+ * reaches this policy.
  */
 class NetworkTypeDeclarationPolicy {
 
@@ -56,9 +57,13 @@ class NetworkTypeDeclarationPolicy {
         nowMs: Long
     ): NetworkDeclarationDecision {
         if (declaredKind == null) {
-            // Start: declare once, immediately.
+            // vc281: seed silently. Upstream's watcher
+            // records the starting network and reports
+            // nothing; forcing an initial declaration
+            // reopens every TDLib connection for a network
+            // that never changed.
             markDeclared(kind, networkKey)
-            return NetworkDeclarationDecision.Declare
+            return NetworkDeclarationDecision.Suppress
         }
         if (kind == declaredKind && networkKey == declaredKey) {
             clearCandidate()
@@ -102,16 +107,13 @@ class NetworkTypeDeclarationPolicy {
     }
 
     /**
-     * vc280: losing the network settles far longer than
-     * gaining one. The NONE gap inside a wifi -> mobile
-     * handover (or a brief drop that returns to the same
-     * network) must never be declared: SetNetworkType
-     * (None) followed by SetNetworkType(Mobile/WiFi)
-     * reopens every TDLib connection twice and kills
-     * in-flight upload parts. Upstream waits 10 s after
-     * a loss before reconnecting (0d03ce72); a real
-     * network arriving still declares after the short
-     * settle, so a genuine switch is never left stale.
+     * vc281: every change settles the same 10 s upstream
+     * waits before reconnecting — loss and arrival alike.
+     * The NONE gap inside a wifi -> mobile handover (or a
+     * brief drop that returns to the same network) must
+     * never be declared: SetNetworkType(None) followed by
+     * SetNetworkType(Mobile/WiFi) reopens every TDLib
+     * connection twice and kills in-flight upload parts.
      */
     private fun settleMsFor(kind: DeclaredNetworkKind): Long =
         if (kind == DeclaredNetworkKind.NONE) NONE_SETTLE_MS else SETTLE_MS
@@ -136,7 +138,7 @@ class NetworkTypeDeclarationPolicy {
          * network hands over, short enough that a real
          * wifi/mobile switch still reconnects promptly.
          */
-        const val SETTLE_MS: Long = 1_500L
+        const val SETTLE_MS: Long = 10_000L
 
         /** Sustained-loss window before NONE is declared. */
         const val NONE_SETTLE_MS: Long = 10_000L

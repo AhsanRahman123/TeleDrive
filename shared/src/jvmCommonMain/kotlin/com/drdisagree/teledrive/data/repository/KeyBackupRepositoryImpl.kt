@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.data.repository
 
+import com.drdisagree.teledrive.core.transfer.OutgoingUploadLane
 import com.drdisagree.teledrive.core.common.AppError
 import com.drdisagree.teledrive.core.files.AppStoragePaths
 import com.drdisagree.teledrive.core.common.AppResult
@@ -50,6 +51,9 @@ class KeyBackupRepositoryImpl(
         val staging = File(storagePaths.cacheDir, KeyBackupCodec.BACKUP_FILE_NAME)
         staging.writeBytes(blob)
         try {
+            // vc281: internal key backup defers behind a
+            // user outgoing.
+            OutgoingUploadLane.shared.awaitInternalTurn()
             telegramClient.uploadInternalDocument(
                 chatId = chatId,
                 localPath = staging.absolutePath,

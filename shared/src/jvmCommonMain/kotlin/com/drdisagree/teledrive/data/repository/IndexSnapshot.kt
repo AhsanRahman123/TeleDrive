@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.data.repository
 
+import com.drdisagree.teledrive.core.transfer.OutgoingUploadLane
 import com.drdisagree.teledrive.core.files.AppStoragePaths
 import com.drdisagree.teledrive.core.telegram.RemoteDocument
 import com.drdisagree.teledrive.core.telegram.TelegramClient
@@ -74,6 +75,9 @@ class IndexSnapshot(
             )
             GZIPOutputStream(staging.outputStream()).use { it.write(payload.toByteArray(Charsets.UTF_8)) }
             var uploaded: RemoteDocument? = null
+            // vc281: internal snapshot defers behind a
+            // user outgoing.
+            OutgoingUploadLane.shared.awaitInternalTurn()
             telegramClient.uploadInternalDocument(
                 chatId = chatId,
                 localPath = staging.absolutePath,
