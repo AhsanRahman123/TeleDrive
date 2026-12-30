@@ -19,11 +19,11 @@ android {
         // Pinned per release branch: each shipped build sets its own literal
         // version code (…vc186, now vc187), so the CI run number must not leak
         // into the version code.
-        versionCode = 279
+        versionCode = 280
         // vc259 (Pranto, 2026-12-24): App info must show which vc is
         // installed, so the Android versionName carries the vc number.
         // Desktop keeps the plain appVersion from the catalog.
-        versionName = "1.5.0-vc279"
+        versionName = "1.5.0-vc280"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -86,6 +86,10 @@ jobs:
           --tests "*EmbeddedLyricsTest*"
           --tests "*TelegramMediaByteSourceVc259Test*" --tests "*LiveSyncTest*" --tests "*FolderDownloadCountsTest*" --tests "*UploadSessionMatcherTest*" --tests "*TransferTruthEngineTest*" --tests "*Vc275StallAndGateTest*" --tests "*Vc275PruneQuarantineTest*" --tests "*Vc276TruthAndAdmissionTest*" --tests "*Vc277UploadMovementTest*" --tests "*SortMemoryTest*" --tests "*Vc278StorageTruthTest*" --tests "*Vc278UploadEvidenceTest*" --tests "*Vc280UploadQueueTest*" --tests "*Vc280UploadEngineTest*" --tests "*Vc280NetworkPolicyTest*" --tests "*SplitReuploadCancelTest*" --tests "*LargeDownloadTest*" --tests "*PartDownloaderTest*"
 
+      # vc280 download: desktop writer tests live in :desktop.
+      - name: Run vc280 desktop download writer tests
+        run: ./gradlew :desktop:test --tests "*DesktopDownloadWriterTest*"
+
       # vc253: same failure dump for desktop tests (Gradle condenses
       # coroutine-thrown failures to one frame with no message).
       - name: Print desktop test failure details
@@ -96,7 +100,7 @@ jobs:
           done
 
       - name: Render backup drive cards
-        run: ./gradlew :ui:desktopTest --tests "*BackupDrivesRenderTest*" --tests "*Vc253RenderTest*" --tests "*Vc254RenderTest*" --tests "*Vc255RenderTest*" --tests "*Vc256ArchivePropertiesTest*" --tests "*BottomStackInsetTest*" --tests "*TransfersOverlapRenderTest*" --tests "*WidgetSettingsRenderTest*" --tests "*Vc273MediaReturnTest*" --tests "*HomeCategoryRouteTest*" --tests "*Vc279MiscTest*" --tests "*Vc280StorageSearchTest*"
+        run: ./gradlew :ui:desktopTest --tests "*BackupDrivesRenderTest*" --tests "*Vc253RenderTest*" --tests "*Vc254RenderTest*" --tests "*Vc255RenderTest*" --tests "*Vc256ArchivePropertiesTest*" --tests "*BottomStackInsetTest*" --tests "*TransfersOverlapRenderTest*" --tests "*WidgetSettingsRenderTest*" --tests "*Vc273MediaReturnTest*" --tests "*HomeCategoryRouteTest*" --tests "*Vc279MiscTest*" --tests "*Vc280StorageSearchTest*" --tests "*FileRowSpecTest*" --tests "*UiBreathingTest*" --tests "*Vc280BreathingRenderTest*"
 
       - name: Upload backup screenshots
         if: always()
@@ -106,6 +110,7 @@ jobs:
           path: |
             ui/build/backup-screenshots
             ui/build/widget-screenshots
+            ui/build/breathing-screenshots
           if-no-files-found: ignore
 
       - name: Upload generated Room schemas
@@ -458,7 +463,8 @@ jobs:
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.Vc278IslandEvidenceUiTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/vc278-island-evidence/screenshots" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/vc278-island-evidence/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*Vc278IslandEvidenceUiTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/vc278-island-evidence/" || true; adb pull /sdcard/Pictures/vc278-evidence "$GITHUB_WORKSPACE/smoke-evidence/vc278-island-evidence/screenshots" || true; echo "vc278-island-evidence $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.Vc278EvidenceUiTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/vc278-evidence/screenshots" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/vc278-evidence/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*Vc278EvidenceUiTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/vc278-evidence/" || true; adb pull /sdcard/Pictures/vc278-evidence "$GITHUB_WORKSPACE/smoke-evidence/vc278-evidence/screenshots" || true; echo "vc278-evidence $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.Vc279EvidenceUiTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/vc279-evidence/screenshots" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/vc279-evidence/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*Vc279EvidenceUiTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/vc279-evidence/" || true; adb pull /sdcard/Pictures/vc279-evidence "$GITHUB_WORKSPACE/smoke-evidence/vc279-evidence/screenshots" || true; echo "vc279-evidence $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
-            test "$(wc -l < "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt")" -eq 49 && awk '$2 != 0 {bad=1} END {exit bad}' "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.Vc280EvidenceUiTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/vc280-evidence/screenshots" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/vc280-evidence/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*Vc280EvidenceUiTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/vc280-evidence/" || true; adb pull /sdcard/Pictures/vc280-evidence "$GITHUB_WORKSPACE/smoke-evidence/vc280-evidence/screenshots" || true; echo "vc280-evidence $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
+            test "$(wc -l < "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt")" -eq 50 && awk '$2 != 0 {bad=1} END {exit bad}' "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"
       - name: Upload smoke evidence
         if: always()
         uses: actions/upload-artifact@v7
