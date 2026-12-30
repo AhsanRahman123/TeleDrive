@@ -68,11 +68,11 @@ class NetworkTypeDeclarationPolicy {
             candidateKind = kind
             candidateKey = networkKey
             candidateSinceMs = nowMs
-            return NetworkDeclarationDecision.Wait(SETTLE_MS)
+            return NetworkDeclarationDecision.Wait(settleMsFor(kind))
         }
         val settledForMs = nowMs - candidateSinceMs
-        if (settledForMs < SETTLE_MS) {
-            return NetworkDeclarationDecision.Wait(SETTLE_MS - settledForMs)
+        if (settledForMs < settleMsFor(kind)) {
+            return NetworkDeclarationDecision.Wait(settleMsFor(kind) - settledForMs)
         }
         markDeclared(kind, networkKey)
         return NetworkDeclarationDecision.Declare
@@ -101,6 +101,21 @@ class NetworkTypeDeclarationPolicy {
         clearCandidate()
     }
 
+    /**
+     * vc280: losing the network settles far longer than
+     * gaining one. The NONE gap inside a wifi -> mobile
+     * handover (or a brief drop that returns to the same
+     * network) must never be declared: SetNetworkType
+     * (None) followed by SetNetworkType(Mobile/WiFi)
+     * reopens every TDLib connection twice and kills
+     * in-flight upload parts. Upstream waits 10 s after
+     * a loss before reconnecting (0d03ce72); a real
+     * network arriving still declares after the short
+     * settle, so a genuine switch is never left stale.
+     */
+    private fun settleMsFor(kind: DeclaredNetworkKind): Long =
+        if (kind == DeclaredNetworkKind.NONE) NONE_SETTLE_MS else SETTLE_MS
+
     private fun markDeclared(kind: DeclaredNetworkKind, networkKey: String?) {
         declaredKind = kind
         declaredKey = networkKey
@@ -122,5 +137,8 @@ class NetworkTypeDeclarationPolicy {
          * wifi/mobile switch still reconnects promptly.
          */
         const val SETTLE_MS: Long = 1_500L
+
+        /** Sustained-loss window before NONE is declared. */
+        const val NONE_SETTLE_MS: Long = 10_000L
     }
 }

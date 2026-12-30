@@ -125,7 +125,9 @@ class Vc277UploadMovementTest {
     }
 
     // Sustained loss of network is real and declares
-    // none once settled; the return declares again.
+    // none once settled (vc280: the longer loss window,
+    // so a handover NONE gap never declares); the return
+    // declares again after the short settle.
     @Test
     fun sustainedNoneDeclaresAndReturnDeclares() {
         val policy = NetworkTypeDeclarationPolicy()
@@ -138,7 +140,7 @@ class Vc277UploadMovementTest {
             NetworkDeclarationDecision.Declare,
             policy.observe(
                 DeclaredNetworkKind.NONE, null,
-                2_000L + NetworkTypeDeclarationPolicy.SETTLE_MS
+                2_000L + NetworkTypeDeclarationPolicy.NONE_SETTLE_MS
             )
         )
         assertTrue(

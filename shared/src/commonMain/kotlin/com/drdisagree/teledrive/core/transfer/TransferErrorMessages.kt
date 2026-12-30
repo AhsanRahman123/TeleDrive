@@ -30,6 +30,9 @@ interface TransferErrorMessages {
 
     val verifyFailed: String
 
+    /** vc280: a transfer stopped by an unexpected error; it fails alone. */
+    val unexpected: String
+
     fun destinationFull(neededBytes: Long): String
 
     fun cacheFull(neededBytes: Long): String

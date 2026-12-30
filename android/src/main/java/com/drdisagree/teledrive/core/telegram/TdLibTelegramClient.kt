@@ -685,7 +685,6 @@ class TdLibTelegramClient(
      */
     private fun registerNetworkCallback() {
         if (networkCallbackRegistered) return
-        networkCallbackRegistered = true
         val manager =
             context.getSystemService(ConnectivityManager::class.java)
                 ?: return
@@ -714,6 +713,16 @@ class TdLibTelegramClient(
                     }
                 }
             )
+        }.onSuccess {
+            // vc280: latch only once registration really
+            // succeeded. Latching before the attempt meant
+            // one failed registration (or a missing
+            // ConnectivityManager) left the watcher dead
+            // for the whole process: TDLib kept a stale
+            // network type after every drop and uploads
+            // stalled on dead sockets. A later start()
+            // now retries registration.
+            networkCallbackRegistered = true
         }.onFailure {
             SafeLog.w(TAG, "Network callback registration failed", it)
         }

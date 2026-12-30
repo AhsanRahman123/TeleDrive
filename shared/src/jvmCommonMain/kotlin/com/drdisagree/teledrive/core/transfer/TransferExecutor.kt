@@ -226,6 +226,20 @@ class TransferExecutor(
             error
         )
         TransferOutcome.Failed(error.message ?: error::class.simpleName ?: "Transfer failed")
+    } catch (error: Throwable) {
+        // vc280 (upstream 27d131aa seam): a stuck transfer
+        // dying with a Throwable that is not an Exception
+        // (native/linkage Error) used to escape execute(),
+        // cancel every sibling slot in the drainer's
+        // coroutineScope and kill the whole queue. It now
+        // fails alone; CancellationException and control
+        // signals above keep their exact semantics.
+        SafeLog.e(
+            TAG,
+            "Transfer execution failed unexpectedly: id=${transfer.id} name=${transfer.displayName}",
+            error
+        )
+        TransferOutcome.Failed(messages.unexpected)
     }
 
     private suspend fun cacheOrQueueUploadedThumbnail(
@@ -283,7 +297,29 @@ class TransferExecutor(
                 entity.id,
                 if (e.paused) BackupState.QUEUED else BackupState.NONE
             )
+            // vc280: preparation cancel bypassed the split
+            // path's part handling, so a cancelled first
+            // upload kept orphan parts in the channel. A
+            // re-upload of a file already in the channel
+            // keeps its parts (upstream 4f829594).
+            if (!e.paused) discardPartsIfFirstUpload(entity.id)
             if (e.paused) TransferOutcome.Paused else TransferOutcome.Canceled
+        }
+    }
+
+    /**
+     * vc280: cancelling a first upload drops the parts it
+     * already sent; cancelling a re-upload of a file that
+     * is already in the channel keeps them, so the stored
+     * copy stays whole. Best-effort: a cleanup failure
+     * must never turn a cancel into a failure.
+     */
+    private suspend fun discardPartsIfFirstUpload(fileId: String) {
+        if (fileDao.byId(fileId)?.messageId != null) return
+        runCatching {
+            withContext(NonCancellable) { partUploader.discardParts(fileId) }
+        }.onFailure {
+            SafeLog.w(TAG, "Could not drop cancelled upload parts for $fileId", it)
         }
     }
 
@@ -996,9 +1032,7 @@ class TransferExecutor(
                 entity.id,
                 if (e.paused) BackupState.QUEUED else BackupState.NONE
             )
-            if (!e.paused && fileDao.byId(entity.id)?.messageId == null) {
-                partUploader.discardParts(entity.id)
-            }
+            if (!e.paused) discardPartsIfFirstUpload(entity.id)
             if (e.paused) TransferOutcome.Paused else TransferOutcome.Canceled
         } catch (e: TelegramException) {
             fileDao.setBackupStateIfLocalOnly(entity.id, BackupState.FAILED)
