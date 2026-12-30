@@ -49,9 +49,9 @@ class Vc280UploadEngineTest {
             )
             assertFalse(
                 "second large never admitted at max $userMax",
-                UploadByteGate.canAdmit(1, big, userMax)
+                UploadByteGate.canAdmit(1, 1, big, userMax)
             )
-            assertFalse(UploadByteGate.canAdmit(3, big, userMax))
+            assertFalse(UploadByteGate.canAdmit(3, 1, big, userMax))
         }
         assertEquals(1, UploadByteGate.MAX_BYTE_SLOTS)
     }
@@ -73,7 +73,7 @@ class Vc280UploadEngineTest {
             val a = gate.acquire(big, 6)
             val sDeferred = async { gate.acquire(small, 6) }
             delay(120L)
-            assertFalse(sDeferred.isCompleted)
+            assertTrue(sDeferred.isCompleted) // vc282 small beside
             a.release()
             val s1 = withTimeout(1_000L) { sDeferred.await() }
             s1.release()
@@ -88,7 +88,7 @@ class Vc280UploadEngineTest {
         val sDeferred = async { gate.acquire(small, 2) }
         delay(120L)
         assertFalse(bDeferred.isCompleted)
-        assertFalse(sDeferred.isCompleted)
+        assertTrue(sDeferred.isCompleted) // vc282 small overtakes waiting large
         a.release()
         val b = withTimeout(1_000L) { bDeferred.await() }
         b.release()

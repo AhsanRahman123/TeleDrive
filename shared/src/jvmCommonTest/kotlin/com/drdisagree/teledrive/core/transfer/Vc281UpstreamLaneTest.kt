@@ -43,12 +43,12 @@ class Vc281UpstreamLaneTest {
     }
 
     @Test
-    fun smallWaitsForRunningLargeThenRuns() = runBlocking {
+    fun smallBesideRunningLargeVc282() = runBlocking {
         val gate = UploadByteGate()
         val a = gate.acquire(big, 6)
         val sDeferred = async { gate.acquire(small, 6) }
         delay(120L)
-        assertFalse("small never beside the large", sDeferred.isCompleted)
+        assertTrue("vc282 small beside the large", sDeferred.isCompleted)
         a.release()
         val s = withTimeout(1_000L) { sDeferred.await() }
         s.release()

@@ -205,7 +205,7 @@ class Vc276TruthAndAdmissionTest {
     // waits for the lane (claim priority only, never a
     // second byte lane), then runs.
     @Test
-    fun t2ByteGateSmallWaitsForLane() =
+    fun t2ByteGateSmallBesideLargeVc282() =
         kotlinx.coroutines.runBlocking {
             val scope = this
             val gate = UploadByteGate()
@@ -215,7 +215,7 @@ class Vc276TruthAndAdmissionTest {
                 gate.acquire(2_000_000L, 6)
             }
             kotlinx.coroutines.delay(150L)
-            assertTrue(!dDeferred.isCompleted)
+            assertTrue(dDeferred.isCompleted) // vc282 small beside large
             a.release()
             val d = kotlinx.coroutines.withTimeout(1_000L) {
                 dDeferred.await()
