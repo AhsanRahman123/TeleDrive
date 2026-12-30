@@ -19,4 +19,17 @@ interface DownloadWriter {
     ): PartialDownload?
 
     fun freeBytes(folderPath: String?): Long?
+
+    /**
+     * vc280: an identical copy already in the download destination
+     * (same name or "name (n)", same size, same SHA-256), or null.
+     * Reusing it skips a whole re-download; the hash check means a
+     * same-name different file is never mistaken for this one.
+     */
+    fun findCopy(
+        fileName: String,
+        folderPath: String?,
+        sizeBytes: Long,
+        contentHash: String
+    ): String? = null
 }

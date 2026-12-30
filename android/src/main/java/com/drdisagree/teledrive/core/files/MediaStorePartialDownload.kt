@@ -18,10 +18,15 @@ class MediaStorePartialDownload private constructor(
 
     override val token: String get() = uri.toString()
 
-    override fun length(): Long =
+    // vc280 (upstream cdd4c3be): a fresh MediaStore entry above 2 GB has
+    // no backing file yet — opening it for read/truncate fails before the
+    // download can start. Length must answer 0, not throw.
+    override fun length(): Long = runCatching {
         resolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0L
+    }.getOrDefault(0L)
 
     override fun truncate(size: Long) {
+        if (size == 0L && length() == 0L) return
         resolver.openFileDescriptor(uri, "rw")?.use { descriptor ->
             FileOutputStream(descriptor.fileDescriptor).channel.truncate(size)
         } ?: error("No file to truncate")
@@ -47,6 +52,12 @@ class MediaStorePartialDownload private constructor(
             ?: uri.toString()
     }
 
+    /** Create the backing file so appends and length work from byte 0. */
+    private fun materialised(): MediaStorePartialDownload {
+        if (length() == 0L) runCatching { resolver.openOutputStream(uri, "wa")?.close() }
+        return this
+    }
+
     override fun discard() {
         runCatching { resolver.delete(uri, null, null) }
     }
@@ -60,9 +71,10 @@ class MediaStorePartialDownload private constructor(
             relativePath: String,
             token: String?
         ): MediaStorePartialDownload? {
-            token?.takeIf { it.startsWith(ContentResolver.SCHEME_CONTENT) }?.let(Uri::parse)
+            token?.takeIf { it.startsWith(ContentResolver.SCHEME_CONTENT) }
+                ?.let(Uri::parse)
                 ?.takeIf { exists(resolver, it) }
-                ?.let { return MediaStorePartialDownload(resolver, it) }
+                ?.let { return MediaStorePartialDownload(resolver, it).materialised() }
 
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
@@ -72,11 +84,14 @@ class MediaStorePartialDownload private constructor(
             }
             val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             val uri = resolver.insert(collection, values) ?: return null
-            return MediaStorePartialDownload(resolver, uri)
+            return MediaStorePartialDownload(resolver, uri).materialised()
         }
 
+        // Query, not open: an unmaterialised entry cannot be opened yet,
+        // but it does exist and is the resumable target.
         private fun exists(resolver: ContentResolver, uri: Uri): Boolean = runCatching {
-            resolver.openFileDescriptor(uri, "r")?.use { true } ?: false
+            resolver.query(uri, arrayOf(MediaStore.MediaColumns._ID), null, null, null)
+                ?.use { it.moveToFirst() } ?: false
         }.getOrDefault(false)
     }
 }

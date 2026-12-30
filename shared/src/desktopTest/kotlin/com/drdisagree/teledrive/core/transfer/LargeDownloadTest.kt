@@ -4,12 +4,14 @@ import com.drdisagree.teledrive.core.crypto.StreamCrypto
 import com.drdisagree.teledrive.core.dispatchers.DispatcherProvider
 import com.drdisagree.teledrive.core.files.AppStoragePaths
 import com.drdisagree.teledrive.core.files.DownloadWriter
+import com.drdisagree.teledrive.core.files.FileCopyFinder
 import com.drdisagree.teledrive.core.files.FilePartialDownload
 import com.drdisagree.teledrive.core.files.Hashing
 import com.drdisagree.teledrive.core.files.PartialDownload
 import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.core.telegram.TelegramDownloadEvent
 import com.drdisagree.teledrive.data.local.entity.FileEntity
+import com.drdisagree.teledrive.data.local.entity.FolderEntity
 import com.drdisagree.teledrive.data.local.entity.FilePartEntity
 import com.drdisagree.teledrive.data.local.entity.TransferEntity
 import com.drdisagree.teledrive.data.remote.telegram.ManifestCodec
@@ -117,6 +119,19 @@ class LargeDownloadTest {
         assertNull(database.fileDao().byId("f1")!!.localPath)
     }
 
+    // vc280: size is verified even when no content hash is on record —
+    // a short/long copy must fail honestly, never land as "downloaded".
+    @Test
+    fun `a single file with a mismatched size and no hash is never saved`() = runBlocking {
+        prepareSingle(hash = null, sizeBytes = whole.size + 10L)
+
+        val outcome = executor().execute(transfer())
+
+        assertEquals(TransferOutcome.Failed("getVerifyFailed"), outcome)
+        assertTrue(destination.listFiles().orEmpty().isEmpty())
+        assertNull(database.fileDao().byId("f1")!!.localPath)
+    }
+
     @Test
     fun `a single file with a matching hash is saved`() = runBlocking {
         prepareSingle(hash = Hashing.sha256(ByteArrayInputStream(whole)))
@@ -128,11 +143,58 @@ class LargeDownloadTest {
         assertEquals(whole.toList(), saved.readBytes().toList())
     }
 
-    private suspend fun prepareSingle(hash: String?) {
+    // vc280: an identical copy already downloaded is reused, not fetched again.
+    @Test
+    fun `an identical existing copy is reused without downloading`() = runBlocking {
+        prepareSingle(hash = Hashing.sha256(ByteArrayInputStream(whole)))
+        val existing = File(destination, "single.vhdx").apply { writeBytes(whole) }
+
+        val outcome = executor().execute(transfer())
+
+        assertEquals(TransferOutcome.Completed, outcome)
+        assertTrue(downloaded.isEmpty())
+        assertEquals(existing.absolutePath, database.fileDao().byId("f1")!!.localPath)
+    }
+
+    // vc280: same name and size but different content is never reused.
+    @Test
+    fun `a same-name different-content copy is not reused`() = runBlocking {
+        prepareSingle(hash = Hashing.sha256(ByteArrayInputStream(whole)))
+        File(destination, "single.vhdx").writeBytes(ByteArray(whole.size) { 9 })
+
+        val outcome = executor().execute(transfer())
+
+        assertEquals(TransferOutcome.Completed, outcome)
+        assertEquals(listOf("single"), downloaded)
+    }
+
+    // vc280: keepFolderStructure off = writer gets no folder path (flat).
+    @Test
+    fun `downloads land flat when folder structure is off`() = runBlocking {
+        database.folderDao().upsert(
+            FolderEntity(
+                id = "folder1", chatId = 1, parentId = null, name = "Trips",
+                createdAt = 1, modifiedAt = 1
+            )
+        )
+        prepareSingle(hash = Hashing.sha256(ByteArrayInputStream(whole)))
+        val row = database.fileDao().byId("f1")!!
+        database.fileDao().upsert(row.copy(folderId = "folder1"))
+
+        val outcome = executor(UserPreferences(keepFolderStructure = false))
+            .execute(transfer())
+
+        assertEquals(TransferOutcome.Completed, outcome)
+        assertEquals(listOf<String?>(null), writtenFolderPaths)
+    }
+
+    private val writtenFolderPaths = mutableListOf<String?>()
+
+    private suspend fun prepareSingle(hash: String?, sizeBytes: Long = whole.size.toLong()) {
         database.fileDao().upsert(
             FileEntity(
                 id = "f1", folderId = null, name = "single.vhdx",
-                sizeBytes = whole.size.toLong(), mimeType = "application/octet-stream",
+                sizeBytes = sizeBytes, mimeType = "application/octet-stream",
                 category = FileCategory.OTHER, localPath = null, contentHash = hash,
                 chatId = 1, messageId = 10, remoteFileId = "single", remoteUniqueId = "unique-single",
                 backupState = BackupState.BACKED_UP, partCount = 0, createdAt = 1,
@@ -210,8 +272,8 @@ class LargeDownloadTest {
 
     private suspend fun transfer() = database.transferDao().byId("t1")!!
 
-    private fun executor(): TransferExecutor {
-        val settings = FakeSettings(UserPreferences())
+    private fun executor(prefs: UserPreferences = UserPreferences()): TransferExecutor {
+        val settings = FakeSettings(prefs)
         val codec = ManifestCodec(StreamCrypto(), unused())
         val telegram = object : TelegramClient by unused() {
             override fun downloadDocument(
@@ -245,11 +307,19 @@ class LargeDownloadTest {
                 mimeType: String,
                 folderPath: String?,
                 body: (OutputStream) -> Unit
-            ): String? = runCatching {
+            ): String? {
+                writtenFolderPaths += folderPath
+                // Mirrors the real writers' contract: a failed body
+                // (verification included) leaves no partial copy behind.
                 val file = File(destination, fileName)
-                file.outputStream().use(body)
-                file.absolutePath
-            }.getOrNull()
+                return runCatching {
+                    file.outputStream().use(body)
+                    file.absolutePath
+                }.getOrElse {
+                    file.delete()
+                    null
+                }
+            }
 
             override fun openPartial(
                 fileName: String,
@@ -259,6 +329,13 @@ class LargeDownloadTest {
             ): PartialDownload? = FilePartialDownload.open(destination, fileName, token)
 
             override fun freeBytes(folderPath: String?): Long? = free
+
+            override fun findCopy(
+                fileName: String,
+                folderPath: String?,
+                sizeBytes: Long,
+                contentHash: String
+            ): String? = FileCopyFinder.find(destination, fileName, sizeBytes, contentHash)
         }
         val paths = object : AppStoragePaths by unused() {
             override val filesDir: File = workDir

@@ -13,7 +13,6 @@ import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -58,7 +57,7 @@ class PartDownloaderTest {
         val resumed = FilePartialDownload.open(destination, "big.vhdx", first.token)!!
         downloader().download("f1", encrypted = false, target = resumed).toList()
 
-        assertEquals(listOf("r1", "r2"), telegram.downloaded)
+        assertEquals(setOf("r1", "r2"), telegram.downloaded.toSet())
         assertArrayEquals(contents.reduce { a, b -> a + b }, File(resumed.token).readBytes())
     }
 
@@ -74,7 +73,32 @@ class PartDownloaderTest {
 
         assertTrue(failure is PartIntegrityException)
         assertArrayEquals(contents[0], File(target.token).readBytes())
-        assertEquals(listOf("r0", "r1"), telegram.freed)
+        // vc280 parallel window: r2 may already be downloaded when r1 fails
+        // verification; every landed-but-unjoined copy is freed, none leaks.
+        assertEquals(setOf("r0", "r1", "r2"), telegram.freed.toSet())
+    }
+
+    @Test
+    fun `parts download in parallel and progress is real monotonic bytes`() = runBlocking {
+        recordParts()
+        telegram.partDelayMs = 300
+        val target = FilePartialDownload.open(destination, "big.vhdx", null)!!
+
+        val startedAt = System.nanoTime()
+        val events = downloader().download("f1", encrypted = false, target = target).toList()
+        val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
+
+        // Sequential would take >= 900 ms of part delay alone; the parallel
+        // window must overlap the three parts (timed simulation of the
+        // per-part pacing band: aggregate beats one part at a time).
+        assertTrue("elapsed ${elapsedMs}ms", elapsedMs < 700)
+        assertTrue("max in flight ${telegram.maxInFlight.get()}", telegram.maxInFlight.get() >= 3)
+        val progress = events.filterIsInstance<PartDownloadEvent.Progress>()
+            .map { it.transferredBytes }
+        assertEquals(progress.sorted(), progress)
+        assertEquals(650L, progress.last())
+        assertTrue(events.last() is PartDownloadEvent.Completed)
+        assertArrayEquals(contents.reduce { a, b -> a + b }, File(target.token).readBytes())
     }
 
     @Test
@@ -124,24 +148,37 @@ class PartDownloaderTest {
         private val contents: List<ByteArray>,
         private val dir: File
     ) : TelegramClient by unused() {
-        val downloaded = mutableListOf<String>()
-        val freed = mutableListOf<String>()
+        val downloaded = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val freed = java.util.Collections.synchronizedList(mutableListOf<String>())
         val corruptParts = mutableSetOf<Int>()
+        var partDelayMs = 0L
+        val inFlight = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxInFlight = java.util.concurrent.atomic.AtomicInteger(0)
 
         override fun downloadDocument(
             remoteFileId: String,
             chatId: Long?,
             messageId: Long?,
             queuePriority: Int
-        ): Flow<TelegramDownloadEvent> {
+        ): Flow<TelegramDownloadEvent> = kotlinx.coroutines.flow.flow {
             downloaded += remoteFileId
-            val index = remoteFileId.removePrefix("r").toInt()
-            val bytes = contents[index].copyOf()
-            if (index in corruptParts && bytes.isNotEmpty()) {
-                bytes[0] = (bytes[0].toInt() xor 0xFF).toByte()
+            val now = inFlight.incrementAndGet()
+            maxInFlight.updateAndGet { maxOf(it, now) }
+            try {
+                val index = remoteFileId.removePrefix("r").toInt()
+                val bytes = contents[index].copyOf()
+                if (index in corruptParts && bytes.isNotEmpty()) {
+                    bytes[0] = (bytes[0].toInt() xor 0xFF).toByte()
+                }
+                if (partDelayMs > 0) {
+                    emit(TelegramDownloadEvent.Progress(bytes.size / 2L, bytes.size.toLong()))
+                    kotlinx.coroutines.delay(partDelayMs)
+                }
+                val file = File(dir, "tdlib-$remoteFileId").apply { writeBytes(bytes) }
+                emit(TelegramDownloadEvent.Completed(file.absolutePath, file.length()))
+            } finally {
+                inFlight.decrementAndGet()
             }
-            val file = File(dir, "tdlib-$remoteFileId").apply { writeBytes(bytes) }
-            return flowOf(TelegramDownloadEvent.Completed(file.absolutePath, file.length()))
         }
 
         override suspend fun deleteLocalCopy(remoteFileId: String) {

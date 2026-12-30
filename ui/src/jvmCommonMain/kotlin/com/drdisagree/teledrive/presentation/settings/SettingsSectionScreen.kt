@@ -755,6 +755,17 @@ private fun StorageSection(
                 onClick = { viewModel.update { it.copy(downloadDirectory = null) } }
             )
         }
+        add {
+            // vc280: flat downloads option, beside download location.
+            SettingsSwitchRow(
+                title = stringResource(Res.string.settings_keep_folder_structure),
+                subtitle = stringResource(Res.string.settings_keep_folder_structure_summary),
+                checked = prefs.keepFolderStructure,
+                onChange = { value ->
+                    viewModel.update { it.copy(keepFolderStructure = value) }
+                }
+            )
+        }
         add(visible = !autoRemoveManagedCopies) {
             SettingsSwitchRow(
                 title = stringResource(Res.string.settings_delete_after_upload),
