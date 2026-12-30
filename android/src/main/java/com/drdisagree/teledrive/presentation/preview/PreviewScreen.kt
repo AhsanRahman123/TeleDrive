@@ -2474,6 +2474,23 @@ private fun PreviewPage(
                     lyricsRomanizationLanguages = lyricsRomanizationLanguages
                 )
             } else {
+                // vc280: the player's failure surface can open the
+                // local copy in another app. Streamed-only files
+                // pass null (no local HTTP server to hand another
+                // app — held back) and keep Retry + Download.
+                val playerContext = LocalContext.current
+                val openWithTitle = stringResource(Res.string.preview_open_with)
+                val openFailedMessage =
+                    stringResource(Res.string.preview_open_with_failed)
+                val showSnackbarMessage = LocalShowSnackbarMessage.current
+                val localCopyPath = remember(file.id, file.localPath) {
+                    file.localPath?.takeIf { path ->
+                        path.startsWith("content://") ||
+                            path.startsWith("file://") ||
+                            runCatching { File(path).isFile }
+                                .getOrDefault(false)
+                    }
+                }
                 MediaPlayer(
                     content = content,
                     title = file.name,
@@ -2512,6 +2529,21 @@ private fun PreviewPage(
                     doubleTapSeekSeconds = doubleTapSeekSeconds,
                     onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
                     onDownload = onDownload,
+                    onOpenOther = localCopyPath?.let { path ->
+                        {
+                            openFileWith(
+                                context = playerContext,
+                                displayName = file.name,
+                                localPath = path,
+                                mimeType = file.mimeType,
+                                chooserTitle = openWithTitle,
+                                failureMessage = openFailedMessage,
+                                onFailureMessage = {
+                                    showSnackbarMessage?.invoke(it)
+                                }
+                            )
+                        }
+                    },
                     // vc235 Arc video theme + host actions (Files
                     // route); stock ignores the callbacks.
                     videoPlayerStyle = videoPlayerStyle,
