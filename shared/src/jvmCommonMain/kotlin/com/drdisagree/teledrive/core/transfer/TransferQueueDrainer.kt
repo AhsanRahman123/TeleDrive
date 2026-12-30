@@ -132,7 +132,10 @@ class TransferQueueDrainer(
             coroutineScope {
             List(MAX_CONCURRENCY) { slot ->
                 launch {
+                    var consecutiveSlotErrors = 0
                     while (true) {
+                      var claimed: String? = null
+                      try {
                         if (isStopped()) {
                             interrupted = true
                             return@launch
@@ -152,6 +155,7 @@ class TransferQueueDrainer(
                         }
                         val hold = BackupGate.hold(prefs, status, powerMonitor.isCharging())
                         val next = claimNextQueued(includeBackups = hold == null)
+                        claimed = next
                         if (next == null) {
                             if (hold != null && transferDao.hasQueued(TransferType.BACKUP)) {
                                 backupsHeld = true
@@ -162,6 +166,7 @@ class TransferQueueDrainer(
                             }
                             return@launch
                         }
+                        consecutiveSlotErrors = 0
                         try {
                             runTransfer(next, prefs.transferRetryCount, onTerminalFailure, onCompleted)
                         } finally {
@@ -169,6 +174,42 @@ class TransferQueueDrainer(
                                 claimLock.withLock { executing.remove(next) }
                             }
                         }
+                      } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                      } catch (error: Throwable) {
+                        // vc280 (upstream 27d131aa seam): one
+                        // slot dying outside the executor
+                        // (network/power/settings read throwing
+                        // an Error) used to cancel every
+                        // sibling slot in this coroutineScope
+                        // and kill the whole queue. The slot
+                        // logs, backs off briefly so a poisoned
+                        // read cannot busy-loop, and the queue
+                        // moves on. Concurrency is unchanged:
+                        // the user's 1-6 active slots stand.
+                        com.drdisagree.teledrive.core.common.SafeLog.e(
+                            TAG, "Transfer slot $slot failed; queue continues", error
+                        )
+                        // A claim that died mid-way must not
+                        // leak its executing entry, or
+                        // othersBusy() would hold the drain
+                        // open forever.
+                        claimed?.let { id ->
+                            withContext(NonCancellable) {
+                                claimLock.withLock { executing.remove(id) }
+                            }
+                        }
+                        // A permanently poisoned read must
+                        // not spin this slot forever: after a
+                        // few consecutive failures the drain
+                        // ends interrupted (rows requeue) and
+                        // the next kick retries cleanly.
+                        if (++consecutiveSlotErrors >= MAX_SLOT_ERRORS) {
+                            interrupted = true
+                            return@launch
+                        }
+                        delay(IDLE_POLL_MS.milliseconds)
+                      }
                     }
                 }
             }.joinAll()
@@ -292,6 +333,15 @@ class TransferQueueDrainer(
                     TAG, "Transfer execution escaped executor boundary: id=${current.id} name=${current.displayName}", error
                 )
                 TransferOutcome.Failed(error.message ?: error::class.simpleName ?: "Transfer failed")
+            } catch (error: Throwable) {
+                // vc280: same per-transfer isolation for a
+                // non-Exception Throwable escaping the
+                // executor boundary; this transfer fails
+                // alone through the normal Failed path.
+                com.drdisagree.teledrive.core.common.SafeLog.e(
+                    TAG, "Transfer execution escaped executor boundary: id=${current.id} name=${current.displayName}", error
+                )
+                TransferOutcome.Failed("The transfer stopped because of an unexpected error. Try again.")
             }
 
             when (outcome) {
@@ -390,5 +440,6 @@ class TransferQueueDrainer(
         const val BASE_BACKOFF_SECONDS = 2
         const val MAX_BACKOFF_SECONDS = 300
         const val CONTROL_POLL_MS = 250L
+        const val MAX_SLOT_ERRORS = 5
     }
 }

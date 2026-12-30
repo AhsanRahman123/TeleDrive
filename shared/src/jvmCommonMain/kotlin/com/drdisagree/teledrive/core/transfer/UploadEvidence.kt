@@ -15,7 +15,7 @@ package com.drdisagree.teledrive.core.transfer
  * could have settled it were SafeLog.d, which the exported
  * log only contains when debug logging was already on.
  *
- * This recorder is the evidence chain both surfaces read:
+ * This recorder is the evidence chain the log reads:
  * every speed-limit signal with its time and the read-only
  * premium_*_speedup option value, every no-movement gap
  * over [GAP_MS] between byte increases (histogram, longest,
@@ -240,51 +240,14 @@ class UploadEvidenceRecorder {
 }
 
 /**
- * Banner wording bounded by the evidence: a signal was
- * received, when, how many this session, and the speedup
- * TDLib itself reports. It never claims every pause is
- * Telegram's or that the app is proven innocent; the gap
- * record is what separates those, and it is in the log.
+ * Truthful waiting text when bytes are not moving. vc280:
+ * the Telegram/Premium blame banner is removed entirely
+ * (2026-12-30 proof: original app sustained full line
+ * speed on the same account; the stall was our engine).
+ * Signal records stay in the exported log as evidence;
+ * the row itself only states the measured pause.
  */
-fun speedLimitBannerText(
-    isUpload: Boolean,
-    receivedAtMs: Long,
-    signalCount: Int,
-    premiumSpeedup: Long?,
-    nowMs: Long
-): String {
-    val direction = if (isUpload) "upload" else "download"
-    val ageSeconds = ((nowMs - receivedAtMs).coerceAtLeast(0L)) / 1_000L
-    val countText = if (signalCount > 1) {
-        " ($signalCount signals this session)"
-    } else {
-        ""
-    }
-    val speedupText = premiumSpeedup?.takeIf { it > 1L }?.let {
-        " TDLib reports Premium would make ${direction}s about ${it}x faster."
-    } ?: ""
-    val article = if (isUpload) "an" else "a"
-    return "Telegram sent $article $direction speed-limit signal " +
-        "${ageSeconds}s ago$countText.$speedupText " +
-        "Each no-movement gap is recorded in the app log with " +
-        "the signal times, so a pause with no signal near it " +
-        "is not blamed on Telegram."
-}
-
-/**
- * Truthful waiting text when bytes are not moving. With no
- * upload signal this session the cause is stated as
- * unproven, never assigned to Telegram.
- */
-fun noMovementText(noMovementMs: Long, uploadSignalCount: Int): String {
+fun noMovementText(noMovementMs: Long): String {
     val seconds = (noMovementMs.coerceAtLeast(0L)) / 1_000L
-    return if (uploadSignalCount > 0) {
-        "No movement for ${seconds}s. Telegram has sent " +
-            "$uploadSignalCount upload speed-limit signal(s) " +
-            "this session; the log shows whether one matches this pause."
-    } else {
-        "No movement for ${seconds}s. No Telegram speed-limit " +
-            "signal has been received this session, so the cause " +
-            "of this pause is not proven yet."
-    }
+    return "No movement for ${seconds}s."
 }

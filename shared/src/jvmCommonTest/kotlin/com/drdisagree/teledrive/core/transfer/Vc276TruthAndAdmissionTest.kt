@@ -189,61 +189,55 @@ class Vc276TruthAndAdmissionTest {
         )
     }
 
-    // T2/T3 admission, speed target 10–11 MB/s class: the
-    // gate caps in-flight large files, never bytes per second.
-    // At user max 6, three large uploads move bytes; a fourth
-    // large waits (no six-file oversubscription), a small file
-    // overtakes and finishes beside them. Low user settings
-    // are respected exactly: max 2 lets both large files move,
-    // max 1 is serial as the user chose.
+    // vc280 admission (supersedes vc276 three-large cap,
+    // which collapsed movement to burst-wait-burst at
+    // 1.2 MB/s average, Note 83; original app proof
+    // 2026-12-30 sustained 10.4-11.3 MB/s serial): one
+    // large byte lane at every user max, smalls overtake
+    // beside it up to the user's maximum, max 1 serial.
     @Test
     fun t2ByteGateAdmissionPolicy() {
         val big = 1_800_000_000L
         val small = 2_000_000L
         assertTrue(UploadByteGate.canAdmit(0, big, 6))
-        assertTrue(UploadByteGate.canAdmit(1, big, 6))
-        assertTrue(UploadByteGate.canAdmit(2, big, 6))
-        assertTrue(!UploadByteGate.canAdmit(3, big, 6))
+        assertFalse(UploadByteGate.canAdmit(1, big, 6))
+        assertFalse(UploadByteGate.canAdmit(2, big, 6))
+        assertFalse(UploadByteGate.canAdmit(3, big, 6))
         assertTrue(UploadByteGate.canAdmit(3, small, 6))
         assertTrue(UploadByteGate.canAdmit(5, small, 6))
-        assertTrue(!UploadByteGate.canAdmit(6, small, 6))
-        assertTrue(!UploadByteGate.canAdmit(1, small, 1))
-        assertTrue(UploadByteGate.canAdmit(1, big, 2))
+        assertFalse(UploadByteGate.canAdmit(6, small, 6))
+        assertFalse(UploadByteGate.canAdmit(1, small, 1))
+        assertFalse(UploadByteGate.canAdmit(1, big, 2))
         assertTrue(UploadByteGate.canAdmit(1, small, 2))
-        assertTrue(!UploadByteGate.canAdmit(2, small, 2))
+        assertFalse(UploadByteGate.canAdmit(2, small, 2))
     }
 
-    // T2 timed simulation: big A + B + C moving, small D
-    // arrives and is admitted at once (overtake), big E waits
-    // until a slot frees, then starts — no running file is
-    // ever preempted and the small file never waits for a
-    // big file to finish.
+    // Timed simulation: big A moving, small D overtakes at
+    // once, big B waits for the lane and starts the moment
+    // A finishes — no preemption, small never waits for a
+    // big file, next large never waits for a poll.
     @Test
-    fun t2ByteGateSmallOvertakesBigWaitsForSlot() =
+    fun t2ByteGateSmallOvertakesBigWaitsForLane() =
         kotlinx.coroutines.runBlocking {
             val scope = this
             val gate = UploadByteGate()
             val big = 1_800_000_000L
             val a = gate.acquire(big, 6)
-            val b = gate.acquire(big, 6)
-            val c = gate.acquire(big, 6)
-            // Small overtakes immediately despite the cap.
             val d = kotlinx.coroutines.withTimeout(1_000L) {
                 gate.acquire(2_000_000L, 6)
             }
-            d.release()
-            // Fourth big waits for a free byte slot.
-            val eDeferred = scope.async {
+            val bDeferred = scope.async {
                 gate.acquire(big, 6)
             }
             kotlinx.coroutines.delay(150L)
-            assertTrue(!eDeferred.isCompleted)
+            assertTrue(!bDeferred.isCompleted)
+            d.release()
+            kotlinx.coroutines.delay(50L)
+            assertTrue(!bDeferred.isCompleted)
             a.release()
-            val e = kotlinx.coroutines.withTimeout(1_000L) {
-                eDeferred.await()
+            val b = kotlinx.coroutines.withTimeout(1_000L) {
+                bDeferred.await()
             }
-            e.release()
             b.release()
-            c.release()
         }
 }

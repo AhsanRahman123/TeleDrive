@@ -27,7 +27,7 @@ class Vc278UploadProofSourceTest {
     }
 
     @Test
-    fun bannerAbsolutesGoneEvidenceWordingIn() {
+    fun bannerRemovedEntirely() {
         val screen = source(
             "ui/src/jvmCommonMain/kotlin/com/drdisagree/" +
                 "teledrive/presentation/transfers/TransfersScreen.kt"
@@ -35,7 +35,9 @@ class Vc278UploadProofSourceTest {
         assertFalse(screen.contains("Telegram Premium lifts it"))
         assertFalse(screen.contains("not by Pranto Drive"))
         assertFalse(screen.contains("file parts wait between sends"))
-        assertTrue(screen.contains("speedLimitBannerText"))
+        // vc280: no blame banner at all on the surface.
+        assertFalse(screen.contains("speedLimitBanner"))
+        assertFalse(screen.contains("speedLimitNotifications"))
     }
 
     @Test

@@ -87,41 +87,13 @@ class Vc278UploadEvidenceTest {
     }
 
     @Test
-    fun bannerClaimsOnlyTheRecordedSignal() {
-        val text = speedLimitBannerText(
-            isUpload = true,
-            receivedAtMs = 10_000L,
-            signalCount = 3,
-            premiumSpeedup = 4L,
-            nowMs = 25_000L
-        )
-        assertTrue(text.contains("15s ago"))
-        assertTrue(text.contains("3 signals this session"))
-        assertTrue(text.contains("about 4x faster"))
-        // The vc277 absolutes are gone.
-        assertFalse(text.contains("not by Pranto Drive"))
-        assertFalse(text.contains("Premium lifts it"))
-        assertFalse(text.contains("parts wait between sends"))
-        // Unknown speedup is omitted, never invented.
-        val unknown = speedLimitBannerText(
-            isUpload = false,
-            receivedAtMs = 10_000L,
-            signalCount = 1,
-            premiumSpeedup = null,
-            nowMs = 11_000L
-        )
-        assertFalse(unknown.contains("faster"))
-        assertTrue(unknown.contains("download speed-limit signal"))
-    }
-
-    @Test
-    fun noMovementWithoutSignalBlamesNobody() {
-        val text = noMovementText(noMovementMs = 12_000L, uploadSignalCount = 0)
-        assertTrue(text.contains("No movement for 12s"))
-        assertTrue(text.contains("not proven"))
-        assertFalse(text.contains("Telegram is limiting"))
-        val withSignal =
-            noMovementText(noMovementMs = 12_000L, uploadSignalCount = 2)
-        assertTrue(withSignal.contains("2 upload speed-limit signal"))
+    fun noMovementBlamesNobody() {
+        // vc280: banner removed entirely; the pause text
+        // states only the measured pause, no Telegram or
+        // Premium blame at any signal count.
+        val text = noMovementText(noMovementMs = 12_000L)
+        assertEquals("No movement for 12s.", text)
+        assertFalse(text.contains("Telegram"))
+        assertFalse(text.contains("Premium"))
     }
 }

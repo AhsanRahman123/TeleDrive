@@ -226,6 +226,20 @@ class TransferExecutor(
             error
         )
         TransferOutcome.Failed(error.message ?: error::class.simpleName ?: "Transfer failed")
+    } catch (error: Throwable) {
+        // vc280 (upstream 27d131aa seam): a stuck transfer
+        // dying with a Throwable that is not an Exception
+        // (native/linkage Error) used to escape execute(),
+        // cancel every sibling slot in the drainer's
+        // coroutineScope and kill the whole queue. It now
+        // fails alone; CancellationException and control
+        // signals above keep their exact semantics.
+        SafeLog.e(
+            TAG,
+            "Transfer execution failed unexpectedly: id=${transfer.id} name=${transfer.displayName}",
+            error
+        )
+        TransferOutcome.Failed(messages.unexpected)
     }
 
     private suspend fun cacheOrQueueUploadedThumbnail(
@@ -283,7 +297,29 @@ class TransferExecutor(
                 entity.id,
                 if (e.paused) BackupState.QUEUED else BackupState.NONE
             )
+            // vc280: preparation cancel bypassed the split
+            // path's part handling, so a cancelled first
+            // upload kept orphan parts in the channel. A
+            // re-upload of a file already in the channel
+            // keeps its parts (upstream 4f829594).
+            if (!e.paused) discardPartsIfFirstUpload(entity.id)
             if (e.paused) TransferOutcome.Paused else TransferOutcome.Canceled
+        }
+    }
+
+    /**
+     * vc280: cancelling a first upload drops the parts it
+     * already sent; cancelling a re-upload of a file that
+     * is already in the channel keeps them, so the stored
+     * copy stays whole. Best-effort: a cleanup failure
+     * must never turn a cancel into a failure.
+     */
+    private suspend fun discardPartsIfFirstUpload(fileId: String) {
+        if (fileDao.byId(fileId)?.messageId != null) return
+        runCatching {
+            withContext(NonCancellable) { partUploader.discardParts(fileId) }
+        }.onFailure {
+            SafeLog.w(TAG, "Could not drop cancelled upload parts for $fileId", it)
         }
     }
 
@@ -321,7 +357,7 @@ class TransferExecutor(
         // above it the manifest hash is nullable and split
         // uploads hash while staging parts. A stale hash from
         // a changed size is cleared, never carried forward.
-        val hashUpFront = uploadSize <= EAGER_HASH_LIMIT
+        val hashUpFront = uploadSize <= PRE_UPLOAD_HASH_LIMIT
         val contentHash = when {
             hashUpFront && sizeChanged -> Hashing.sha256(sourceFile)
             hashUpFront -> entity.contentHash ?: Hashing.sha256(sourceFile)
@@ -407,12 +443,13 @@ class TransferExecutor(
             }
         checkControl(transfer.id)
 
-        // Only the byte phase passes the admission gate: at
-        // most UploadByteGate.MAX_BYTE_SLOTS large uploads
-        // move bytes at once, small files overtake up to the
-        // user's concurrency, running uploads are never
-        // preempted. The gate caps in-flight files, never
-        // bytes per second.
+        // Only the byte phase passes the admission gate:
+        // one large upload moves bytes at a time (the
+        // upstream serial lane that sustained full line
+        // speed in the 2026-12-30 proof), small files
+        // overtake beside it up to the user's concurrency,
+        // running uploads are never preempted. The gate
+        // caps in-flight large files, never bytes/second.
         // vc276 (Note 75): preparation is done. Waiting for a
         // byte slot is its own truthful state, not Preparing
         // and not Waiting for Telegram (nothing is issued yet).
@@ -996,9 +1033,7 @@ class TransferExecutor(
                 entity.id,
                 if (e.paused) BackupState.QUEUED else BackupState.NONE
             )
-            if (!e.paused && fileDao.byId(entity.id)?.messageId == null) {
-                partUploader.discardParts(entity.id)
-            }
+            if (!e.paused) discardPartsIfFirstUpload(entity.id)
             if (e.paused) TransferOutcome.Paused else TransferOutcome.Canceled
         } catch (e: TelegramException) {
             fileDao.setBackupStateIfLocalOnly(entity.id, BackupState.FAILED)
@@ -1517,6 +1552,15 @@ class TransferExecutor(
         private const val DEFAULT_TDLIB_DOWNLOAD_PRIORITY = 16
         private const val MAX_TDLIB_DOWNLOAD_PRIORITY = 32
         private const val EAGER_HASH_LIMIT = 512L * 1024 * 1024
+
+        // vc280: whole-file hashing before the first byte is
+        // a preparation hold (a 409 MB file hashed fully
+        // before moving). Above this, the manifest hash
+        // stays null exactly as it already did above
+        // 512 MiB; split uploads hash while staging parts.
+        // EAGER_HASH_LIMIT above still guards local-copy
+        // deletion verification and is unchanged.
+        private const val PRE_UPLOAD_HASH_LIMIT = 64L * 1024 * 1024
         private const val SPACE_MARGIN_BYTES = 256L * 1024 * 1024
         private const val CONTROL_POLL_MS = 250L
         // vc276 (Note 75): decoration gets only a short grace

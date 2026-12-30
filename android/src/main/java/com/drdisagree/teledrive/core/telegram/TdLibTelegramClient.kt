@@ -89,6 +89,19 @@ class TdLibTelegramClient(
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
 
+    // vc280: send-terminal updates ride their own flow.
+    // The general updates flow is DROP_OLDEST under a
+    // progress flood, so a SendSucceeded queued behind
+    // thousands of UpdateFile events could be dropped and
+    // the row would hang at Finishing (vc273 family).
+    // Terminal events are rare; this buffer cannot fill
+    // with progress, so completion is never eaten.
+    private val sendTerminalUpdates =
+        MutableSharedFlow<TdApi.Object>(
+            extraBufferCapacity = 1024,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST
+        )
+
     // vc276 (Note 49): Telegram premium speed-limit notices
     // were only logged inside the download collector, so an
     // upload-only session never knew. Surface both directions.
@@ -237,6 +250,11 @@ class TdLibTelegramClient(
         }
         if (update is TdApi.UpdateMessageSendSucceeded) {
             ownWrites.wroteCaption(update.message.id, update.message.content.captionText().orEmpty())
+        }
+        if (update is TdApi.UpdateMessageSendSucceeded ||
+            update is TdApi.UpdateMessageSendFailed
+        ) {
+            sendTerminalUpdates.tryEmit(update)
         }
         updates.tryEmit(update)
         when (update) {
@@ -685,7 +703,6 @@ class TdLibTelegramClient(
      */
     private fun registerNetworkCallback() {
         if (networkCallbackRegistered) return
-        networkCallbackRegistered = true
         val manager =
             context.getSystemService(ConnectivityManager::class.java)
                 ?: return
@@ -714,6 +731,16 @@ class TdLibTelegramClient(
                     }
                 }
             )
+        }.onSuccess {
+            // vc280: latch only once registration really
+            // succeeded. Latching before the attempt meant
+            // one failed registration (or a missing
+            // ConnectivityManager) left the watcher dead
+            // for the whole process: TDLib kept a stale
+            // network type after every drop and uploads
+            // stalled on dead sockets. A later start()
+            // now retries registration.
+            networkCallbackRegistered = true
         }.onFailure {
             SafeLog.w(TAG, "Network callback registration failed", it)
         }
@@ -1509,6 +1536,39 @@ class TdLibTelegramClient(
             }
         }
 
+        // vc280: terminal updates collected from their own
+        // flow (never dropped under progress flood); both
+        // subscriptions must land before the driver issues
+        // anything, so no completion can precede listening.
+        val terminalSubscribed = CompletableDeferred<Unit>()
+        val terminalCollector = sessionScope.launch {
+            sendTerminalUpdates
+                .onSubscription { terminalSubscribed.complete(Unit) }
+                .collect { update ->
+                    when (update) {
+                        is TdApi.UpdateMessageSendSucceeded ->
+                            inbox.trySend(
+                                UploadMatcherEvent.SendSucceeded(
+                                    chatId = update.message.chatId,
+                                    oldMessageId = update.oldMessageId,
+                                    newMessageId = update.message.id,
+                                    payload =
+                                        update.message.toRemoteDocument()
+                                )
+                            )
+                        is TdApi.UpdateMessageSendFailed ->
+                            inbox.trySend(
+                                UploadMatcherEvent.SendFailed(
+                                    chatId = update.message.chatId,
+                                    oldMessageId = update.oldMessageId,
+                                    code = update.error.code,
+                                    message = update.error.message
+                                )
+                            )
+                        else -> Unit
+                    }
+                }
+        }
         val collector = sessionScope.launch {
             updates.onSubscription { subscribed.complete(Unit) }
                 .collect { update ->
@@ -1530,25 +1590,9 @@ class TdLibTelegramClient(
                                 )
                             )
                         }
-                        is TdApi.UpdateMessageSendSucceeded ->
-                            inbox.trySend(
-                                UploadMatcherEvent.SendSucceeded(
-                                    chatId = update.message.chatId,
-                                    oldMessageId = update.oldMessageId,
-                                    newMessageId = update.message.id,
-                                    payload =
-                                        update.message.toRemoteDocument()
-                                )
-                            )
-                        is TdApi.UpdateMessageSendFailed ->
-                            inbox.trySend(
-                                UploadMatcherEvent.SendFailed(
-                                    chatId = update.message.chatId,
-                                    oldMessageId = update.oldMessageId,
-                                    code = update.error.code,
-                                    message = update.error.message
-                                )
-                            )
+                        // Terminal updates arrive on
+                        // sendTerminalUpdates (vc280).
+                        else -> Unit
                     }
                 }
         }
@@ -1604,6 +1648,7 @@ class TdLibTelegramClient(
         val driver = sessionScope.launch {
             try {
         subscribed.await()
+        terminalSubscribed.await()
         val sizeBytes = runCatching { File(localPath).length() }
             .getOrDefault(-1L)
         // vc276 (Note 49): one shared user priority; internal
@@ -1768,12 +1813,14 @@ class TdLibTelegramClient(
                 inbox.trySend(UploadMatcherEvent.CancelRequested)
                 sessionScope.launch {
                     delay(60_000L.milliseconds)
+                    terminalCollector.cancel()
                     collector.cancel()
                     consumer.cancel()
                     inbox.close()
                     sessionScope.cancel()
                 }
             } else {
+                terminalCollector.cancel()
                 collector.cancel()
                 consumer.cancel()
                 inbox.close()

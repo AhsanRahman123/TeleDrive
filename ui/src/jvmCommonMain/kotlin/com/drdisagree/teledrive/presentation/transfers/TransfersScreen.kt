@@ -86,9 +86,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.core.transfer.TransferTruthEngine
-import com.drdisagree.teledrive.core.transfer.speedLimitBannerText
 import com.drdisagree.teledrive.domain.model.TransferSection
 import com.drdisagree.teledrive.domain.model.TransferStage
 import com.drdisagree.teledrive.domain.model.TransferState
@@ -178,15 +176,10 @@ fun TransfersScreen(
     val transferConcurrency by viewModel.transferConcurrency.collectAsStateWithLifecycle()
     val fileRevealer = LocalFileRevealer.current
     val fileOpener = LocalFileOpener.current
-    val telegramClient = koinInject<TelegramClient>()
-    // vc278 (Note 83): the notice expires in the client;
-    // null means no fresh Telegram speed-limit signal, so
-    // no banner and no Telegram blame. When one exists the
-    // banner states only the recorded signal (age, count,
-    // TDLib's own speedup number), never that every pause
-    // is Telegram's.
-    val speedLimitNotice by telegramClient.speedLimitNotifications
-        .collectAsStateWithLifecycle(initialValue = null)
+    // vc280: no Telegram/Premium blame banner. The
+    // 2026-12-30 proof (original app, same PC/network/
+    // account, sustained 10.4-11.3 MB/s) showed the stall
+    // was our engine; signal records live in the log only.
     var concurrencyDraft by remember { mutableIntStateOf(transferConcurrency) }
     var confirmClearFinished by remember { mutableStateOf(false) }
     var confirmCancelAll by remember { mutableStateOf(false) }
@@ -626,15 +619,6 @@ fun TransfersScreen(
 ) {
             item(key = "transfer-toolbar") {
                 TransfersToolbar(
-                    speedLimitBanner = speedLimitNotice?.let { notice ->
-                        speedLimitBannerText(
-                            isUpload = notice.isUpload,
-                            receivedAtMs = notice.receivedAtMs,
-                            signalCount = notice.signalCount,
-                            premiumSpeedup = notice.premiumSpeedup,
-                            nowMs = speedClock
-                        )
-                    },
                     searchQuery = searchQuery,
                     onSearchQueryChange = viewModel::setSearchQuery,
                     typeFilter = typeFilter,
@@ -968,7 +952,6 @@ internal fun TransfersSectionHeader(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TransfersToolbar(
-    speedLimitBanner: String?,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     typeFilter: TransferTypeFilter,
@@ -997,16 +980,6 @@ internal fun TransfersToolbar(
     var showFilterMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
-        if (speedLimitBanner != null) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = speedLimitBanner,
-                    modifier = Modifier.padding(space.md),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val stacked = maxWidth < TRANSFERS_TOOLBAR_STACK_BELOW
             val searchField: @Composable (Modifier) -> Unit = { modifier ->
