@@ -99,6 +99,8 @@ import com.drdisagree.teledrive.domain.model.AccentColor
 import com.drdisagree.teledrive.domain.model.AccentLevel
 import com.drdisagree.teledrive.domain.model.AppLanguage
 import com.drdisagree.teledrive.resources.settings_delete_after_upload
+import com.drdisagree.teledrive.resources.settings_keep_folder_structure
+import com.drdisagree.teledrive.resources.settings_keep_folder_structure_summary
 import com.drdisagree.teledrive.resources.settings_delete_after_upload_summary
 import com.drdisagree.teledrive.resources.settings_auto_remove_managed_copies
 import com.drdisagree.teledrive.resources.settings_auto_remove_managed_copies_summary

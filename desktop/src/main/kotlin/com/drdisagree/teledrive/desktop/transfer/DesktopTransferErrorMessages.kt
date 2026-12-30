@@ -4,6 +4,7 @@ import com.drdisagree.teledrive.core.transfer.TransferErrorMessages
 import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.desktop.resources.Res
 import com.drdisagree.teledrive.desktop.resources.transfer_error_cache_full
+import com.drdisagree.teledrive.desktop.resources.transfer_error_unexpected
 import com.drdisagree.teledrive.desktop.resources.transfer_error_decryption_failed
 import com.drdisagree.teledrive.desktop.resources.transfer_error_destination_full
 import com.drdisagree.teledrive.desktop.resources.transfer_error_download_ended
