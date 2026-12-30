@@ -96,7 +96,7 @@ jobs:
           done
 
       - name: Render backup drive cards
-        run: ./gradlew :ui:desktopTest --tests "*BackupDrivesRenderTest*" --tests "*Vc253RenderTest*" --tests "*Vc254RenderTest*" --tests "*Vc255RenderTest*" --tests "*Vc256ArchivePropertiesTest*" --tests "*BottomStackInsetTest*" --tests "*TransfersOverlapRenderTest*" --tests "*WidgetSettingsRenderTest*" --tests "*Vc273MediaReturnTest*" --tests "*HomeCategoryRouteTest*" --tests "*Vc279MiscTest*"
+        run: ./gradlew :ui:desktopTest --tests "*BackupDrivesRenderTest*" --tests "*Vc253RenderTest*" --tests "*Vc254RenderTest*" --tests "*Vc255RenderTest*" --tests "*Vc256ArchivePropertiesTest*" --tests "*BottomStackInsetTest*" --tests "*TransfersOverlapRenderTest*" --tests "*WidgetSettingsRenderTest*" --tests "*Vc273MediaReturnTest*" --tests "*HomeCategoryRouteTest*" --tests "*Vc279MiscTest*" --tests "*Vc280StorageSearchTest*"
 
       - name: Upload backup screenshots
         if: always()

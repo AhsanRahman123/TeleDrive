@@ -120,3 +120,38 @@ fun clearableStorageBytes(
 fun thumbnailWorkerCount(availableProcessors: Int): Int =
     availableProcessors.coerceIn(4, 8)
 
+
+/**
+ * vc280 Note 50 / upstream 1.8.0: cache limit and old-trash clearing
+ * are enforced, not just displayed. Android runs them from its
+ * daily workers; desktop had neither, so its cache and trash grew
+ * past the user's own settings forever. This plan is the one
+ * decision both platforms share: a non-positive setting means the
+ * user turned that enforcement off, never a zero-byte wipe.
+ */
+data class StorageMaintenancePlan(
+    /** Cache ceiling to enforce, or null when enforcement is off. */
+    val cacheLimitBytes: Long?,
+    /** Trash age in days to clear past, or null when off. */
+    val trashAutoClearDays: Int?
+)
+
+fun storageMaintenancePlan(
+    maxCacheSizeMb: Int,
+    trashAutoClearDays: Int
+): StorageMaintenancePlan = StorageMaintenancePlan(
+    cacheLimitBytes = maxCacheSizeMb.takeIf { it > 0 }
+        ?.let { it.toLong() * 1024L * 1024L },
+    trashAutoClearDays = trashAutoClearDays.takeIf { it > 0 }
+)
+
+/**
+ * vc280 Note 50: emptying the trash reports the measured count that
+ * was actually deleted. An already-empty trash says so instead of
+ * announcing a clear that never happened.
+ */
+fun honestTrashEmptyMessage(deletedCount: Int): String = when {
+    deletedCount <= 0 -> "Trash is already empty."
+    deletedCount == 1 -> "Trash emptied · 1 item deleted permanently."
+    else -> "Trash emptied · $deletedCount items deleted permanently."
+}

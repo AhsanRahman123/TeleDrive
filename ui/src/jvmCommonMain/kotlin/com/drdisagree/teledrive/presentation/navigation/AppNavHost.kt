@@ -156,7 +156,14 @@ fun AppNavHost(
                     onOpenFile = { id, sequence ->
                         navController.navigateOnce(sequence.routeFor(id))
                     },
-                    onOpenSearch = { navController.navigateOnce(Route.Search()) },
+                    onOpenSearch = { folderId, folderName ->
+                        navController.navigateOnce(
+                            Route.Search(
+                                searchFolderId = folderId,
+                                searchFolderName = folderName
+                            )
+                        )
+                    },
                     onOpenTransfers = { navController.navigateOnce(Route.Transfers) },
                     onViewThumbnailQueue = { navController.navigateOnce(Route.ThumbnailQueue) },
                     onNewNote = { folderId ->

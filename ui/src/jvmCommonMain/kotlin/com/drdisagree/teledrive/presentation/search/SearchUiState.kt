@@ -20,11 +20,16 @@ data class SearchUiState(
      */
     val fileTypes: List<FileTypeCount> = emptyList(),
     /** vc240 item 17: more matches exist than the shown cap. */
-    val resultsTruncated: Boolean = false
+    val resultsTruncated: Boolean = false,
+    /** vc280: folder this search is scoped to, null = everywhere. */
+    val scopeFolderId: String? = null,
+    val scopeFolderName: String? = null
 ) {
     val selectionMode: Boolean get() = selection.isNotEmpty()
     val selectedFiles: List<DriveFile> get() = results.filter { it.id in selection }
     val capabilities: SelectionCapabilities get() = SelectionCapabilities.of(selectedFiles)
     val allSelectedAvailableOffline: Boolean get() = selectionMode && !capabilities.anyNotAvailableOffline
     val soleFolderId: String? get() = selectedFiles.singleOrNull()?.folderId
+    val allSelectedFavorite: Boolean
+        get() = selectionMode && selectedFiles.all { it.isFavorite }
 }

@@ -57,10 +57,12 @@ import com.drdisagree.teledrive.domain.model.AppTheme
 import com.drdisagree.teledrive.core.logging.DebugLogController
 import com.drdisagree.teledrive.data.repository.FolderOwnershipRepair
 import com.drdisagree.teledrive.data.repository.MediaCategoryRepair
+import com.drdisagree.teledrive.domain.repository.CacheRepository
 import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.domain.repository.TransferRepository
 import com.drdisagree.teledrive.domain.repository.TrashRepository
+import com.drdisagree.teledrive.domain.repository.storageMaintenancePlan
 import com.drdisagree.teledrive.presentation.TeleDriveApp
 import com.drdisagree.teledrive.presentation.theme.systemDarkTheme
 import com.drdisagree.teledrive.resources.Res as SharedRes
@@ -72,6 +74,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -106,6 +109,24 @@ fun main() {
         runCatching { getKoin().get<MediaCategoryRepair>().repairMisclassifiedAudio() }
         getKoin().get<PublishScheduler>().kick()
         runCatching { getKoin().get<TrashRepository>().repairTrashTree() }
+        // vc280 Note 50 (upstream 1.8.0 desktop): the cache limit
+        // and old-trash clearing are enforced on desktop too, from
+        // the user's own settings — Android already ran both from
+        // its daily workers, desktop ran neither and grew past
+        // both settings forever. Background, failure-isolated.
+        runCatching {
+            val prefs = getKoin().get<SettingsRepository>().preferences.first()
+            val plan = storageMaintenancePlan(
+                maxCacheSizeMb = prefs.maxCacheSizeMb,
+                trashAutoClearDays = prefs.trashAutoClearDays
+            )
+            plan.cacheLimitBytes?.let { limit ->
+                getKoin().get<CacheRepository>().enforceLimit(limit)
+            }
+            plan.trashAutoClearDays?.let { days ->
+                getKoin().get<TrashRepository>().clearExpired(days)
+            }
+        }
     }
     application {
         val windowState = rememberWindowState(width = 1200.dp, height = 800.dp)

@@ -28,7 +28,8 @@ interface TrashRepository {
 
     suspend fun deleteFolderPermanently(id: String): AppResult<Unit>
 
-    suspend fun emptyTrash(): AppResult<Unit>
+    /** vc280 Note 50: returns how many items were actually deleted. */
+    suspend fun emptyTrash(): AppResult<Int>
 
     suspend fun clearExpired(days: Int): AppResult<Int>
 }

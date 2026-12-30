@@ -245,7 +245,8 @@ import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
 import com.drdisagree.teledrive.presentation.components.onDesktopContextClick
 import com.drdisagree.teledrive.presentation.components.FileListItem
-import com.drdisagree.teledrive.presentation.components.LoadingState
+import com.drdisagree.teledrive.presentation.components.FileListSkeleton
+import com.drdisagree.teledrive.presentation.components.MediaGridSkeleton
 import com.drdisagree.teledrive.presentation.components.ErrorState
 import com.drdisagree.teledrive.presentation.components.rememberLoadTimedOut
 import com.drdisagree.teledrive.presentation.components.InlineLoading
@@ -1586,7 +1587,7 @@ fun GalleryScreen(
                 // loading state until the albums pipeline has emitted,
                 // exactly as it did when both shared `loaded`.
                 if (!state.albumsLoaded) {
-                    LoadingState()
+                    MediaGridSkeleton()
                     return@Column
                 }
                 val albumCommandFocusRequester = rememberCollectionCommandFocusRequester()
@@ -1642,7 +1643,7 @@ fun GalleryScreen(
                 // album-selection machinery; opening goes to the audio
                 // folder route, never GalleryAlbum.
                 if (!state.audioFoldersLoaded) {
-                    LoadingState()
+                    FileListSkeleton()
                     return@Column
                 }
                 val tree = state.audioTree
@@ -2002,7 +2003,7 @@ fun GalleryScreen(
                                 media.refresh()
                             }
                         )
-                    galleryLoading -> LoadingState()
+                    galleryLoading -> MediaGridSkeleton()
 
                     // vc190 Note 3: the empty copy names the section the user
                     // is actually in. The effective section is the tab, or —
@@ -2444,3 +2445,4 @@ internal fun galleryTabScrollTarget(
     val centre = selectedIndex * segmentPx + segmentPx / 2
     return (centre - viewportPx / 2).coerceIn(0, maxScrollPx)
 }
+

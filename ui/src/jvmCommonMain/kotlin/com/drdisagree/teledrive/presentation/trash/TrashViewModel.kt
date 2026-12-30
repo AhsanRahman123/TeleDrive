@@ -14,6 +14,7 @@ import com.drdisagree.teledrive.resources.message_trash_emptied
 import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.domain.model.TrashItem
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
+import com.drdisagree.teledrive.domain.repository.honestTrashEmptyMessage
 import com.drdisagree.teledrive.domain.repository.TrashRepository
 import com.drdisagree.teledrive.presentation.common.UiText
 import com.drdisagree.teledrive.presentation.common.toUiText
@@ -279,7 +280,11 @@ class TrashViewModel(
             val result = withContext(NonCancellable) { trashRepository.emptyTrash() }
             working.value = null
             when (result) {
-                is AppResult.Success -> _messages.tryEmit(UiText.Resource(Res.string.message_trash_emptied))
+                // vc280 Note 50: measured count, never a bare
+                // "emptied" over an already-empty trash.
+                is AppResult.Success -> _messages.tryEmit(
+                    UiText.Plain(honestTrashEmptyMessage(result.value))
+                )
                 is AppResult.Failure -> _messages.tryEmit(result.error.toUiText())
             }
         }
