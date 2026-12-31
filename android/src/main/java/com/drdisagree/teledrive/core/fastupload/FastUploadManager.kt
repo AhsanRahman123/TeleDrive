@@ -220,6 +220,14 @@ class FastUploadManager(
         onEnabling: suspend (Int) -> Unit = {},
         eager: Boolean = false
     ): EnableOutcome = enableMutex.withLock {
+        // Eager re-tap while Ready must not reopen/replace the
+        // native engine under a running fast upload.
+        if (eager &&
+            _loginState.value is FastUploadLoginState.Ready &&
+            store.hasSession() && !store.needsPassword()
+        ) {
+            return EnableOutcome.Ready
+        }
         var generation = sessionGuard.current()
         if (!FastUploadNative.available) {
             _loginState.value = FastUploadLoginState.Blocked(
