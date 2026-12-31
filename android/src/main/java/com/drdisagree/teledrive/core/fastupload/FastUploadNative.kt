@@ -32,7 +32,8 @@ object FastUploadNative {
         fun onLanesLive(
             lanesAlive: Int,
             lanesRequested: Int,
-            windowPerConnection: Int
+            windowPerConnection: Int,
+            inFlightCap: Int
         )
     }
 

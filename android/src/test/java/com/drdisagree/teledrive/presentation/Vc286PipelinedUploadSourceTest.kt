@@ -81,6 +81,44 @@ class Vc286PipelinedUploadSourceTest {
     }
 
     @Test
+    fun guardianD1ExhaustedRegardlessOfRx() {
+        // The part whose RPC error killed the transport has
+        // rx == None when the sweep runs; exhaustion must be
+        // checked for every in-flight part regardless of rx,
+        // or it reconnect-loops past MAX_PART_ATTEMPTS.
+        assertTrue(lib.contains("fn sweep_transport_dead"))
+        assertTrue(
+            lib.contains("sweep_transport_dead(\n                inflight.iter_mut()")
+        )
+        assertTrue(lib.contains("guardian_d1_exhausted_regardless_of_rx"))
+        assertFalse(
+            lib.contains(
+                "if part.rx.is_some() {\n" +
+                    "                    part.attempts += 1;"
+            )
+        )
+    }
+
+    @Test
+    fun guardianD2LanesCappedByRemainingQueue() {
+        // Lanes cap by parts remaining (resume-aware), not
+        // total parts; marker in-flight caps the same way.
+        assertTrue(
+            lib.contains("capped_lanes(requested_lanes, remaining_parts)")
+        )
+        assertFalse(lib.contains(".min(total_parts.max(1))"))
+        assertTrue(
+            lib.contains(
+                "in_flight_cap(live_lanes.len(), remaining_parts)"
+            )
+        )
+        assertTrue(lib.contains("guardian_d2_lanes_capped_by_remaining_queue"))
+        assertTrue(manager.contains("inFlightCap"))
+        assertTrue(proof.contains("inFlightCap"))
+        assertFalse(manager.contains("lanesAlive * windowPerConnection"))
+    }
+
+    @Test
     fun versionIsVc286() {
         val gradle = source("android/build.gradle.kts")
         assertTrue(gradle.contains("versionCode = 286"))

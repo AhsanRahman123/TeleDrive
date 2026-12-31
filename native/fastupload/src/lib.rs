@@ -281,6 +281,43 @@ pub fn sanitize_lanes(lanes: i32) -> usize {
     }
 }
 
+/// vc286 guardian D2: never spawn more lanes than parts still
+/// queued. A resumed upload with 2 parts left must not open 4
+/// sockets and claim 4 lanes / 16 in flight; lanes cap at the
+/// remaining queue (0 when nothing remains, no marker fires).
+pub fn capped_lanes(requested: usize, remaining_parts: usize) -> usize {
+    sanitize_lanes(requested as i32).min(remaining_parts)
+}
+
+/// vc286 guardian D2: the marker's in-flight count is the real
+/// ceiling, min(live lanes x window, parts remaining), so a
+/// 2-part resume reads 2 in flight, never 8 or 16.
+pub fn in_flight_cap(live_lanes: usize, remaining_parts: usize) -> usize {
+    (live_lanes * WINDOW_PER_CONNECTION).min(remaining_parts)
+}
+
+/// vc286 guardian D1: transport-dead sweep. Parts still
+/// enqueued (rx present) count one more attempt; a part whose
+/// RPC error already counted its attempt has rx == None by
+/// then, but it must STILL be checked for exhaustion, or a
+/// part erroring every reconnect loops forever past
+/// MAX_PART_ATTEMPTS. Exhausted if ANY in-flight part is at
+/// the cap, regardless of rx.
+fn sweep_transport_dead<'a>(
+    parts: impl Iterator<Item = (&'a mut u32, bool)>,
+) -> bool {
+    let mut exhausted = false;
+    for (attempts, enqueued) in parts {
+        if enqueued {
+            *attempts += 1;
+        }
+        if *attempts >= MAX_PART_ATTEMPTS {
+            exhausted = true;
+        }
+    }
+    exhausted
+}
+
 pub fn part_count(size: u64) -> usize {
     if size == 0 {
         return 1;
@@ -423,7 +460,13 @@ pub trait ProgressSink: Send + Sync {
     /// attempt resolved and at least one lane is live. The FAST
     /// marker is emitted from here, never before sockets exist,
     /// and names the ACTUAL live lane count.
-    fn on_lanes_live(&self, _lanes_alive: usize, _lanes_requested: usize, _window: usize) {}
+    fn on_lanes_live(
+        &self,
+        _lanes_alive: usize,
+        _lanes_requested: usize,
+        _window: usize,
+        _in_flight_cap: usize,
+    ) {}
 }
 
 pub struct Engine {
@@ -890,7 +933,6 @@ async fn upload_async(
     // Elapsed measures lanes+send only: dialog paging and
     // getConfig setup are excluded so ABAB rates are clean.
     let started = Instant::now();
-    let lanes = sanitize_lanes(request.lanes as i32).min(total_parts.max(1));
     // Work queue, not a claim counter: a part claimed by a lane
     // that then dies is requeued for surviving lanes (HIGH5).
     // first_error is FATAL only (cancel/flood/read); a dead lane's
@@ -901,6 +943,11 @@ async fn upload_async(
             .filter(|i| !acked.lock().unwrap()[*i])
             .collect(),
     ));
+    // Guardian D2: cap lanes by parts REMAINING (resume-aware),
+    // not total parts, so idle sockets never inflate the marker.
+    let remaining_parts = queue.lock().unwrap().len();
+    let requested_lanes = sanitize_lanes(request.lanes as i32);
+    let lanes = capped_lanes(requested_lanes, remaining_parts);
     let first_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let lane_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let fatal = Arc::new(AtomicBool::new(false));
@@ -910,7 +957,7 @@ async fn upload_async(
     // from on_lanes_live) names actual live sockets, never the
     // requested count. A lane that dies here is counted and
     // logged in lane_stats, not silently absorbed.
-    let queue_empty = queue.lock().unwrap().is_empty();
+    let queue_empty = remaining_parts == 0;
     let mut live_lanes: Vec<(usize, LaneSender, LaneStats)> = Vec::new();
     let mut dead_stats: Vec<LaneStats> = Vec::new();
     if !queue_empty {
@@ -973,8 +1020,15 @@ async fn upload_async(
                 .clone()
                 .unwrap_or_else(|| "ERROR:NO_LIVE_LANES".to_string()));
         }
-        // Marker only now: sockets are live and counted.
-        sink.on_lanes_live(live_lanes.len(), lanes, WINDOW_PER_CONNECTION);
+        // Marker only now: sockets are live and counted, and
+        // the in-flight ceiling is capped by parts remaining
+        // (guardian D2), so the label cannot overstate.
+        sink.on_lanes_live(
+            live_lanes.len(),
+            requested_lanes,
+            WINDOW_PER_CONNECTION,
+            in_flight_cap(live_lanes.len(), remaining_parts),
+        );
     }
 
     let mut lane_tasks = Vec::new();
@@ -1466,19 +1520,20 @@ async fn run_lane(
             }
         }
         if let Some(dead) = transport_dead {
-            // Every in-flight part counts an attempt; a part
-            // that exhausts attempts requeues and this lane
-            // exits for survivors (existing vc283 semantics).
-            let mut exhausted = false;
-            for part in inflight.iter_mut() {
-                if part.rx.is_some() {
-                    part.attempts += 1;
+            // Every enqueued in-flight part counts an attempt;
+            // exhaustion is checked for EVERY in-flight part
+            // regardless of rx (guardian D1): the part whose
+            // RPC error killed the transport already counted
+            // its attempt and has rx == None here. An exhausted
+            // part requeues (drop) and this lane exits for
+            // survivors (existing vc283 semantics).
+            let exhausted = sweep_transport_dead(
+                inflight.iter_mut().map(|part| {
+                    let enqueued = part.rx.is_some();
                     part.rx = None;
-                    if part.attempts >= MAX_PART_ATTEMPTS {
-                        exhausted = true;
-                    }
-                }
-            }
+                    (&mut part.attempts, enqueued)
+                }),
+            );
             if exhausted {
                 set_first_error(&ctx.lane_error, dead.clone());
                 stats.error = Some(dead);
@@ -1858,14 +1913,21 @@ mod jni_bridge {
                 }
             }
         }
-        fn on_lanes_live(&self, alive: usize, requested: usize, window: usize) {
+        fn on_lanes_live(
+            &self,
+            alive: usize,
+            requested: usize,
+            window: usize,
+            in_flight_cap: usize,
+        ) {
             self.call(
                 "onLanesLive",
-                "(III)V",
+                "(IIII)V",
                 &[
                     JValue::Int(alive as i32),
                     JValue::Int(requested as i32),
                     JValue::Int(window as i32),
+                    JValue::Int(in_flight_cap as i32),
                 ],
             );
         }
@@ -2119,6 +2181,45 @@ mod tests {
         assert!(rendered.contains("lane2:ep=1.2.3.4:443"), "{rendered}");
         assert!(rendered.contains("ack=3:p50=200:p95=300"), "{rendered}");
         assert!(!rendered.contains('|'));
+    }
+
+    #[test]
+    fn guardian_d1_exhausted_regardless_of_rx() {
+        // Errored part: attempt already counted, rx == None
+        // (enqueued=false) at the cap -> exhausted, no recount.
+        let mut parts = vec![(MAX_PART_ATTEMPTS, false), (0, true)];
+        assert!(sweep_transport_dead(
+            parts.iter_mut().map(|(a, e)| (a, *e))
+        ));
+        assert_eq!(parts, vec![(MAX_PART_ATTEMPTS, false), (1, true)]);
+        // Enqueued part reaching the cap in the sweep.
+        let mut parts = vec![(MAX_PART_ATTEMPTS - 1, true)];
+        assert!(sweep_transport_dead(
+            parts.iter_mut().map(|(a, e)| (a, *e))
+        ));
+        // Below the cap either way: not exhausted, rx-None part
+        // is not double-counted.
+        let mut parts = vec![(MAX_PART_ATTEMPTS - 1, false), (0, true)];
+        assert!(!sweep_transport_dead(
+            parts.iter_mut().map(|(a, e)| (a, *e))
+        ));
+        assert_eq!(
+            parts,
+            vec![(MAX_PART_ATTEMPTS - 1, false), (1, true)]
+        );
+    }
+
+    #[test]
+    fn guardian_d2_lanes_capped_by_remaining_queue() {
+        assert_eq!(capped_lanes(4, 256), 4);
+        assert_eq!(capped_lanes(4, 2), 2);
+        assert_eq!(capped_lanes(8, 3), 3);
+        assert_eq!(capped_lanes(4, 1), 1);
+        assert_eq!(capped_lanes(4, 0), 0);
+        assert_eq!(in_flight_cap(4, 256), 16);
+        assert_eq!(in_flight_cap(2, 2), 2);
+        assert_eq!(in_flight_cap(3, 5), 5);
+        assert_eq!(in_flight_cap(1, 1), 1);
     }
 
     #[test]

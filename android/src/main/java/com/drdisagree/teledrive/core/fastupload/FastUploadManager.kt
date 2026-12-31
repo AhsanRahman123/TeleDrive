@@ -805,21 +805,27 @@ class FastUploadManager(
                 override fun onLanesLive(
                     lanesAlive: Int,
                     lanesRequested: Int,
-                    windowPerConnection: Int
+                    windowPerConnection: Int,
+                    inFlightCap: Int
                 ) {
                     // vc286: marker only after sockets live,
-                    // naming actual live lanes + in-flight window.
+                    // naming actual live lanes + the real
+                    // in-flight ceiling (guardian D2: capped by
+                    // parts remaining, never lanes x window
+                    // when fewer parts than that are left).
                     SafeLog.w(
                         TAG,
                         "FAST_UPLOAD lanes live alive=$lanesAlive " +
                             "requested=$lanesRequested " +
                             "window=$windowPerConnection " +
-                            "inFlight=${lanesAlive * windowPerConnection}"
+                            "inFlight=$inFlightCap"
                     )
                     progressChannel.trySend(
                         TelegramUploadEvent.Route(
                             FastUploadProof.routeFastLive(
-                                lanesAlive, windowPerConnection
+                                lanesAlive,
+                                windowPerConnection,
+                                inFlightCap
                             )
                         )
                     )

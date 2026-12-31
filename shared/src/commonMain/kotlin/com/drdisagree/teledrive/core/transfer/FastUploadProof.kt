@@ -294,12 +294,22 @@ object FastUploadProof {
     /**
      * vc286: marker emitted only after lane sockets are live,
      * naming the ACTUAL live lane count (never sanitized to the
-     * requested choice) and the pipelined window per connection:
-     * "FAST:<alive>w<window>", e.g. FAST:4w4 = 4 lanes, 16 parts
-     * in flight.
+     * requested choice), the pipelined window per connection,
+     * and the real in-flight ceiling capped by parts remaining
+     * (guardian D2): "FAST:<alive>w<window>i<inFlight>", e.g.
+     * FAST:4w4i16 = 4 lanes, 16 parts in flight; a 2-part
+     * resume is FAST:2w4i2, never 8 or 16 in flight.
      */
-    fun routeFastLive(lanesAlive: Int, windowPerConnection: Int): String =
-        "FAST:${lanesAlive.coerceAtLeast(1)}w${windowPerConnection.coerceAtLeast(1)}"
+    fun routeFastLive(
+        lanesAlive: Int,
+        windowPerConnection: Int,
+        inFlightCap: Int = lanesAlive * windowPerConnection
+    ): String {
+        val alive = lanesAlive.coerceAtLeast(1)
+        val window = windowPerConnection.coerceAtLeast(1)
+        val inFlight = inFlightCap.coerceIn(1, alive * window)
+        return "FAST:${alive}w${window}i$inFlight"
+    }
 
     fun routeNormal(code: String): String = "NORMAL:$code"
 
@@ -339,13 +349,17 @@ object FastUploadProof {
             val body = route.removePrefix("FAST:")
             val lanes = body.substringBefore("w").toIntOrNull()
             val window = body.substringAfter("w", "")
+                .substringBefore("i").toIntOrNull()
+            // Guardian D2 in-flight ceiling; absent on routes
+            // persisted before it existed (lanes x window then).
+            val inFlight = body.substringAfter("i", "")
                 .toIntOrNull()
             when {
                 lanes == null -> "Fast upload"
-                window == null || window <= 1 ->
+                window == null || (window <= 1 && inFlight == null) ->
                     "Fast upload \u00b7 $lanes lanes"
                 else -> "Fast upload \u00b7 $lanes lanes \u00b7 " +
-                    "${lanes * window} in flight"
+                    "${inFlight ?: lanes * window} in flight"
             }
         }
         route.startsWith("NORMAL:") ->

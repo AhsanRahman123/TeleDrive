@@ -178,6 +178,24 @@ class FastUploadProofTest {
                 FastUploadProof.routeFastLive(4, 4)
             )
         )
+        // Guardian D2: in-flight capped by parts remaining, and
+        // routes persisted before the cap still parse.
+        assertEquals(
+            "Fast upload \u00b7 2 lanes \u00b7 2 in flight",
+            FastUploadProof.routeLabel(
+                FastUploadProof.routeFastLive(2, 4, 2)
+            )
+        )
+        assertEquals(
+            "Fast upload \u00b7 1 lanes \u00b7 1 in flight",
+            FastUploadProof.routeLabel(
+                FastUploadProof.routeFastLive(1, 4, 1)
+            )
+        )
+        assertEquals(
+            "Fast upload \u00b7 4 lanes \u00b7 16 in flight",
+            FastUploadProof.routeLabel("FAST:4w4")
+        )
     }
 
     @Test
