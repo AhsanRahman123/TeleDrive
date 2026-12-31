@@ -263,6 +263,10 @@ private class FakeTransferDao : TransferDao {
         rows[id]?.let { rows[id] = it.copy(stage = stage, updatedAt = updatedAt) }
     }
 
+    override suspend fun setUploadRoute(id: String, route: String?, updatedAt: Long) {
+        rows[id]?.let { rows[id] = it.copy(uploadRoute = route, updatedAt = updatedAt) }
+    }
+
     override suspend fun updateProgress(id: String, transferred: Long, speed: Long, updatedAt: Long) {
         rows[id]?.takeIf { it.state == TransferState.RUNNING }?.let {
             // Mirrors the real DAO's MAX(transferredBytes, :transferred) guard.

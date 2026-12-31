@@ -214,6 +214,10 @@ class FakeTransferDao : TransferDao {
         rows[id]?.let { replace(it.copy(stage = stage, updatedAt = updatedAt)) }
     }
 
+    override suspend fun setUploadRoute(id: String, route: String?, updatedAt: Long) = mutate {
+        rows[id]?.let { replace(it.copy(uploadRoute = route, updatedAt = updatedAt)) }
+    }
+
     override suspend fun updateProgress(id: String, transferred: Long, speed: Long, updatedAt: Long) =
         mutate {
             rows[id]?.takeIf { it.state == TransferState.RUNNING }?.let {
