@@ -1,0 +1,38 @@
+# vc286: vendored grammers-mtsender 0.12.0 (MIT OR Apache-2.0, upstream
+# https://codeberg.org/Lonami/grammers) with ONE local patch: Sender::enqueue
+# + Sender::pending_requests in src/sender.rs, so upload lanes can pipeline
+# several saveBigFilePart requests per connection (official Telegram shape:
+# 16 parts in flight over 4 connections) instead of one ack-bound part per
+# socket. Everything else is byte-identical to the crates.io 0.12.0 source.
+# Path deps from upstream Cargo.toml.orig rewritten to registry versions;
+# tracing.workspace pinned to the locked 0.1 line. No proxy feature is
+# enabled by our build (Kotlin hard-disables fast upload under a proxy).
+[package]
+name = "grammers-mtsender"
+version = "0.12.0"
+authors = ["Lonami Exo <totufals@hotmail.com>"]
+license = "MIT OR Apache-2.0"
+description = "A sender implementation using the Mobile Transport Protocol."
+homepage = "https://codeberg.org/Lonami/grammers"
+documentation = "https://docs.rs/grammers-mtsender"
+repository = "https://codeberg.org/Lonami/grammers"
+keywords = ["api", "mtproto", "telegram", "tl"]
+categories = ["api-bindings", "network-programming"]
+edition = "2024"
+
+[features]
+proxy = ["tokio-socks", "hickory-resolver", "url"]
+
+[dependencies]
+bytes = "1.12.1"
+grammers-mtproto = "0.12.0"
+grammers-session = { version = "0.12.0", default-features = false }
+grammers-tl-types = { version = "0.12.0", features = ["tl-mtproto", "deserializable-functions"] }
+locate-locale = "0.2.0"
+os_info = { version = "3.15.0", default-features = false }
+tokio = { version = "1.54.1", default-features = false, features = ["io-util", "sync", "time", "net", "macros", "rt"] }
+tracing = "0.1.44"
+
+tokio-socks = { version = "0.5.3", optional = true }
+hickory-resolver = { version = "0.26.3", optional = true }
+url = { version = "2.5.8", optional = true }

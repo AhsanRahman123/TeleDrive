@@ -146,7 +146,13 @@ object FastUploadProof {
         val ackedBytes: Long,
         val elapsedMs: Long,
         val lanes: Int,
-        val floodWaits: Int
+        val floodWaits: Int,
+        // vc286 appended DONE fields (0/empty on old outcomes):
+        // pipelined window per connection, media endpoints the
+        // config offered, per-lane ack/latency/reconnect stats.
+        val windowPerConnection: Int = 0,
+        val endpointCount: Int = 0,
+        val laneStats: String = ""
     )
 
     /**
@@ -156,7 +162,7 @@ object FastUploadProof {
     fun parseDone(outcome: String): DoneOutcome? {
         if (!outcome.startsWith("DONE|")) return null
         val f = outcome.removePrefix("DONE|").split("|")
-        if (f.size != 7) return null
+        if (f.size != 7 && f.size != 10) return null
         return DoneOutcome(
             rawMessageId = f[0].toLongOrNull() ?: return null,
             dcId = f[1].toIntOrNull() ?: return null,
@@ -165,7 +171,18 @@ object FastUploadProof {
             ackedBytes = f[3].toLongOrNull() ?: return null,
             elapsedMs = f[4].toLongOrNull() ?: return null,
             lanes = f[5].toIntOrNull() ?: return null,
-            floodWaits = f[6].toIntOrNull() ?: return null
+            floodWaits = f[6].toIntOrNull() ?: return null,
+            windowPerConnection = if (f.size == 10) {
+                f[7].toIntOrNull() ?: return null
+            } else {
+                0
+            },
+            endpointCount = if (f.size == 10) {
+                f[8].toIntOrNull() ?: return null
+            } else {
+                0
+            },
+            laneStats = if (f.size == 10) f[9] else ""
         )
     }
 
@@ -274,6 +291,16 @@ object FastUploadProof {
 
     fun routeFast(lanes: Int): String = "FAST:${sanitizeLanes(lanes)}"
 
+    /**
+     * vc286: marker emitted only after lane sockets are live,
+     * naming the ACTUAL live lane count (never sanitized to the
+     * requested choice) and the pipelined window per connection:
+     * "FAST:<alive>w<window>", e.g. FAST:4w4 = 4 lanes, 16 parts
+     * in flight.
+     */
+    fun routeFastLive(lanesAlive: Int, windowPerConnection: Int): String =
+        "FAST:${lanesAlive.coerceAtLeast(1)}w${windowPerConnection.coerceAtLeast(1)}"
+
     fun routeNormal(code: String): String = "NORMAL:$code"
 
     /** Plain words for every decline code; never the raw code. */
@@ -309,11 +336,16 @@ object FastUploadProof {
         route == ROUTE_ENABLING ->
             "Fast upload \u2014 setting up second login\u2026"
         route.startsWith("FAST:") -> {
-            val lanes = route.removePrefix("FAST:").toIntOrNull()
-            if (lanes == null) {
-                "Fast upload"
-            } else {
-                "Fast upload \u00b7 $lanes lanes"
+            val body = route.removePrefix("FAST:")
+            val lanes = body.substringBefore("w").toIntOrNull()
+            val window = body.substringAfter("w", "")
+                .toIntOrNull()
+            when {
+                lanes == null -> "Fast upload"
+                window == null || window <= 1 ->
+                    "Fast upload \u00b7 $lanes lanes"
+                else -> "Fast upload \u00b7 $lanes lanes \u00b7 " +
+                    "${lanes * window} in flight"
             }
         }
         route.startsWith("NORMAL:") ->

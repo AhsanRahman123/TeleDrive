@@ -23,6 +23,17 @@ object FastUploadNative {
         fun onAcked(ackedBytes: Long, totalBytes: Long, partIndex: Int, totalParts: Int)
         fun onResumeState(json: String)
         fun onWait(seconds: Long, premium: Boolean)
+
+        /**
+         * vc286: fired once after every lane socket connect+init
+         * resolved, with the ACTUAL live lane count. The FAST
+         * marker is emitted from here, never before sockets live.
+         */
+        fun onLanesLive(
+            lanesAlive: Int,
+            lanesRequested: Int,
+            windowPerConnection: Int
+        )
     }
 
     val available: Boolean by lazy {
@@ -70,7 +81,8 @@ object FastUploadNative {
 
     /**
      * DONE|<messageId>|<dcId>|<mediaEndpoint>|<ackedBytes>|
-     * <elapsedMs>|<lanes>|<floodWaits> (pipe-separated: endpoint has a colon) | ERROR:<name>
+     * <elapsedMs>|<lanesAcked>|<floodWaits>|<windowPerConnection>|
+     * <endpointCount>|<laneStats> (pipe-separated) | ERROR:<name>
      */
     external fun nativeUpload(
         path: String,

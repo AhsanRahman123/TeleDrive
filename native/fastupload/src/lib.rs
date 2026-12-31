@@ -41,6 +41,14 @@ use md5::{Digest, Md5};
 
 pub const DEVICE_MODEL: &str = "Pranto Drive Upload";
 pub const PART_SIZE: usize = 512 * 1024;
+/// vc286 official-parity window: official Telegram Android keeps
+/// an 8 MiB in-flight budget = 16 parts of 512 KiB over 4 upload
+/// connections, refilled on every ack. Our lanes setting maps to
+/// connections; each connection pipelines this many parts, so the
+/// default 4 connections hold 16 parts in flight. Before vc286 a
+/// lane held exactly 1 unacked part (grammers invoke awaited the
+/// ack), capping throughput at lanes*512KiB/ack-cycle.
+pub const WINDOW_PER_CONNECTION: usize = 4;
 pub const BIG_FILE_THRESHOLD: u64 = 10 * 1024 * 1024;
 const MAX_PART_ATTEMPTS: u32 = 12;
 const MAX_FLOOD_WAITS: u32 = 30;
@@ -411,6 +419,11 @@ pub trait ProgressSink: Send + Sync {
     fn on_acked(&self, acked_bytes: u64, total_bytes: u64, part_index: usize, total_parts: usize);
     fn on_resume_state(&self, json: &str);
     fn on_wait(&self, seconds: u64, premium: bool);
+    /// vc286: fired once, after every lane socket connect+init
+    /// attempt resolved and at least one lane is live. The FAST
+    /// marker is emitted from here, never before sockets exist,
+    /// and names the ACTUAL live lane count.
+    fn on_lanes_live(&self, _lanes_alive: usize, _lanes_requested: usize, _window: usize) {}
 }
 
 pub struct Engine {
@@ -467,7 +480,10 @@ impl Engine {
         let handle = pool.handle.thin.clone();
         let client = Client::new(pool.handle.clone());
         let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            // vc286: 4 workers so pipelined lanes (socket IO +
+            // JNI ack callbacks) do not stall sibling lanes on
+            // the old 2-thread runtime (audit secondary #5).
+            .worker_threads(4)
             .enable_all()
             .build()
             .map_err(|e| format!("ERROR:RUNTIME:{e}"))?;
@@ -745,8 +761,15 @@ pub struct UploadOutcome {
     pub media_endpoint: String,
     pub acked_bytes: u64,
     pub elapsed_ms: u64,
+    /// Lanes that actually acked at least one part (vc286:
+    /// never the requested count).
     pub lanes_used: usize,
     pub flood_waits: u32,
+    pub window_per_connection: usize,
+    pub endpoint_count: usize,
+    /// Per-lane evidence: ack count, ack latency p50/p95 ms,
+    /// reconnects, flood waits, connect ms, endpoint.
+    pub lane_stats: String,
 }
 
 impl Engine {
@@ -836,19 +859,28 @@ async fn upload_async(
     .map_err(|_| "ERROR:GET_CONFIG_TIMEOUT".to_string())?
     .map_err(|e| format!("ERROR:GET_CONFIG:{}", rpc_name(&e)))?;
     let tl::enums::Config::Config(config) = config;
-    let media_endpoint = config
+    // vc286 endpoint spread: every media-only endpoint the
+    // config offers for the home DC, deduped in config order.
+    // Lane i starts on media_endpoints[i % len] instead of all
+    // lanes sharing the first IP:port; reconnect rotates.
+    let mut media_endpoints: Vec<SocketAddr> = Vec::new();
+    for option in config
         .dc_options
         .iter()
         .map(|tl::enums::DcOption::Option(o)| o)
         .filter(|o| o.id == home_dc && o.media_only && !o.tcpo_only && !o.ipv6)
-        .filter_map(|o| {
-            o.ip_address
-                .parse::<Ipv4Addr>()
-                .ok()
-                .map(|ip| SocketAddr::V4(SocketAddrV4::new(ip, o.port as u16)))
-        })
-        .next()
-        .ok_or_else(|| "ERROR:NO_MEDIA_ONLY_ENDPOINT".to_string())?;
+    {
+        if let Ok(ip) = option.ip_address.parse::<Ipv4Addr>() {
+            let addr = SocketAddr::V4(SocketAddrV4::new(ip, option.port as u16));
+            if !media_endpoints.contains(&addr) {
+                media_endpoints.push(addr);
+            }
+        }
+    }
+    if media_endpoints.is_empty() {
+        return Err("ERROR:NO_MEDIA_ONLY_ENDPOINT".to_string());
+    }
+    let media_endpoint = media_endpoints[0];
     let auth_key = session
         .dc_option(home_dc)
         .map_err(|_| "ERROR:SESSION".to_string())?
@@ -873,343 +905,126 @@ async fn upload_async(
     let lane_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let fatal = Arc::new(AtomicBool::new(false));
 
-    let mut lane_tasks = Vec::new();
-    for _lane in 0..lanes {
-        let acked = Arc::clone(&acked);
-        let acked_bytes = Arc::clone(&acked_bytes);
-        let flood_waits = Arc::clone(&flood_waits);
-        let queue = Arc::clone(&queue);
-        let first_error = Arc::clone(&first_error);
-        let lane_error = Arc::clone(&lane_error);
-        let fatal = Arc::clone(&fatal);
-        let sink = Arc::clone(&sink);
-        let cancel = Arc::clone(&cancel);
-        let path = request.path.clone();
-        let file_name = request.file_name.clone();
-        let resume_chat_id = request.tdlib_chat_id;
-        let resume_random_id = request.random_id;
-        let resume_mtime_ms = request.mtime_ms;
-        let device_model = device_model.clone();
-        let system_version = system_version.clone();
-        let app_version = app_version.clone();
-        lane_tasks.push(tokio::spawn(async move {
-            // One TCP connection per lane, media-only endpoint, the
-            // raw session's OWN auth key, random MTProto session id
-            // generated inside grammers per connection.
-            let mut sender = match tokio::time::timeout(
-                LANE_CONNECT_TIMEOUT,
-                connect_with_auth(
-                    grammers_mtproto_transport(),
-                    ServerAddr::Tcp {
-                        address: media_endpoint,
-                    },
+    // vc286 connect phase FIRST: every lane socket connect+init
+    // resolves before any part byte, so the FAST marker (fired
+    // from on_lanes_live) names actual live sockets, never the
+    // requested count. A lane that dies here is counted and
+    // logged in lane_stats, not silently absorbed.
+    let queue_empty = queue.lock().unwrap().is_empty();
+    let mut live_lanes: Vec<(usize, LaneSender, LaneStats)> = Vec::new();
+    let mut dead_stats: Vec<LaneStats> = Vec::new();
+    if !queue_empty {
+        let mut connect_tasks = Vec::new();
+        for lane in 0..lanes {
+            let endpoint = media_endpoints[lane % media_endpoints.len()];
+            let device_model = device_model.clone();
+            let system_version = system_version.clone();
+            let app_version = app_version.clone();
+            connect_tasks.push(tokio::spawn(async move {
+                let connect_started = Instant::now();
+                let mut stats = LaneStats::new(lane, endpoint);
+                match connect_lane(
+                    endpoint,
                     auth_key,
-                ),
-            )
-            .await
-            {
-                Err(_) => {
-                    set_first_error(
-                        &lane_error,
-                        "ERROR:LANE_CONNECT_TIMEOUT".to_string(),
-                    );
-                    return;
-                }
-                Ok(Ok(s)) => s,
-                Ok(Err(e)) => {
-                    set_first_error(&lane_error, format!("ERROR:LANE_CONNECT:{e}"));
-                    return;
-                }
-            };
-            // Connection init carries no account RPC beyond config;
-            // after this the lane runs save*FilePart only.
-            let init = tl::functions::InvokeWithLayer {
-                layer: tl::LAYER,
-                query: tl::functions::InitConnection {
                     api_id,
-                    device_model: device_model.clone(),
-                    system_version: system_version.clone(),
-                    app_version: app_version.clone(),
-                    system_lang_code: "en".into(),
-                    lang_pack: "".into(),
-                    lang_code: "en".into(),
-                    proxy: None,
-                    params: None,
-                    query: tl::functions::help::GetConfig {},
-                },
-            };
-            match tokio::time::timeout(LANE_CONNECT_TIMEOUT, sender.invoke(&init)).await {
+                    &device_model,
+                    &system_version,
+                    &app_version,
+                )
+                .await
+                {
+                    Ok(sender) => {
+                        stats.connect_ms =
+                            connect_started.elapsed().as_millis() as u64;
+                        (lane, Some(sender), stats, None)
+                    }
+                    Err(msg) => {
+                        stats.connect_ms =
+                            connect_started.elapsed().as_millis() as u64;
+                        stats.error = Some(msg.clone());
+                        (lane, None, stats, Some(msg))
+                    }
+                }
+            }));
+        }
+        for task in connect_tasks {
+            match task.await {
+                Ok((lane, Some(sender), stats, _)) => {
+                    live_lanes.push((lane, sender, stats));
+                }
+                Ok((_, None, stats, msg)) => {
+                    if let Some(msg) = msg {
+                        set_first_error(&lane_error, msg);
+                    }
+                    dead_stats.push(stats);
+                }
                 Err(_) => {
                     set_first_error(
                         &lane_error,
-                        "ERROR:LANE_INIT_TIMEOUT".to_string(),
+                        "ERROR:LANE_CONNECT_PANICKED".to_string(),
                     );
-                    return;
                 }
-                Ok(Err(e)) => {
-                    set_first_error(
-                        &lane_error,
-                        format!("ERROR:LANE_INIT:{}", rpc_name(&e)),
-                    );
-                    return;
-                }
-                Ok(Ok(_)) => {}
             }
-            // D3: requeues a claimed part if this lane panics.
-            let mut claimed = ClaimedPart::new(
-                Arc::clone(&queue),
-                Arc::clone(&acked),
-            );
-            let mut file = match File::open(&path) {
-                Ok(f) => f,
-                Err(e) => {
-                    fatal.store(true, Ordering::SeqCst);
-                    set_first_error(&first_error, format!("ERROR:OPEN:{e}"));
-                    return;
-                }
-            };
-            loop {
-                if cancel.load(Ordering::SeqCst) {
-                    fatal.store(true, Ordering::SeqCst);
-                    set_first_error(&first_error, "ERROR:CANCELLED".to_string());
-                    return;
-                }
-                if fatal.load(Ordering::SeqCst) {
-                    return;
-                }
-                // Claim from the queue; empty queue with parts
-                // still in flight on other lanes means wait: a
-                // dying lane requeues its claimed part here.
-                let index = loop {
-                    if let Some(i) = queue.lock().unwrap().pop_front() {
-                        break i;
-                    }
-                    if fatal.load(Ordering::SeqCst)
-                        || cancel.load(Ordering::SeqCst)
-                        || acked.lock().unwrap().iter().all(|a| *a)
-                    {
-                        return;
-                    }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                };
-                claimed.claim(index);
-                let len = part_len(size, index);
-                let mut bytes = vec![0u8; len];
-                if file
-                    .seek(SeekFrom::Start(index as u64 * PART_SIZE as u64))
-                    .is_err()
-                    || file.read_exact(&mut bytes).is_err()
-                {
-                    fatal.store(true, Ordering::SeqCst);
-                    set_first_error(&first_error, "ERROR:READ_PART".to_string());
-                    return;
-                }
-                let mut attempts = 0u32;
-                let mut waits = 0u32;
-                loop {
-                    if cancel.load(Ordering::SeqCst) {
-                        fatal.store(true, Ordering::SeqCst);
-                        set_first_error(&first_error, "ERROR:CANCELLED".to_string());
-                        return;
-                    }
-                    // invokeWithoutUpdates: media lanes never pull
-                    // updates (official media-session rule).
-                    let invoke = async {
-                        if big {
-                            sender
-                                .invoke(&tl::functions::InvokeWithoutUpdates {
-                                    query: tl::functions::upload::SaveBigFilePart {
-                                        file_id,
-                                        file_part: index as i32,
-                                        file_total_parts: total_parts as i32,
-                                        bytes: bytes.clone(),
-                                    },
-                                })
-                                .await
-                        } else {
-                            sender
-                                .invoke(&tl::functions::InvokeWithoutUpdates {
-                                    query: tl::functions::upload::SaveFilePart {
-                                        file_id,
-                                        file_part: index as i32,
-                                        bytes: bytes.clone(),
-                                    },
-                                })
-                                .await
-                        }
-                    };
-                    let result = match tokio::time::timeout(
-                        LANE_PART_TIMEOUT,
-                        invoke,
-                    )
-                    .await
-                    {
-                        Ok(r) => r,
-                        Err(_) => {
-                            // Dead lane: count as attempt and
-                            // reconnect below via the error path
-                            // is complex; fail the lane honestly,
-                            // resume keeps acked parts.
-                            attempts += 1;
-                            if attempts >= MAX_PART_ATTEMPTS {
-                                set_first_error(
-                                    &lane_error,
-                                    format!("ERROR:PART_TIMEOUT:{index}"),
-                                );
-                                claimed.release();
-                                queue.lock().unwrap().push_back(index);
-                                return;
-                            }
-                            match reconnect_lane(
-                                media_endpoint,
-                                auth_key,
-                                api_id,
-                                &device_model,
-                                &system_version,
-                                &app_version,
-                            )
-                            .await
-                            {
-                                Ok(s2) => {
-                                    sender = s2;
-                                    continue;
-                                }
-                                Err(msg) => {
-                                    set_first_error(&lane_error, msg);
-                                    claimed.release();
-                                queue.lock().unwrap().push_back(index);
-                                    return;
-                                }
-                            }
-                        }
-                    };
-                    match result {
-                        Ok(true) => break,
-                        Ok(false) => {
-                            attempts += 1;
-                            if attempts >= MAX_PART_ATTEMPTS {
-                                set_first_error(
-                                    &lane_error,
-                                    format!("ERROR:PART_REJECTED:{index}"),
-                                );
-                                claimed.release();
-                                queue.lock().unwrap().push_back(index);
-                                return;
-                            }
-                        }
-                        Err(e) => {
-                            if let Some((seconds, premium)) = flood_of(&e) {
-                                waits += 1;
-                                flood_waits.fetch_add(1, Ordering::SeqCst);
-                                if waits > MAX_FLOOD_WAITS {
-                                    fatal.store(true, Ordering::SeqCst);
-                                    set_first_error(
-                                        &first_error,
-                                        format!("ERROR:FLOOD_WAIT_EXHAUSTED:{seconds}"),
-                                    );
-                                    return;
-                                }
-                                if seconds > MAX_FLOOD_WAIT_SECONDS {
-                                    fatal.store(true, Ordering::SeqCst);
-                                    set_first_error(
-                                        &first_error,
-                                        format!(
-                                            "ERROR:FLOOD_WAIT_TOO_LONG:{seconds}"
-                                        ),
-                                    );
-                                    return;
-                                }
-                                sink.on_wait(seconds, premium);
-                                // Honour the wait, interruptibly.
-                                let mut remaining = seconds;
-                                while remaining > 0 {
-                                    if cancel.load(Ordering::SeqCst) {
-                                        fatal.store(true, Ordering::SeqCst);
-                                        set_first_error(
-                                            &first_error,
-                                            "ERROR:CANCELLED".to_string(),
-                                        );
-                                        return;
-                                    }
-                                    let step = remaining.min(1);
-                                    tokio::time::sleep(Duration::from_secs(step)).await;
-                                    remaining -= step;
-                                }
-                                continue;
-                            }
-                            attempts += 1;
-                            if attempts >= MAX_PART_ATTEMPTS {
-                                set_first_error(
-                                    &lane_error,
-                                    format!("ERROR:PART_{index}:{}", rpc_name(&e)),
-                                );
-                                claimed.release();
-                                queue.lock().unwrap().push_back(index);
-                                return;
-                            }
-                            tokio::time::sleep(Duration::from_millis(250 * attempts as u64))
-                                .await;
-                            // A dead lane connection must be rebuilt;
-                            // grammers Sender is not reusable after a
-                            // transport error, so reconnect this lane.
-                            match reconnect_lane(
-                                media_endpoint,
-                                auth_key,
-                                api_id,
-                                &device_model,
-                                &system_version,
-                                &app_version,
-                            )
-                            .await
-                            {
-                                Ok(s) => sender = s,
-                                Err(msg) => {
-                                    set_first_error(&lane_error, msg);
-                                    claimed.release();
-                                queue.lock().unwrap().push_back(index);
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                }
-                let (acked_snapshot, total_acked) = {
-                    let mut guard = acked.lock().unwrap();
-                    guard[index] = true;
-                    let total = acked_bytes.fetch_add(len as i64, Ordering::SeqCst) + len as i64;
-                    (guard.clone(), total)
-                };
-                claimed.release();
-                sink.on_resume_state(&resume_json(
-                    file_id,
-                    size,
-                    resume_mtime_ms,
-                    &file_name,
-                    resume_chat_id,
-                    resume_random_id,
-                    &acked_snapshot,
-                ));
-                sink.on_acked(total_acked as u64, size, index, total_parts);
-            }
-        }));
+        }
+        if live_lanes.is_empty() {
+            return Err(lane_error
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "ERROR:NO_LIVE_LANES".to_string()));
+        }
+        // Marker only now: sockets are live and counted.
+        sink.on_lanes_live(live_lanes.len(), lanes, WINDOW_PER_CONNECTION);
+    }
+
+    let mut lane_tasks = Vec::new();
+    for (lane, sender, stats) in live_lanes {
+        let ctx = LaneCtx {
+            acked: Arc::clone(&acked),
+            acked_bytes: Arc::clone(&acked_bytes),
+            flood_waits: Arc::clone(&flood_waits),
+            queue: Arc::clone(&queue),
+            first_error: Arc::clone(&first_error),
+            lane_error: Arc::clone(&lane_error),
+            fatal: Arc::clone(&fatal),
+            sink: Arc::clone(&sink),
+            cancel: Arc::clone(&cancel),
+            path: request.path.clone(),
+            file_name: request.file_name.clone(),
+            resume_chat_id: request.tdlib_chat_id,
+            resume_random_id: request.random_id,
+            resume_mtime_ms: request.mtime_ms,
+            device_model: device_model.clone(),
+            system_version: system_version.clone(),
+            app_version: app_version.clone(),
+            endpoints: media_endpoints.clone(),
+            auth_key,
+            api_id,
+            file_id,
+            size,
+            total_parts,
+            big,
+        };
+        lane_tasks.push(tokio::spawn(run_lane(lane, sender, stats, ctx)));
     }
     // D3: a panicked lane is never silently swallowed. Its
-    // claimed part was requeued by ClaimedPart::drop for the
+    // claimed parts were requeued by ClaimedPart::drop for the
     // survivors; if parts still remain unacked after every
-    // lane exits, the panic is the named fatal cause instead
-    // of survivors polling forever or a bare incomplete.
+    // lane exits, the panic is the named fatal cause.
     let mut lane_panicked = false;
+    let mut all_stats: Vec<LaneStats> = dead_stats;
     for task in lane_tasks {
-        if task.await.is_err() {
-            lane_panicked = true;
+        match task.await {
+            Ok(stats) => all_stats.push(stats),
+            Err(_) => lane_panicked = true,
         }
     }
+    all_stats.sort_by_key(|s| s.lane);
+    let lanes_acked = all_stats.iter().filter(|s| s.acked > 0).count();
+    let lane_stats = format_lane_stats(&all_stats);
     if lane_panicked && acked.lock().unwrap().iter().any(|a| !a) {
         fatal.store(true, Ordering::SeqCst);
-        set_first_error(
-            &first_error,
-            "ERROR:LANE_PANICKED".to_string(),
-        );
+        set_first_error(&first_error, "ERROR:LANE_PANICKED".to_string());
     }
     if let Some(error) = first_error.lock().unwrap().clone() {
         return Err(error);
@@ -1295,9 +1110,502 @@ async fn upload_async(
         media_endpoint: media_endpoint.to_string(),
         acked_bytes: acked_bytes.load(Ordering::SeqCst) as u64,
         elapsed_ms: started.elapsed().as_millis() as u64,
-        lanes_used: lanes,
+        lanes_used: lanes_acked,
+        window_per_connection: WINDOW_PER_CONNECTION,
+        endpoint_count: media_endpoints.len(),
+        lane_stats,
         flood_waits: flood_waits.load(Ordering::SeqCst) as u32,
     })
+}
+
+type LaneSender = grammers_mtsender::Sender<
+    grammers_mtproto::transport::Full,
+    grammers_mtproto::mtp::Encrypted,
+>;
+
+/// vc286 per-lane evidence, returned by every lane task (live or
+/// dead at connect) and rendered into DONE lane_stats.
+struct LaneStats {
+    lane: usize,
+    endpoint: SocketAddr,
+    connect_ms: u64,
+    acked: usize,
+    ack_latency_ms: Vec<u64>,
+    reconnects: u32,
+    floods: u32,
+    error: Option<String>,
+}
+
+impl LaneStats {
+    fn new(lane: usize, endpoint: SocketAddr) -> Self {
+        Self {
+            lane,
+            endpoint,
+            connect_ms: 0,
+            acked: 0,
+            ack_latency_ms: Vec::new(),
+            reconnects: 0,
+            floods: 0,
+            error: None,
+        }
+    }
+}
+
+pub fn percentile_ms(sorted: &[u64], pct: usize) -> u64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let rank = (pct * sorted.len()).div_ceil(100).max(1);
+    sorted[(rank - 1).min(sorted.len() - 1)]
+}
+
+fn format_lane_stats(all: &[LaneStats]) -> String {
+    all.iter()
+        .map(|s| {
+            let mut lat = s.ack_latency_ms.clone();
+            lat.sort_unstable();
+            format!(
+                "lane{}:ep={}:connMs={}:ack={}:p50={}:p95={}:rec={}:flood={}{}",
+                s.lane,
+                s.endpoint,
+                s.connect_ms,
+                s.acked,
+                percentile_ms(&lat, 50),
+                percentile_ms(&lat, 95),
+                s.reconnects,
+                s.floods,
+                s.error
+                    .as_ref()
+                    .map(|e| format!(":err={}", e.replace(['|', ',', ':'], "_")))
+                    .unwrap_or_default()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+struct LaneCtx {
+    acked: Arc<Mutex<Vec<bool>>>,
+    acked_bytes: Arc<AtomicI64>,
+    flood_waits: Arc<AtomicUsize>,
+    queue: Arc<Mutex<VecDeque<usize>>>,
+    first_error: Arc<Mutex<Option<String>>>,
+    lane_error: Arc<Mutex<Option<String>>>,
+    fatal: Arc<AtomicBool>,
+    sink: Arc<dyn ProgressSink>,
+    cancel: Arc<AtomicBool>,
+    path: String,
+    file_name: String,
+    resume_chat_id: i64,
+    resume_random_id: i64,
+    resume_mtime_ms: i64,
+    device_model: String,
+    system_version: String,
+    app_version: String,
+    endpoints: Vec<SocketAddr>,
+    auth_key: [u8; 256],
+    api_id: i32,
+    file_id: i64,
+    size: u64,
+    total_parts: usize,
+    big: bool,
+}
+
+/// One claimed part. `rx` is Some while enqueued on the current
+/// sender; None while delayed (flood requeue) or awaiting
+/// re-enqueue after a reconnect.
+struct Inflight {
+    index: usize,
+    bytes: Vec<u8>,
+    attempts: u32,
+    waits: u32,
+    sent_at: Instant,
+    retry_at: Option<Instant>,
+    rx: Option<tokio::sync::oneshot::Receiver<Result<Vec<u8>, InvocationError>>>,
+    claimed: ClaimedPart,
+}
+
+/// vc286 pipelined lane: up to WINDOW_PER_CONNECTION parts are
+/// enqueued on this connection at once (refilled on every ack
+/// and after every socket write flush, because enqueue does not
+/// wait for the ack), matching the official client's in-flight
+/// window. Flood waits requeue the part delayed while the lane
+/// keeps moving other parts; a transport death reconnects
+/// (rotating endpoints) and re-enqueues everything in flight.
+async fn run_lane(
+    lane: usize,
+    mut sender: LaneSender,
+    mut stats: LaneStats,
+    ctx: LaneCtx,
+) -> LaneStats {
+    let mut file = match File::open(&ctx.path) {
+        Ok(f) => f,
+        Err(e) => {
+            ctx.fatal.store(true, Ordering::SeqCst);
+            set_first_error(&ctx.first_error, format!("ERROR:OPEN:{e}"));
+            stats.error = Some("ERROR:OPEN".to_string());
+            return stats;
+        }
+    };
+    let mut inflight: Vec<Inflight> = Vec::new();
+    let mut delayed: Vec<Inflight> = Vec::new();
+    let mut endpoint_cursor = lane % ctx.endpoints.len().max(1);
+
+    'lane: loop {
+        if ctx.cancel.load(Ordering::SeqCst) {
+            ctx.fatal.store(true, Ordering::SeqCst);
+            set_first_error(&ctx.first_error, "ERROR:CANCELLED".to_string());
+            break 'lane;
+        }
+        if ctx.fatal.load(Ordering::SeqCst) {
+            break 'lane;
+        }
+        // Refill the window: delayed flood parts whose wait has
+        // elapsed first, then fresh claims from the queue.
+        let now = Instant::now();
+        let mut d = 0;
+        while d < delayed.len() && inflight.len() < WINDOW_PER_CONNECTION {
+            if delayed[d].retry_at.map(|t| t <= now).unwrap_or(true) {
+                let mut part = delayed.remove(d);
+                part.retry_at = None;
+                enqueue_part(&mut sender, &ctx, &mut part);
+                inflight.push(part);
+            } else {
+                d += 1;
+            }
+        }
+        while inflight.len() < WINDOW_PER_CONNECTION {
+            let index = match ctx.queue.lock().unwrap().pop_front() {
+                Some(i) => i,
+                None => break,
+            };
+            let len = part_len(ctx.size, index);
+            let mut bytes = vec![0u8; len];
+            if file
+                .seek(SeekFrom::Start(index as u64 * PART_SIZE as u64))
+                .is_err()
+                || file.read_exact(&mut bytes).is_err()
+            {
+                ctx.fatal.store(true, Ordering::SeqCst);
+                set_first_error(&ctx.first_error, "ERROR:READ_PART".to_string());
+                ctx.queue.lock().unwrap().push_back(index);
+                break 'lane;
+            }
+            let mut claimed = ClaimedPart::new(
+                Arc::clone(&ctx.queue),
+                Arc::clone(&ctx.acked),
+            );
+            claimed.claim(index);
+            let mut part = Inflight {
+                index,
+                bytes,
+                attempts: 0,
+                waits: 0,
+                sent_at: Instant::now(),
+                retry_at: None,
+                rx: None,
+                claimed,
+            };
+            enqueue_part(&mut sender, &ctx, &mut part);
+            inflight.push(part);
+        }
+        if inflight.is_empty() {
+            if delayed.is_empty()
+                && ctx.acked.lock().unwrap().iter().all(|a| *a)
+            {
+                break 'lane;
+            }
+            // Queue empty but parts in flight on other lanes (or
+            // this lane's flood-delayed parts): wait, a dying
+            // lane requeues its claims here.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            continue 'lane;
+        }
+        // Drive socket IO without waiting for any single ack.
+        // The short timeout keeps cancel/flood-retry responsive;
+        // dropping a pending step future consumes no bytes.
+        let step_result =
+            tokio::time::timeout(Duration::from_millis(250), sender.step()).await;
+        let mut transport_dead: Option<String> = None;
+        if let Ok(Err(e)) = &step_result {
+            transport_dead = Some(format!("ERROR:LANE_STEP:{e}"));
+        }
+        // Collect every ack/error that landed.
+        let mut i = 0;
+        while i < inflight.len() {
+            let outcome = match inflight[i].rx.as_mut() {
+                Some(rx) => match rx.try_recv() {
+                    Ok(r) => Some(r),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty) => None,
+                    Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                        Some(Err(InvocationError::Dropped("lane channel closed")))
+                    }
+                },
+                None => None,
+            };
+            let Some(outcome) = outcome else {
+                i += 1;
+                continue;
+            };
+            inflight[i].rx = None;
+            match outcome {
+                Ok(body) => {
+                    let accepted = <bool as tl::Deserializable>::from_bytes(&body)
+                        .unwrap_or(false);
+                    if accepted {
+                        let part = inflight.remove(i);
+                        let latency =
+                            part.sent_at.elapsed().as_millis() as u64;
+                        stats.acked += 1;
+                        stats.ack_latency_ms.push(latency);
+                        let len = part.bytes.len();
+                        let acked_index = part.index;
+                        let (snapshot, total) = {
+                            let mut guard = ctx.acked.lock().unwrap();
+                            guard[part.index] = true;
+                            let total = ctx
+                                .acked_bytes
+                                .fetch_add(len as i64, Ordering::SeqCst)
+                                + len as i64;
+                            (guard.clone(), total)
+                        };
+                        drop(part);
+                        ctx.sink.on_resume_state(&resume_json(
+                            ctx.file_id,
+                            ctx.size,
+                            ctx.resume_mtime_ms,
+                            &ctx.file_name,
+                            ctx.resume_chat_id,
+                            ctx.resume_random_id,
+                            &snapshot,
+                        ));
+                        ctx.sink.on_acked(
+                            total as u64,
+                            ctx.size,
+                            acked_index,
+                            ctx.total_parts,
+                        );
+                        continue;
+                    }
+                    inflight[i].attempts += 1;
+                    if inflight[i].attempts >= MAX_PART_ATTEMPTS {
+                        let mut part = inflight.remove(i);
+                        let index = part.index;
+                        part.claimed.release();
+                        ctx.queue.lock().unwrap().push_back(index);
+                        set_first_error(
+                            &ctx.lane_error,
+                            format!("ERROR:PART_REJECTED:{index}"),
+                        );
+                        stats.error =
+                            Some(format!("ERROR:PART_REJECTED:{index}"));
+                        break 'lane;
+                    }
+                    enqueue_part(&mut sender, &ctx, &mut inflight[i]);
+                    i += 1;
+                }
+                Err(e) => {
+                    if let Some((seconds, premium)) = flood_of(&e) {
+                        inflight[i].waits += 1;
+                        stats.floods += 1;
+                        ctx.flood_waits.fetch_add(1, Ordering::SeqCst);
+                        if inflight[i].waits > MAX_FLOOD_WAITS {
+                            ctx.fatal.store(true, Ordering::SeqCst);
+                            set_first_error(
+                                &ctx.first_error,
+                                format!("ERROR:FLOOD_WAIT_EXHAUSTED:{seconds}"),
+                            );
+                            break 'lane;
+                        }
+                        if seconds > MAX_FLOOD_WAIT_SECONDS {
+                            ctx.fatal.store(true, Ordering::SeqCst);
+                            set_first_error(
+                                &ctx.first_error,
+                                format!("ERROR:FLOOD_WAIT_TOO_LONG:{seconds}"),
+                            );
+                            break 'lane;
+                        }
+                        ctx.sink.on_wait(seconds, premium);
+                        // Flood requeue: park THIS part delayed
+                        // (freeing its window slot), the lane
+                        // refills with other parts meanwhile.
+                        let mut part = inflight.remove(i);
+                        part.retry_at = Some(
+                            Instant::now() + Duration::from_secs(seconds),
+                        );
+                        delayed.push(part);
+                        continue;
+                    }
+                    // Count this part's attempt here: its rx
+                    // is already None, so the transport-dead
+                    // sweep below would miss it and a repeated
+                    // RPC error could reconnect forever.
+                    inflight[i].attempts += 1;
+                    transport_dead = Some(format!(
+                        "ERROR:PART_{}:{}",
+                        inflight[i].index,
+                        rpc_name(&e)
+                    ));
+                    i += 1;
+                }
+            }
+        }
+        // Part timeout: oldest enqueued part unacked too long
+        // means the connection is presumed dead.
+        if transport_dead.is_none() {
+            if let Some(oldest) = inflight
+                .iter()
+                .filter(|p| p.rx.is_some())
+                .map(|p| p.sent_at)
+                .min()
+            {
+                if oldest.elapsed() > LANE_PART_TIMEOUT {
+                    transport_dead =
+                        Some("ERROR:PART_TIMEOUT".to_string());
+                }
+            }
+        }
+        if let Some(dead) = transport_dead {
+            // Every in-flight part counts an attempt; a part
+            // that exhausts attempts requeues and this lane
+            // exits for survivors (existing vc283 semantics).
+            let mut exhausted = false;
+            for part in inflight.iter_mut() {
+                if part.rx.is_some() {
+                    part.attempts += 1;
+                    part.rx = None;
+                    if part.attempts >= MAX_PART_ATTEMPTS {
+                        exhausted = true;
+                    }
+                }
+            }
+            if exhausted {
+                set_first_error(&ctx.lane_error, dead.clone());
+                stats.error = Some(dead);
+                break 'lane;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            // Reconnect, rotating endpoints on failure.
+            let mut reconnected = None;
+            for _ in 0..ctx.endpoints.len().max(1) {
+                endpoint_cursor =
+                    (endpoint_cursor + 1) % ctx.endpoints.len().max(1);
+                let endpoint = ctx.endpoints[endpoint_cursor];
+                match connect_lane(
+                    endpoint,
+                    ctx.auth_key,
+                    ctx.api_id,
+                    &ctx.device_model,
+                    &ctx.system_version,
+                    &ctx.app_version,
+                )
+                .await
+                {
+                    Ok(s) => {
+                        stats.endpoint = endpoint;
+                        reconnected = Some(s);
+                        break;
+                    }
+                    Err(msg) => {
+                        set_first_error(&ctx.lane_error, msg);
+                    }
+                }
+            }
+            match reconnected {
+                Some(s) => {
+                    sender = s;
+                    stats.reconnects += 1;
+                    for part in inflight.iter_mut() {
+                        enqueue_part(&mut sender, &ctx, part);
+                    }
+                }
+                None => {
+                    set_first_error(&ctx.lane_error, dead.clone());
+                    stats.error = Some(dead);
+                    break 'lane;
+                }
+            }
+        }
+    }
+    // Dropping inflight requeues every unacked claimed part via
+    // ClaimedPart::drop for surviving lanes.
+    drop(inflight);
+    drop(delayed);
+    stats
+}
+
+fn enqueue_part(sender: &mut LaneSender, ctx: &LaneCtx, part: &mut Inflight) {
+    part.sent_at = Instant::now();
+    let result = if ctx.big {
+        sender.enqueue(&tl::functions::InvokeWithoutUpdates {
+            query: tl::functions::upload::SaveBigFilePart {
+                file_id: ctx.file_id,
+                file_part: part.index as i32,
+                file_total_parts: ctx.total_parts as i32,
+                bytes: part.bytes.clone(),
+            },
+        })
+    } else {
+        sender.enqueue(&tl::functions::InvokeWithoutUpdates {
+            query: tl::functions::upload::SaveFilePart {
+                file_id: ctx.file_id,
+                file_part: part.index as i32,
+                bytes: part.bytes.clone(),
+            },
+        })
+    };
+    match result {
+        Ok(rx) => part.rx = Some(rx),
+        Err(_) => {
+            // Body too large cannot happen at 512 KiB; treat as
+            // immediate retryable error via a closed channel.
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            drop(tx);
+            part.rx = Some(rx);
+        }
+    }
+}
+
+/// Connect + initConnection(getConfig) for one lane socket.
+async fn connect_lane(
+    endpoint: SocketAddr,
+    auth_key: [u8; 256],
+    api_id: i32,
+    device_model: &str,
+    system_version: &str,
+    app_version: &str,
+) -> Result<LaneSender, String> {
+    let mut sender = tokio::time::timeout(
+        LANE_CONNECT_TIMEOUT,
+        connect_with_auth(
+            grammers_mtproto_transport(),
+            ServerAddr::Tcp { address: endpoint },
+            auth_key,
+        ),
+    )
+    .await
+    .map_err(|_| "ERROR:LANE_CONNECT_TIMEOUT".to_string())?
+    .map_err(|e| format!("ERROR:LANE_CONNECT:{e}"))?;
+    let init = tl::functions::InvokeWithLayer {
+        layer: tl::LAYER,
+        query: tl::functions::InitConnection {
+            api_id,
+            device_model: device_model.into(),
+            system_version: system_version.into(),
+            app_version: app_version.into(),
+            system_lang_code: "en".into(),
+            lang_pack: "".into(),
+            lang_code: "en".into(),
+            proxy: None,
+            params: None,
+            query: tl::functions::help::GetConfig {},
+        },
+    };
+    tokio::time::timeout(LANE_CONNECT_TIMEOUT, sender.invoke(&init))
+        .await
+        .map_err(|_| "ERROR:LANE_INIT_TIMEOUT".to_string())?
+        .map_err(|e| format!("ERROR:LANE_INIT:{}", rpc_name(&e)))?;
+    Ok(sender)
 }
 
 /// vc283 guardian D3: a claimed part must never die with its
@@ -1354,50 +1662,6 @@ fn set_first_error(slot: &Arc<Mutex<Option<String>>>, error: String) {
 
 fn grammers_mtproto_transport() -> grammers_mtproto::transport::Full {
     grammers_mtproto::transport::Full::new()
-}
-
-async fn reconnect_lane(
-    endpoint: SocketAddr,
-    auth_key: [u8; 256],
-    api_id: i32,
-    device_model: &str,
-    system_version: &str,
-    app_version: &str,
-) -> Result<
-    grammers_mtsender::Sender<grammers_mtproto::transport::Full, grammers_mtproto::mtp::Encrypted>,
-    String,
-> {
-    let mut sender = tokio::time::timeout(
-        LANE_CONNECT_TIMEOUT,
-        connect_with_auth(
-            grammers_mtproto_transport(),
-            ServerAddr::Tcp { address: endpoint },
-            auth_key,
-        ),
-    )
-    .await
-    .map_err(|_| "ERROR:LANE_RECONNECT_TIMEOUT".to_string())?
-    .map_err(|e| format!("ERROR:LANE_RECONNECT:{e}"))?;
-    let init = tl::functions::InvokeWithLayer {
-        layer: tl::LAYER,
-        query: tl::functions::InitConnection {
-            api_id,
-            device_model: device_model.into(),
-            system_version: system_version.into(),
-            app_version: app_version.into(),
-            system_lang_code: "en".into(),
-            lang_pack: "".into(),
-            lang_code: "en".into(),
-            proxy: None,
-            params: None,
-            query: tl::functions::help::GetConfig {},
-        },
-    };
-    tokio::time::timeout(LANE_CONNECT_TIMEOUT, sender.invoke(&init))
-        .await
-        .map_err(|_| "ERROR:LANE_REINIT_TIMEOUT".to_string())?
-        .map_err(|e| format!("ERROR:LANE_REINIT:{}", rpc_name(&e)))?;
-    Ok(sender)
 }
 
 async fn resolve_peer(
@@ -1594,6 +1858,17 @@ mod jni_bridge {
                 }
             }
         }
+        fn on_lanes_live(&self, alive: usize, requested: usize, window: usize) {
+            self.call(
+                "onLanesLive",
+                "(III)V",
+                &[
+                    JValue::Int(alive as i32),
+                    JValue::Int(requested as i32),
+                    JValue::Int(window as i32),
+                ],
+            );
+        }
         fn on_wait(&self, seconds: u64, premium: bool) {
             self.call(
                 "onWait",
@@ -1608,7 +1883,7 @@ mod jni_bridge {
         env: JNIEnv,
         _class: JClass,
     ) -> jni::sys::jstring {
-        env.new_string("fastupload-0.1.0 grammers-0.12 lanes=1,2,4,8 media-only")
+        env.new_string("fastupload-0.2.0 grammers-0.12+enqueue lanes=1,2,4,8 window=4 media-only")
             .map(|s| s.into_raw())
             .unwrap_or(std::ptr::null_mut())
     }
@@ -1772,14 +2047,17 @@ mod jni_bridge {
         };
         let value = match engine.upload(request, sink) {
             Ok(outcome) => format!(
-                "DONE|{}|{}|{}|{}|{}|{}|{}",
+                "DONE|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                 outcome.message_id,
                 outcome.dc_id,
                 outcome.media_endpoint,
                 outcome.acked_bytes,
                 outcome.elapsed_ms,
                 outcome.lanes_used,
-                outcome.flood_waits
+                outcome.flood_waits,
+                outcome.window_per_connection,
+                outcome.endpoint_count,
+                outcome.lane_stats
             ),
             Err(error) => error,
         };
@@ -1821,6 +2099,26 @@ mod tests {
         let q: Vec<usize> =
             queue.lock().unwrap().iter().copied().collect();
         assert_eq!(q, vec![4, 3]);
+    }
+
+    #[test]
+    fn vc286_window_is_official_shape() {
+        // 4 connections x 4 in flight = 16 parts = 8 MiB budget.
+        assert_eq!(WINDOW_PER_CONNECTION, 4);
+        assert_eq!(4 * WINDOW_PER_CONNECTION * PART_SIZE, 8 * 1024 * 1024);
+        assert_eq!(percentile_ms(&[], 95), 0);
+        assert_eq!(percentile_ms(&[10, 20, 30, 40], 50), 20);
+        assert_eq!(percentile_ms(&[10, 20, 30, 40], 95), 40);
+        let mut stats = LaneStats::new(
+            2,
+            "1.2.3.4:443".parse().unwrap(),
+        );
+        stats.acked = 3;
+        stats.ack_latency_ms = vec![100, 300, 200];
+        let rendered = format_lane_stats(&[stats]);
+        assert!(rendered.contains("lane2:ep=1.2.3.4:443"), "{rendered}");
+        assert!(rendered.contains("ack=3:p50=200:p95=300"), "{rendered}");
+        assert!(!rendered.contains('|'));
     }
 
     #[test]

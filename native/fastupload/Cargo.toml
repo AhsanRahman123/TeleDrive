@@ -33,3 +33,8 @@ strip = true
 # part requeues for surviving lanes instead of killing the
 # process (abort) or stranding the part (swallowed join).
 panic = "unwind"
+
+# vc286: pipelining patch (Sender::enqueue) vendored beside this crate;
+# see native/vendor/grammers-mtsender/Cargo.toml for the exact diff.
+[patch.crates-io]
+grammers-mtsender = { path = "../vendor/grammers-mtsender" }

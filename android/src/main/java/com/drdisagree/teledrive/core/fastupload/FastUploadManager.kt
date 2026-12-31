@@ -802,6 +802,29 @@ class FastUploadManager(
                     }
                 }
 
+                override fun onLanesLive(
+                    lanesAlive: Int,
+                    lanesRequested: Int,
+                    windowPerConnection: Int
+                ) {
+                    // vc286: marker only after sockets live,
+                    // naming actual live lanes + in-flight window.
+                    SafeLog.w(
+                        TAG,
+                        "FAST_UPLOAD lanes live alive=$lanesAlive " +
+                            "requested=$lanesRequested " +
+                            "window=$windowPerConnection " +
+                            "inFlight=${lanesAlive * windowPerConnection}"
+                    )
+                    progressChannel.trySend(
+                        TelegramUploadEvent.Route(
+                            FastUploadProof.routeFastLive(
+                                lanesAlive, windowPerConnection
+                            )
+                        )
+                    )
+                }
+
                 override fun onWait(seconds: Long, premium: Boolean) {
                     SafeLog.w(
                         TAG,
@@ -882,7 +905,10 @@ class FastUploadManager(
                     "tdlibMessageId=${FastUploadProof.tdlibMessageId(messageId)} " +
                     "dc=${done.dcId} mediaEndpoint=${done.mediaEndpoint} " +
                     "acked=${done.ackedBytes} elapsedMs=${done.elapsedMs} " +
-                    "lanes=${done.lanes} floodWaits=${done.floodWaits}"
+                    "lanesAcked=${done.lanes} floodWaits=${done.floodWaits} " +
+                    "window=${done.windowPerConnection} " +
+                    "endpoints=${done.endpointCount} " +
+                    "laneStats=${done.laneStats}"
             )
             trySend(TelegramUploadEvent.Waiting(UploadWaitReason.Finishing))
             // Reconcile with TDLib: only its document completes us.

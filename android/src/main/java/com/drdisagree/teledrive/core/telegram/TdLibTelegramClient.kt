@@ -1426,11 +1426,10 @@ class TdLibTelegramClient(
                 }
             )) {
                 is FastUploadManager.Result.Fast -> {
-                    emit(
-                        TelegramUploadEvent.Route(
-                            FastUploadProof.routeFast(result.lanes)
-                        )
-                    )
+                    // vc286: no FAST marker here. It is emitted
+                    // by the manager only after lane sockets are
+                    // live, naming the actual live lane count;
+                    // a decline before that flips to Normal.
                     fastEvents = result.events
                 }
                 is FastUploadManager.Result.UseTdlib -> {
