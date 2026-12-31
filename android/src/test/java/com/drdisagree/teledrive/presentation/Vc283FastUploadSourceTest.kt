@@ -110,7 +110,8 @@ class Vc283FastUploadSourceTest {
         assertTrue(manager.contains("tdlibMessageId(rawMessageId)"))
         assertTrue(manager.contains("reconcileMatches("))
         assertTrue(manager.contains("parseDone(outcome)"))
-        assertTrue(rust.contains("\"DONE|{}|{}|{}|{}|{}|{}|{}\""))
+        // vc286 appended window/endpoints/laneStats fields.
+        assertTrue(rust.contains("\"DONE|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\""))
         // 3 fresh random_id choice, 5 prefs recheck inside mutex.
         assertTrue(manager.contains("chooseIdentity("))
         val mutexAt = manager.indexOf("uploadMutex.withLock")
