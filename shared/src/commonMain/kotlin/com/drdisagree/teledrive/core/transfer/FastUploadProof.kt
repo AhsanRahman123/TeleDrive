@@ -250,7 +250,7 @@ object FastUploadProof {
      */
     fun isSplitPart(caption: String, fileName: String): Boolean {
         if (caption.startsWith("td1:")) {
-            val pc = Regex("\"pc\":(\d+)").find(caption)
+            val pc = Regex("\"pc\":([0-9]+)").find(caption)
                 ?.groupValues?.getOrNull(1)?.toIntOrNull()
             return pc != null && pc > 1
         }
