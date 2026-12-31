@@ -207,7 +207,45 @@ class FastUploadProofTest {
         assertFalse(FastUploadProof.qrSuccessMatches(null, 7L))
         assertFalse(FastUploadProof.qrSuccessMatches(8L, 7L))
     }
+
+    @Test
+    fun `watcher2 transient unknown never mismatch, corrupt binding re-enables`() {
+        // HIGH3: GetMe transient null is ACCOUNT_UNKNOWN, not a
+        // mismatch that wipes the session.
+        assertEquals(
+            FastUploadProof.BlockReason.ACCOUNT_UNKNOWN,
+            FastUploadProof.blockReason(
+                enabled = true, proxyEnabled = false, hasSession = true,
+                boundUserId = 7L, currentUserId = null, nativeAvailable = true
+            )
+        )
+        // HIGH2: corrupt binding routes to ensureEnabled repair.
+        assertEquals(
+            FastUploadProof.BlockReason.NO_SESSION,
+            FastUploadProof.blockReason(
+                enabled = true, proxyEnabled = false, hasSession = true,
+                boundUserId = null, currentUserId = 7L, nativeAvailable = true
+            )
+        )
+    }
+
+    @Test
+    fun `watcher2 split parts named by manifest caption`() {
+        // HIGH4: plain split part pc>1; whole-file manifest omits pc.
+        assertTrue(FastUploadProof.isSplitPart(
+            "td1:{\"v\":2,\"pc\":8,\"pi\":0}", "movie.mkv.001"))
+        assertFalse(FastUploadProof.isSplitPart(
+            "td1:{\"v\":1,\"n\":\"movie.mkv\"}", "movie.mkv"))
+        assertFalse(FastUploadProof.isSplitPart(
+            "td1:{\"pc\":1}", "movie.mkv"))
+        // Encrypted split part: opaque caption + .NNN name.
+        assertTrue(FastUploadProof.isSplitPart("tde1:abc", "id.003"))
+        assertFalse(FastUploadProof.isSplitPart("tde1:abc", "id.tde"))
+        // No manifest caption: a real file named *.001 is whole.
+        assertFalse(FastUploadProof.isSplitPart("", "archive.001"))
+    }
 }
+
 
 class UploadEvidenceVc283Test {
 

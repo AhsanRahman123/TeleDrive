@@ -62,8 +62,11 @@ class FastUploadSessionStore(
 
     /** Logout / revoke / account switch: everything dies together. */
     fun wipe() {
-        sessionFile.delete()
-        bindingFile.delete()
+        // Include atomic-write tmp remnants: a crashed save must
+        // not leave session ciphertext behind after wipe.
+        dir.listFiles()?.forEach { file ->
+            if (file.isFile) file.delete()
+        }
         resumeDir.listFiles()?.forEach { it.delete() }
     }
 

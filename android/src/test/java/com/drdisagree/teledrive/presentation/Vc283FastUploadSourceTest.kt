@@ -156,4 +156,36 @@ class Vc283FastUploadSourceTest {
             )
         }
     }
+    @Test
+    fun watcher2HighDefectsWiring() {
+        val manager = source(
+            "android/src/main/java/com/drdisagree/teledrive/" +
+                "core/fastupload/FastUploadManager.kt"
+        )
+        val rust = source("native/fastupload/src/lib.rs")
+        val executor = source(
+            "shared/src/jvmCommonMain/kotlin/com/drdisagree/" +
+                "teledrive/core/transfer/TransferExecutor.kt"
+        )
+        // HIGH1 main-pool timeouts + cancel before send.
+        assertTrue(rust.contains("MAIN_RPC_TIMEOUT"))
+        assertTrue(rust.contains("SEND_MEDIA_TIMEOUT"))
+        assertTrue(rust.contains("LOGOUT_TIMEOUT"))
+        assertTrue(rust.contains("GET_DIALOGS_TIMEOUT"))
+        // HIGH5 claimed part requeues for surviving lanes.
+        assertTrue(rust.contains("push_back(index)"))
+        assertTrue(rust.contains("lane_error"))
+        // HIGH2/HIGH3 session repair, transient keeps session.
+        assertTrue(manager.contains("session-unready"))
+        assertTrue(manager.contains("AuthState.Unauthorized"))
+        assertTrue(manager.contains("keeping session"))
+        assertTrue(manager.contains("account-unknown"))
+        // HIGH4 split parts excluded, whole file unsplit when on,
+        // queued waiting event before the mutex.
+        assertTrue(manager.contains("isSplitPart(caption, fileName)"))
+        assertTrue(executor.contains("prefs.fastUploadEnabled"))
+        val queued = manager.indexOf("Queued behind")
+        val mutex = manager.indexOf("uploadMutex.withLock")
+        assertTrue(queued in 0 until mutex)
+    }
 }

@@ -23,7 +23,7 @@
 //! - `FLOOD_WAIT_X` / `FLOOD_PREMIUM_WAIT_X` are honoured per part
 //!   and surfaced to the caller, never spun through.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
@@ -50,6 +50,11 @@ const MAX_FLOOD_WAITS: u32 = 30;
 const MAX_FLOOD_WAIT_SECONDS: u64 = 180;
 const LANE_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const LANE_PART_TIMEOUT: Duration = Duration::from_secs(60);
+/// Main-pool RPCs must never wedge the upload mutex or logout:
+/// every invoke on the main session is bounded (Watcher2 HIGH1).
+const MAIN_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+const SEND_MEDIA_TIMEOUT: Duration = Duration::from_secs(60);
+const LOGOUT_TIMEOUT: Duration = Duration::from_secs(15);
 
 // ---------------------------------------------------------------------
 // Session storage: in-memory only, exported as an opaque blob that
@@ -531,8 +536,16 @@ impl Engine {
                 api_hash,
                 except_ids: Vec::new(),
             };
-            let mut answer = client.invoke(&request).await;
-            loop {
+            let mut answer = match tokio::time::timeout(
+                MAIN_RPC_TIMEOUT,
+                client.invoke(&request),
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(_) => return "ERROR:TIMEOUT".to_string(),
+            };
+            for _migrate in 0..4 {
                 match answer {
                     Ok(tl::enums::auth::LoginToken::Token(token)) => {
                         return format!("TOKEN:{}", base64url_nopad(&token.token));
@@ -541,12 +554,18 @@ impl Engine {
                         // Move home first so a later logout lands on
                         // the DC that holds the authorization.
                         let _ = session.set_home_dc_id(to.dc_id).await;
-                        answer = client
-                            .invoke_in_dc(
+                        answer = match tokio::time::timeout(
+                            MAIN_RPC_TIMEOUT,
+                            client.invoke_in_dc(
                                 to.dc_id,
                                 &tl::functions::auth::ImportLoginToken { token: to.token },
-                            )
-                            .await;
+                            ),
+                        )
+                        .await
+                        {
+                            Ok(r) => r,
+                            Err(_) => return "ERROR:TIMEOUT".to_string(),
+                        };
                     }
                     Ok(tl::enums::auth::LoginToken::Success(success)) => {
                         let user_id = match &success.authorization {
@@ -563,6 +582,7 @@ impl Engine {
                     Err(e) => return format!("ERROR:{}", rpc_name(&e)),
                 }
             }
+            "ERROR:MIGRATE_LOOP".to_string()
         })
     }
 
@@ -572,17 +592,16 @@ impl Engine {
     pub fn authorized_user(&self) -> String {
         let client = self.client.clone();
         self.block_on(async move {
-            match client
-                .invoke(&tl::functions::users::GetUsers {
+            match tokio::time::timeout(
+                MAIN_RPC_TIMEOUT,
+                client.invoke(&tl::functions::users::GetUsers {
                     id: vec![tl::enums::InputUser::UserSelf],
-                })
-                .await
+                }),
+            )
+            .await
             {
-                Ok(users) => match users.first() {
-                    Some(tl::enums::User::User(user)) => format!("YES:{}", user.id),
-                    _ => "NO".to_string(),
-                },
-                Err(e) => {
+                Err(_) => "ERROR:TIMEOUT".to_string(),
+                Ok(Err(e)) => {
                     let name = rpc_name(&e);
                     if name.contains("AUTH_KEY_UNREGISTERED") || name.contains("SESSION_REVOKED") {
                         format!("REVOKED:{name}")
@@ -590,16 +609,27 @@ impl Engine {
                         format!("ERROR:{name}")
                     }
                 }
+                Ok(Ok(users)) => match users.first() {
+                    Some(tl::enums::User::User(user)) => format!("YES:{}", user.id),
+                    _ => "NO".to_string(),
+                },
             }
+
         })
     }
 
     pub fn logout(&self) -> String {
         let client = self.client.clone();
         self.block_on(async move {
-            match client.invoke(&tl::functions::auth::LogOut {}).await {
-                Ok(_) => "OK".to_string(),
-                Err(e) => format!("ERROR:{}", rpc_name(&e)),
+            match tokio::time::timeout(
+                LOGOUT_TIMEOUT,
+                client.invoke(&tl::functions::auth::LogOut {}),
+            )
+            .await
+            {
+                Err(_) => "ERROR:TIMEOUT".to_string(),
+                Ok(Ok(_)) => "OK".to_string(),
+                Ok(Err(e)) => format!("ERROR:{}", rpc_name(&e)),
             }
         })
     }
@@ -698,7 +728,6 @@ async fn upload_async(
     sink: Arc<dyn ProgressSink>,
     cancel: Arc<AtomicBool>,
 ) -> Result<UploadOutcome, String> {
-    let started = Instant::now();
     let size = std::fs::metadata(&request.path)
         .map_err(|e| format!("ERROR:STAT:{e}"))?
         .len();
@@ -722,17 +751,26 @@ async fn upload_async(
     ));
     let flood_waits = Arc::new(AtomicUsize::new(0));
 
+    if cancel.load(Ordering::SeqCst) {
+        return Err("ERROR:CANCELLED".to_string());
+    }
     // Resolve the peer first: failing here costs no uploaded bytes.
     let peer = resolve_peer(&client, request.tdlib_chat_id).await?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err("ERROR:CANCELLED".to_string());
+    }
 
     // Media-only endpoint for the home DC, from the raw session's own
     // help.getConfig. Fail closed if none: never claim media lanes
     // over a main endpoint.
     let home_dc = session.home_dc_id().map_err(|_| "ERROR:SESSION".to_string())?;
-    let config = client
-        .invoke(&tl::functions::help::GetConfig {})
-        .await
-        .map_err(|e| format!("ERROR:GET_CONFIG:{}", rpc_name(&e)))?;
+    let config = tokio::time::timeout(
+        MAIN_RPC_TIMEOUT,
+        client.invoke(&tl::functions::help::GetConfig {}),
+    )
+    .await
+    .map_err(|_| "ERROR:GET_CONFIG_TIMEOUT".to_string())?
+    .map_err(|e| format!("ERROR:GET_CONFIG:{}", rpc_name(&e)))?;
     let tl::enums::Config::Config(config) = config;
     let media_endpoint = config
         .dc_options
@@ -753,17 +791,33 @@ async fn upload_async(
         .and_then(|o| o.auth_key)
         .ok_or_else(|| "ERROR:NO_AUTH_KEY".to_string())?;
 
+    // Elapsed measures lanes+send only: dialog paging and
+    // getConfig setup are excluded so ABAB rates are clean.
+    let started = Instant::now();
     let lanes = sanitize_lanes(request.lanes as i32).min(total_parts.max(1));
-    let next_part = Arc::new(AtomicUsize::new(0));
+    // Work queue, not a claim counter: a part claimed by a lane
+    // that then dies is requeued for surviving lanes (HIGH5).
+    // first_error is FATAL only (cancel/flood/read); a dead lane's
+    // error is recorded separately and only surfaces if parts
+    // remain unacked after every lane exits.
+    let queue: Arc<Mutex<VecDeque<usize>>> = Arc::new(Mutex::new(
+        (0..total_parts)
+            .filter(|i| !acked.lock().unwrap()[*i])
+            .collect(),
+    ));
     let first_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let lane_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let fatal = Arc::new(AtomicBool::new(false));
 
     let mut lane_tasks = Vec::new();
     for _lane in 0..lanes {
         let acked = Arc::clone(&acked);
         let acked_bytes = Arc::clone(&acked_bytes);
         let flood_waits = Arc::clone(&flood_waits);
-        let next_part = Arc::clone(&next_part);
+        let queue = Arc::clone(&queue);
         let first_error = Arc::clone(&first_error);
+        let lane_error = Arc::clone(&lane_error);
+        let fatal = Arc::clone(&fatal);
         let sink = Arc::clone(&sink);
         let cancel = Arc::clone(&cancel);
         let path = request.path.clone();
@@ -792,14 +846,14 @@ async fn upload_async(
             {
                 Err(_) => {
                     set_first_error(
-                        &first_error,
+                        &lane_error,
                         "ERROR:LANE_CONNECT_TIMEOUT".to_string(),
                     );
                     return;
                 }
                 Ok(Ok(s)) => s,
                 Ok(Err(e)) => {
-                    set_first_error(&first_error, format!("ERROR:LANE_CONNECT:{e}"));
+                    set_first_error(&lane_error, format!("ERROR:LANE_CONNECT:{e}"));
                     return;
                 }
             };
@@ -823,14 +877,14 @@ async fn upload_async(
             match tokio::time::timeout(LANE_CONNECT_TIMEOUT, sender.invoke(&init)).await {
                 Err(_) => {
                     set_first_error(
-                        &first_error,
+                        &lane_error,
                         "ERROR:LANE_INIT_TIMEOUT".to_string(),
                     );
                     return;
                 }
                 Ok(Err(e)) => {
                     set_first_error(
-                        &first_error,
+                        &lane_error,
                         format!("ERROR:LANE_INIT:{}", rpc_name(&e)),
                     );
                     return;
@@ -840,24 +894,34 @@ async fn upload_async(
             let mut file = match File::open(&path) {
                 Ok(f) => f,
                 Err(e) => {
+                    fatal.store(true, Ordering::SeqCst);
                     set_first_error(&first_error, format!("ERROR:OPEN:{e}"));
                     return;
                 }
             };
             loop {
                 if cancel.load(Ordering::SeqCst) {
+                    fatal.store(true, Ordering::SeqCst);
                     set_first_error(&first_error, "ERROR:CANCELLED".to_string());
                     return;
                 }
-                // Claim the next un-acked part.
+                if fatal.load(Ordering::SeqCst) {
+                    return;
+                }
+                // Claim from the queue; empty queue with parts
+                // still in flight on other lanes means wait: a
+                // dying lane requeues its claimed part here.
                 let index = loop {
-                    let candidate = next_part.fetch_add(1, Ordering::SeqCst);
-                    if candidate >= total_parts {
+                    if let Some(i) = queue.lock().unwrap().pop_front() {
+                        break i;
+                    }
+                    if fatal.load(Ordering::SeqCst)
+                        || cancel.load(Ordering::SeqCst)
+                        || acked.lock().unwrap().iter().all(|a| *a)
+                    {
                         return;
                     }
-                    if !acked.lock().unwrap()[candidate] {
-                        break candidate;
-                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 };
                 let len = part_len(size, index);
                 let mut bytes = vec![0u8; len];
@@ -866,6 +930,7 @@ async fn upload_async(
                     .is_err()
                     || file.read_exact(&mut bytes).is_err()
                 {
+                    fatal.store(true, Ordering::SeqCst);
                     set_first_error(&first_error, "ERROR:READ_PART".to_string());
                     return;
                 }
@@ -873,6 +938,7 @@ async fn upload_async(
                 let mut waits = 0u32;
                 loop {
                     if cancel.load(Ordering::SeqCst) {
+                        fatal.store(true, Ordering::SeqCst);
                         set_first_error(&first_error, "ERROR:CANCELLED".to_string());
                         return;
                     }
@@ -917,9 +983,10 @@ async fn upload_async(
                             attempts += 1;
                             if attempts >= MAX_PART_ATTEMPTS {
                                 set_first_error(
-                                    &first_error,
+                                    &lane_error,
                                     format!("ERROR:PART_TIMEOUT:{index}"),
                                 );
+                                queue.lock().unwrap().push_back(index);
                                 return;
                             }
                             match reconnect_lane(
@@ -937,7 +1004,8 @@ async fn upload_async(
                                     continue;
                                 }
                                 Err(msg) => {
-                                    set_first_error(&first_error, msg);
+                                    set_first_error(&lane_error, msg);
+                                    queue.lock().unwrap().push_back(index);
                                     return;
                                 }
                             }
@@ -949,9 +1017,10 @@ async fn upload_async(
                             attempts += 1;
                             if attempts >= MAX_PART_ATTEMPTS {
                                 set_first_error(
-                                    &first_error,
+                                    &lane_error,
                                     format!("ERROR:PART_REJECTED:{index}"),
                                 );
+                                queue.lock().unwrap().push_back(index);
                                 return;
                             }
                         }
@@ -960,6 +1029,7 @@ async fn upload_async(
                                 waits += 1;
                                 flood_waits.fetch_add(1, Ordering::SeqCst);
                                 if waits > MAX_FLOOD_WAITS {
+                                    fatal.store(true, Ordering::SeqCst);
                                     set_first_error(
                                         &first_error,
                                         format!("ERROR:FLOOD_WAIT_EXHAUSTED:{seconds}"),
@@ -967,6 +1037,7 @@ async fn upload_async(
                                     return;
                                 }
                                 if seconds > MAX_FLOOD_WAIT_SECONDS {
+                                    fatal.store(true, Ordering::SeqCst);
                                     set_first_error(
                                         &first_error,
                                         format!(
@@ -980,6 +1051,7 @@ async fn upload_async(
                                 let mut remaining = seconds;
                                 while remaining > 0 {
                                     if cancel.load(Ordering::SeqCst) {
+                                        fatal.store(true, Ordering::SeqCst);
                                         set_first_error(
                                             &first_error,
                                             "ERROR:CANCELLED".to_string(),
@@ -995,9 +1067,10 @@ async fn upload_async(
                             attempts += 1;
                             if attempts >= MAX_PART_ATTEMPTS {
                                 set_first_error(
-                                    &first_error,
+                                    &lane_error,
                                     format!("ERROR:PART_{index}:{}", rpc_name(&e)),
                                 );
+                                queue.lock().unwrap().push_back(index);
                                 return;
                             }
                             tokio::time::sleep(Duration::from_millis(250 * attempts as u64))
@@ -1017,7 +1090,8 @@ async fn upload_async(
                             {
                                 Ok(s) => sender = s,
                                 Err(msg) => {
-                                    set_first_error(&first_error, msg);
+                                    set_first_error(&lane_error, msg);
+                                    queue.lock().unwrap().push_back(index);
                                     return;
                                 }
                             }
@@ -1050,7 +1124,13 @@ async fn upload_async(
         return Err(error);
     }
     if acked.lock().unwrap().iter().any(|a| !a) {
-        return Err("ERROR:PARTS_INCOMPLETE".to_string());
+        // Every lane died with parts unacked: surface the lane
+        // cause, not a bare incomplete.
+        return Err(lane_error
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| "ERROR:PARTS_INCOMPLETE".to_string()));
     }
 
     // Finalize: raw sendMedia with the caller-persisted random_id so
@@ -1109,9 +1189,12 @@ async fn upload_async(
         allow_paid_stars: None,
         suggested_post: None,
     };
-    let updates = client
-        .invoke(&send)
+    if cancel.load(Ordering::SeqCst) {
+        return Err("ERROR:CANCELLED".to_string());
+    }
+    let updates = tokio::time::timeout(SEND_MEDIA_TIMEOUT, client.invoke(&send))
         .await
+        .map_err(|_| "ERROR:SEND_MEDIA_TIMEOUT".to_string())?
         .map_err(|e| format!("ERROR:SEND_MEDIA:{}", rpc_name(&e)))?;
     let message_id = extract_message_id(&updates, request.random_id)
         .ok_or_else(|| "ERROR:SEND_MEDIA_NO_MESSAGE_ID".to_string())?;
@@ -1196,8 +1279,9 @@ async fn resolve_peer(
     let mut offset_id = 0i32;
     let mut offset_peer = tl::enums::InputPeer::Empty;
     for _page in 0..50 {
-        let dialogs = client
-            .invoke(&tl::functions::messages::GetDialogs {
+        let dialogs = tokio::time::timeout(
+            MAIN_RPC_TIMEOUT,
+            client.invoke(&tl::functions::messages::GetDialogs {
                 exclude_pinned: false,
                 folder_id: None,
                 offset_date,
@@ -1205,9 +1289,11 @@ async fn resolve_peer(
                 offset_peer: offset_peer.clone(),
                 limit: 100,
                 hash: 0,
-            })
-            .await
-            .map_err(|e| format!("ERROR:GET_DIALOGS:{}", rpc_name(&e)))?;
+            }),
+        )
+        .await
+        .map_err(|_| "ERROR:GET_DIALOGS_TIMEOUT".to_string())?
+        .map_err(|e| format!("ERROR:GET_DIALOGS:{}", rpc_name(&e)))?;
         let (chats, messages, count) = match dialogs {
             tl::enums::messages::Dialogs::Dialogs(d) => (d.chats, d.messages, None),
             tl::enums::messages::Dialogs::Slice(d) => (d.chats, d.messages, Some(d.count)),

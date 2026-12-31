@@ -904,6 +904,19 @@ class TransferExecutor(
             .maxFileBytes
         val plainSize = source.length()
         val uploadSize = if (encrypt) streamCrypto.storedSize(plainSize) else plainSize
+        // vc283 HIGH4: while fast upload is enabled, a whole
+        // plain file within the account limit goes as ONE upload
+        // so the media lanes carry it; splitting it into 32 MiB
+        // pieces would serialize on the fast-upload mutex and
+        // contaminate the proof. Already-split files (above) and
+        // encrypted files keep the split path; if the fast lane
+        // declines, the single-file TDLib path runs.
+        if (!encrypt && uploadSize <= limit) {
+            val prefs = settingsRepository.preferences.first()
+            if (prefs.fastUploadEnabled && !prefs.proxyEnabled) {
+                return false
+            }
+        }
         return FileParts.splits(uploadSize, limit)
     }
 

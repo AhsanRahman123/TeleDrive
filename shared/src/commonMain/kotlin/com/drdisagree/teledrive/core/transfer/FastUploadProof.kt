@@ -28,6 +28,9 @@ object FastUploadProof {
         PROXY_ON,
         NO_SESSION,
         ACCOUNT_MISMATCH,
+        // Current account unknown (transient GetMe failure):
+        // fall back this time, NEVER wipe the session (HIGH3).
+        ACCOUNT_UNKNOWN,
         NATIVE_MISSING
     }
 
@@ -50,10 +53,12 @@ object FastUploadProof {
         proxyEnabled -> BlockReason.PROXY_ON
         !nativeAvailable -> BlockReason.NATIVE_MISSING
         !hasSession -> BlockReason.NO_SESSION
-        // Account binding: a session created for one account must
-        // never upload as another. Switch kills the raw session.
-        boundUserId == null || currentUserId == null ||
-            boundUserId != currentUserId -> BlockReason.ACCOUNT_MISMATCH
+        // Corrupt binding: route through ensureEnabled, which
+        // wipes and re-enables fresh (HIGH2), never stuck.
+        boundUserId == null -> BlockReason.NO_SESSION
+        // Transient unknown account is not a mismatch.
+        currentUserId == null -> BlockReason.ACCOUNT_UNKNOWN
+        boundUserId != currentUserId -> BlockReason.ACCOUNT_MISMATCH
         else -> null
     }
 
@@ -225,5 +230,33 @@ object FastUploadProof {
         if (eight < KILL_FLOOR_BYTES_PER_SECOND) return ProofVerdict.KILL
         if (one > 0 && eight < one * KILL_RATIO) return ProofVerdict.KILL
         return ProofVerdict.PASS
+    }
+
+    // ---------------------------------------------------------------
+    // Split parts never enter the fast lane (HIGH4): vc282 split
+    // pieces (32 MiB) would serialize on the one-upload mutex and
+    // contaminate the ABAB proof. Whole files route here instead
+    // (executor skips splitting while fast upload is enabled);
+    // already-split files keep the TDLib part path.
+    // ---------------------------------------------------------------
+
+    /**
+     * True when this upload is one piece of a split file, named
+     * by its manifest caption: plain "td1:" JSON carries
+     * "pc":<partCount> (>1 only for parts; whole-file manifests
+     * omit it), encrypted "tde1:" parts carry the ".NNN" part
+     * name. A whole file merely named *.001 with no manifest
+     * caption is not a split part.
+     */
+    fun isSplitPart(caption: String, fileName: String): Boolean {
+        if (caption.startsWith("td1:")) {
+            val pc = Regex("\"pc\":(\d+)").find(caption)
+                ?.groupValues?.getOrNull(1)?.toIntOrNull()
+            return pc != null && pc > 1
+        }
+        if (caption.startsWith("tde1:")) {
+            return Regex("\\.\\d{3}$").containsMatchIn(fileName)
+        }
+        return false
     }
 }

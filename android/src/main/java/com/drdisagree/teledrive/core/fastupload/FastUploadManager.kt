@@ -85,6 +85,12 @@ class FastUploadManager(
         // Small files keep the TDLib path (thumbnail parity, no
         // proof value); the stall lives on large uploads.
         if (file.length() <= MIN_FAST_BYTES) return Result.UseTdlib("small")
+        // Split pieces stay on the TDLib part path: entering the
+        // fast lane would serialize them on the upload mutex and
+        // contaminate the proof (HIGH4).
+        if (FastUploadProof.isSplitPart(caption, fileName)) {
+            return Result.UseTdlib("split-part")
+        }
         val currentUserId = runCatching { host.currentUserId() }.getOrNull()
         val block = FastUploadProof.blockReason(
             enabled = prefs.fastUploadEnabled,
@@ -95,7 +101,15 @@ class FastUploadManager(
             nativeAvailable = FastUploadNative.available
         )
         when (block) {
-            null -> Unit
+            null -> {
+                // Validate/repair the stored session before the
+                // flow: dead/revoked/corrupt wipes and re-enables
+                // here instead of sticking forever (HIGH2);
+                // transient unknown keeps the session (HIGH3).
+                if (!ensureEnabled(host)) {
+                    return Result.UseTdlib("session-unready")
+                }
+            }
             FastUploadProof.BlockReason.NO_SESSION -> {
                 // One-tap enable: first eligible upload creates the
                 // second login. Failure falls back, never blocks.
@@ -139,14 +153,31 @@ class FastUploadManager(
                     wipeSession()
                 }
                 bound != currentUserId -> wipeSession()
-                openEngine() && authorizedUserId() == currentUserId -> {
-                    persistSession(currentUserId)
-                    return true
-                }
-                else -> {
-                    // Revoked or dead: wipe and re-enable fresh.
-                    SafeLog.w(TAG, "FAST_UPLOAD session revoked/dead: wiped, re-enabling")
+                !openEngine() -> {
+                    // Unopenable blob = corrupt: wipe, re-enable.
+                    SafeLog.w(TAG, "FAST_UPLOAD session unopenable: wiped, re-enabling")
                     wipeSession()
+                }
+                else -> when (val auth = authorizedState()) {
+                    is AuthState.Authorized -> {
+                        if (auth.userId == currentUserId) {
+                            persistSession(currentUserId)
+                            return true
+                        }
+                        wipeSession()
+                    }
+                    is AuthState.Revoked, AuthState.Unauthorized -> {
+                        // Revoked/dead/unauthenticated: wipe and
+                        // re-enable fresh below (HIGH2).
+                        SafeLog.w(TAG, "FAST_UPLOAD session revoked/dead: wiped, re-enabling")
+                        wipeSession()
+                    }
+                    AuthState.Unknown -> {
+                        // Transient (timeout/network): keep the
+                        // session, fall back this time (HIGH3).
+                        SafeLog.w(TAG, "FAST_UPLOAD session check unknown: keeping session")
+                        return false
+                    }
                 }
             }
         }
@@ -265,6 +296,9 @@ class FastUploadManager(
         caption: String,
         lanes: Int
     ): Flow<TelegramUploadEvent> = channelFlow {
+        // Queued behind another fast upload is a visible waiting
+        // state, never silence (HIGH4).
+        trySend(TelegramUploadEvent.Waiting(UploadWaitReason.Connecting))
         uploadMutex.withLock {
             // Recheck inside the mutex: prefs may have changed
             // while this part queued (toggle off, proxy on, lane
@@ -280,7 +314,9 @@ class FastUploadManager(
                 prefsNow.fastUploadLanes
             )
             val currentUserId = runCatching { host.currentUserId() }.getOrNull()
-            if (currentUserId == null || store.boundUserId() != currentUserId) {
+                // Transient unknown account: fall back, no wipe.
+                ?: throw FastUploadFallbackException("account-unknown")
+            if (store.boundUserId() != currentUserId) {
                 wipeSession()
                 throw FastUploadFallbackException("account-mismatch")
             }
@@ -297,7 +333,13 @@ class FastUploadManager(
                         throw FastUploadFallbackException("account-mismatch")
                     }
                 }
-                is AuthState.Unknown -> throw FastUploadFallbackException("auth-unknown")
+                AuthState.Unauthorized -> {
+                    SafeLog.w(TAG, "FAST_UPLOAD session unauthenticated: wiped, fallback")
+                    wipeSession()
+                    throw FastUploadFallbackException("unauthenticated")
+                }
+                // Transient: keep session, fall back this time.
+                AuthState.Unknown -> throw FastUploadFallbackException("auth-unknown")
             }
             persistSession(currentUserId)
 
@@ -483,6 +525,8 @@ class FastUploadManager(
     private sealed interface AuthState {
         data class Authorized(val userId: Long) : AuthState
         data class Revoked(val name: String) : AuthState
+        /** Native NO: session exists but is not logged in. */
+        data object Unauthorized : AuthState
         data object Unknown : AuthState
     }
 
@@ -496,6 +540,7 @@ class FastUploadManager(
                     ?.let { AuthState.Authorized(it) } ?: AuthState.Unknown
             raw.startsWith("REVOKED:") ->
                 AuthState.Revoked(raw.removePrefix("REVOKED:"))
+            raw == "NO" -> AuthState.Unauthorized
             else -> AuthState.Unknown
         }
     }
