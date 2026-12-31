@@ -56,6 +56,15 @@ class FastUploadManager(
     private val uploadMutex = Mutex()
     private val enableMutex = Mutex()
 
+    /**
+     * vc283 guardian D2: session generation. Logout/wipe bumps
+     * it; any persist/saveResume captured under an older
+     * generation is a no-op, so an in-flight upload finishing
+     * after disableAndLogout/wipeSession cannot resurrect the
+     * wiped session blob or resume state.
+     */
+    private val sessionGuard = SessionGenerationGuard()
+
     /** TDLib-side callbacks, supplied by TdLibTelegramClient. */
     class Host(
         val confirmQr: suspend (String) -> Boolean,
@@ -137,6 +146,7 @@ class FastUploadManager(
      * session to the current account.
      */
     suspend fun ensureEnabled(host: Host): Boolean = enableMutex.withLock {
+        var generation = sessionGuard.current()
         if (!FastUploadNative.available) return false
         val prefs = settingsRepository.preferences.first()
         if (!prefs.fastUploadEnabled || prefs.proxyEnabled) return false
@@ -150,27 +160,27 @@ class FastUploadManager(
                 // binding): wipe and re-enable fresh below.
                 bound == null || blob == null -> {
                     SafeLog.w(TAG, "FAST_UPLOAD corrupt session store: wiped")
-                    wipeSession()
+                    generation = wipeSession()
                 }
-                bound != currentUserId -> wipeSession()
+                bound != currentUserId -> generation = wipeSession()
                 !openEngine() -> {
                     // Unopenable blob = corrupt: wipe, re-enable.
                     SafeLog.w(TAG, "FAST_UPLOAD session unopenable: wiped, re-enabling")
-                    wipeSession()
+                    generation = wipeSession()
                 }
                 else -> when (val auth = authorizedState()) {
                     is AuthState.Authorized -> {
                         if (auth.userId == currentUserId) {
-                            persistSession(currentUserId)
+                            persistSession(currentUserId, generation)
                             return true
                         }
-                        wipeSession()
+                        generation = wipeSession()
                     }
                     is AuthState.Revoked, AuthState.Unauthorized -> {
                         // Revoked/dead/unauthenticated: wipe and
                         // re-enable fresh below (HIGH2).
                         SafeLog.w(TAG, "FAST_UPLOAD session revoked/dead: wiped, re-enabling")
-                        wipeSession()
+                        generation = wipeSession()
                     }
                     AuthState.Unknown -> {
                         // Transient (timeout/network): keep the
@@ -193,7 +203,15 @@ class FastUploadManager(
                 appVersion()
             )
         } ?: return false
-        store.saveSession(opened, currentUserId)
+        // D2: a logout/wipe during nativeOpen makes this save
+        // stale; never resurrect the blob, abort the enable.
+        if (!sessionGuard.runIfCurrent(generation) {
+                store.saveSession(opened, currentUserId)
+            }
+        ) {
+            SafeLog.w(TAG, "FAST_UPLOAD enable superseded by wipe: aborted")
+            return false
+        }
         SafeLog.w(TAG, "FAST_UPLOAD enabling second login (device=${FastUploadProof.DEVICE_MODEL})")
         val deadline = System.currentTimeMillis() + ENABLE_TIMEOUT_MS
         var confirmed = false
@@ -201,7 +219,7 @@ class FastUploadManager(
             val step = withContext(Dispatchers.IO) {
                 FastUploadNative.nativeExportLoginToken()
             }
-            persistSession(currentUserId)
+            persistSession(currentUserId, generation)
             when {
                 step.startsWith("TOKEN:") -> {
                     if (!confirmed) {
@@ -226,7 +244,7 @@ class FastUploadManager(
                         wipeSession()
                         return false
                     }
-                    persistSession(currentUserId)
+                    persistSession(currentUserId, generation)
                     SafeLog.w(TAG, "FAST_UPLOAD second login ready")
                     return true
                 }
@@ -254,6 +272,11 @@ class FastUploadManager(
      * until revoked in Devices); local wipe happens regardless.
      */
     suspend fun disableAndLogout() {
+        // D2: invalidate FIRST, before the logout retries, so
+        // any in-flight persist/saveResume from a running
+        // upload becomes a no-op and cannot resurrect the
+        // session this logout is about to wipe.
+        sessionGuard.invalidate()
         var loggedOut = !store.hasSession()
         if (FastUploadNative.available && store.hasSession()) {
             repeat(LOGOUT_ATTEMPTS) { attempt ->
@@ -296,9 +319,18 @@ class FastUploadManager(
         caption: String,
         lanes: Int
     ): Flow<TelegramUploadEvent> = channelFlow {
+        // D2: captured before queueing; a logout/wipe while
+        // queued or running makes every persist below stale.
+        val generation = sessionGuard.current()
         // Queued behind another fast upload is a visible waiting
-        // state, never silence (HIGH4).
-        trySend(TelegramUploadEvent.Waiting(UploadWaitReason.Connecting))
+        // state, never silence (HIGH4). Distinct reason (D1):
+        // the stall watchdog must not kill a healthy queue wait
+        // longer than 180 s at concurrency >= 2.
+        trySend(
+            TelegramUploadEvent.Waiting(
+                UploadWaitReason.QueuedBehindFastUpload
+            )
+        )
         uploadMutex.withLock {
             // Recheck inside the mutex: prefs may have changed
             // while this part queued (toggle off, proxy on, lane
@@ -341,7 +373,7 @@ class FastUploadManager(
                 // Transient: keep session, fall back this time.
                 AuthState.Unknown -> throw FastUploadFallbackException("auth-unknown")
             }
-            persistSession(currentUserId)
+            persistSession(currentUserId, generation)
 
             val resumeKey = resumeKey(chatId, fileName, file.length(), caption)
             val storedResume = store.loadResume(resumeKey)
@@ -386,7 +418,11 @@ class FastUploadManager(
 
                 override fun onResumeState(json: String) {
                     // Native echoes identity; keep ours authoritative.
-                    store.saveResume(resumeKey, json)
+                    // D2: stale generation (wiped mid-upload)
+                    // must not resurrect resume state.
+                    sessionGuard.runIfCurrent(generation) {
+                        store.saveResume(resumeKey, json)
+                    }
                 }
 
                 override fun onWait(seconds: Long, premium: Boolean) {
@@ -442,7 +478,7 @@ class FastUploadManager(
                 progressChannel.close()
                 relay.join()
             }
-            persistSession(currentUserId)
+            persistSession(currentUserId, generation)
             if (!outcome.startsWith("DONE|")) {
                 SafeLog.w(TAG, "FAST_UPLOAD failed: ${outcome.take(120)}")
                 if (outcome.contains("AUTH_KEY_UNREGISTERED") ||
@@ -478,7 +514,9 @@ class FastUploadManager(
                     "Fast upload landed (message $messageId) but TDLib " +
                         "did not surface it; not re-sending"
                 )
-            store.clearResume(resumeKey)
+            sessionGuard.runIfCurrent(generation) {
+                store.clearResume(resumeKey)
+            }
             trySend(
                 TelegramUploadEvent.Progress(file.length(), file.length())
             )
@@ -566,20 +604,30 @@ class FastUploadManager(
         return opened != null
     }
 
-    private fun persistSession(boundUserId: Long) {
+    private fun persistSession(boundUserId: Long, generation: Long) {
         if (!FastUploadNative.available) return
         runCatching {
             FastUploadNative.nativeSessionBytes()?.let { blob ->
-                store.saveSession(blob, boundUserId)
+                // D2: check-and-write is atomic under the guard
+                // lock; a wipe that already bumped the
+                // generation makes this save a no-op instead of
+                // resurrecting the wiped blob.
+                sessionGuard.runIfCurrent(generation) {
+                    store.saveSession(blob, boundUserId)
+                }
             }
         }
     }
 
-    private fun wipeSession() {
+    /** Returns the new generation after the wipe. */
+    private fun wipeSession(): Long {
+        // Bump + delete atomically first: no stale persist can
+        // slip between invalidation and the store wipe.
+        val generation = sessionGuard.invalidateAndRun { store.wipe() }
         if (FastUploadNative.available) {
             runCatching { FastUploadNative.nativeClose() }
         }
-        store.wipe()
+        return generation
     }
 
     private fun appVersion(): String = runCatching {
@@ -637,3 +685,38 @@ class FastUploadManager(
 /** Fast lane declined before sendMedia; caller runs the TDLib path. */
 class FastUploadFallbackException(reason: String) :
     Exception("fast-upload fallback: $reason")
+
+/**
+ * vc283 guardian D2: generation guard for the raw session.
+ * [invalidate]/[invalidateAndRun] bump the generation under
+ * the same lock that [runIfCurrent] holds while writing, so
+ * check-and-write vs bump-and-delete can never interleave:
+ * a writer captured before a wipe either writes fully before
+ * the wipe deletes it, or sees the new generation and no-ops.
+ */
+internal class SessionGenerationGuard {
+    private val lock = Any()
+    private var generation: Long = 0L
+
+    fun current(): Long = synchronized(lock) { generation }
+
+    fun invalidate(): Long = synchronized(lock) { ++generation }
+
+    fun invalidateAndRun(block: () -> Unit): Long =
+        synchronized(lock) {
+            val next = ++generation
+            block()
+            next
+        }
+
+    /** Runs [block] only if [captured] is still current. */
+    fun runIfCurrent(captured: Long, block: () -> Unit): Boolean =
+        synchronized(lock) {
+            if (captured != generation) {
+                false
+            } else {
+                block()
+                true
+            }
+        }
+}

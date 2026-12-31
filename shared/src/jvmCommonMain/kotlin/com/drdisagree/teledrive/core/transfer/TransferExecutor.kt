@@ -659,15 +659,34 @@ class TransferExecutor(
                 // is progressing through named states); the same
                 // reason repeated is not, so a zero-byte wait is
                 // bounded by the watchdog.
-                true to when (event) {
+                when (event) {
                     is TelegramUploadEvent.Progress ->
-                        stallWatchdog.madeProgress(event.transferredBytes)
+                        true to stallWatchdog.madeProgress(
+                            event.transferredBytes
+                        )
                     is TelegramUploadEvent.Waiting -> {
                         val changed = event.reason != lastWaitReason
                         lastWaitReason = event.reason
-                        changed
+                        if (
+                            event.reason is
+                                UploadWaitReason.QueuedBehindFastUpload
+                        ) {
+                            // vc283 guardian D1: queued behind
+                            // another fast upload is a healthy
+                            // queue wait, not a stall. Suspend
+                            // the 180 s watchdog (monitor=false)
+                            // and reset its clock, so a queue
+                            // longer than 180 s at concurrency
+                            // >= 2 is never stall-failed. The
+                            // next reason (Connecting/Progress)
+                            // re-arms monitoring with a fresh
+                            // clock via the changed-reason rule.
+                            false to true
+                        } else {
+                            true to changed
+                        }
                     }
-                    else -> true
+                    else -> true to true
                 }
             }.collect { event ->
                 currentCoroutineContext().ensureActive()
@@ -688,6 +707,8 @@ class TransferExecutor(
                     is TelegramUploadEvent.Waiting -> {
                         val stage = when (event.reason) {
                             is UploadWaitReason.QueuedInTelegram ->
+                                TransferStage.WAITING_TELEGRAM
+                            is UploadWaitReason.QueuedBehindFastUpload ->
                                 TransferStage.WAITING_TELEGRAM
                             is UploadWaitReason.Connecting ->
                                 TransferStage.CONNECTING

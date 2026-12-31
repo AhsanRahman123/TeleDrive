@@ -891,6 +891,11 @@ async fn upload_async(
                 }
                 Ok(Ok(_)) => {}
             }
+            // D3: requeues a claimed part if this lane panics.
+            let mut claimed = ClaimedPart::new(
+                Arc::clone(&queue),
+                Arc::clone(&acked),
+            );
             let mut file = match File::open(&path) {
                 Ok(f) => f,
                 Err(e) => {
@@ -923,6 +928,7 @@ async fn upload_async(
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 };
+                claimed.claim(index);
                 let len = part_len(size, index);
                 let mut bytes = vec![0u8; len];
                 if file
@@ -986,6 +992,7 @@ async fn upload_async(
                                     &lane_error,
                                     format!("ERROR:PART_TIMEOUT:{index}"),
                                 );
+                                claimed.release();
                                 queue.lock().unwrap().push_back(index);
                                 return;
                             }
@@ -1005,7 +1012,8 @@ async fn upload_async(
                                 }
                                 Err(msg) => {
                                     set_first_error(&lane_error, msg);
-                                    queue.lock().unwrap().push_back(index);
+                                    claimed.release();
+                                queue.lock().unwrap().push_back(index);
                                     return;
                                 }
                             }
@@ -1020,6 +1028,7 @@ async fn upload_async(
                                     &lane_error,
                                     format!("ERROR:PART_REJECTED:{index}"),
                                 );
+                                claimed.release();
                                 queue.lock().unwrap().push_back(index);
                                 return;
                             }
@@ -1070,6 +1079,7 @@ async fn upload_async(
                                     &lane_error,
                                     format!("ERROR:PART_{index}:{}", rpc_name(&e)),
                                 );
+                                claimed.release();
                                 queue.lock().unwrap().push_back(index);
                                 return;
                             }
@@ -1091,7 +1101,8 @@ async fn upload_async(
                                 Ok(s) => sender = s,
                                 Err(msg) => {
                                     set_first_error(&lane_error, msg);
-                                    queue.lock().unwrap().push_back(index);
+                                    claimed.release();
+                                queue.lock().unwrap().push_back(index);
                                     return;
                                 }
                             }
@@ -1104,6 +1115,7 @@ async fn upload_async(
                     let total = acked_bytes.fetch_add(len as i64, Ordering::SeqCst) + len as i64;
                     (guard.clone(), total)
                 };
+                claimed.release();
                 sink.on_resume_state(&resume_json(
                     file_id,
                     size,
@@ -1117,8 +1129,23 @@ async fn upload_async(
             }
         }));
     }
+    // D3: a panicked lane is never silently swallowed. Its
+    // claimed part was requeued by ClaimedPart::drop for the
+    // survivors; if parts still remain unacked after every
+    // lane exits, the panic is the named fatal cause instead
+    // of survivors polling forever or a bare incomplete.
+    let mut lane_panicked = false;
     for task in lane_tasks {
-        let _ = task.await;
+        if task.await.is_err() {
+            lane_panicked = true;
+        }
+    }
+    if lane_panicked && acked.lock().unwrap().iter().any(|a| !a) {
+        fatal.store(true, Ordering::SeqCst);
+        set_first_error(
+            &first_error,
+            "ERROR:LANE_PANICKED".to_string(),
+        );
     }
     if let Some(error) = first_error.lock().unwrap().clone() {
         return Err(error);
@@ -1207,6 +1234,51 @@ async fn upload_async(
         lanes_used: lanes,
         flood_waits: flood_waits.load(Ordering::SeqCst) as u32,
     })
+}
+
+/// vc283 guardian D3: a claimed part must never die with its
+/// lane. If the lane task panics (or returns early) while
+/// holding a claim that was neither acked nor explicitly
+/// requeued, Drop returns the part to the queue so surviving
+/// lanes pick it up instead of polling an empty queue forever
+/// waiting for a part nobody owns.
+struct ClaimedPart {
+    index: Option<usize>,
+    queue: Arc<Mutex<VecDeque<usize>>>,
+    acked: Arc<Mutex<Vec<bool>>>,
+}
+
+impl ClaimedPart {
+    fn new(
+        queue: Arc<Mutex<VecDeque<usize>>>,
+        acked: Arc<Mutex<Vec<bool>>>,
+    ) -> Self {
+        Self { index: None, queue, acked }
+    }
+    fn claim(&mut self, index: usize) {
+        self.index = Some(index);
+    }
+    /// Acked or explicitly requeued by the lane: no Drop action.
+    fn release(&mut self) {
+        self.index = None;
+    }
+}
+
+impl Drop for ClaimedPart {
+    fn drop(&mut self) {
+        if let Some(index) = self.index.take() {
+            let already_acked = self
+                .acked
+                .lock()
+                .map(|a| a.get(index).copied().unwrap_or(false))
+                .unwrap_or(false);
+            if !already_acked {
+                if let Ok(mut q) = self.queue.lock() {
+                    q.push_back(index);
+                }
+            }
+        }
+    }
 }
 
 fn set_first_error(slot: &Arc<Mutex<Option<String>>>, error: String) {
@@ -1641,6 +1713,38 @@ mod jni_bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claimed_part_requeues_on_lane_panic_drop() {
+        // D3: lane claims part 3, panics; Drop must return it
+        // to the queue for surviving lanes, exactly once.
+        let queue: Arc<Mutex<VecDeque<usize>>> =
+            Arc::new(Mutex::new(VecDeque::from([4usize])));
+        let acked: Arc<Mutex<Vec<bool>>> =
+            Arc::new(Mutex::new(vec![false; 5]));
+        let q2 = Arc::clone(&queue);
+        let a2 = Arc::clone(&acked);
+        let result = std::panic::catch_unwind(move || {
+            let mut claimed = ClaimedPart::new(q2, a2);
+            claimed.claim(3);
+            panic!("lane died holding part 3");
+        });
+        assert!(result.is_err());
+        let q: Vec<usize> =
+            queue.lock().unwrap().iter().copied().collect();
+        assert_eq!(q, vec![4, 3]);
+        // Acked/released claims never requeue.
+        let mut done = ClaimedPart::new(
+            Arc::clone(&queue),
+            Arc::clone(&acked),
+        );
+        done.claim(4);
+        done.release();
+        drop(done);
+        let q: Vec<usize> =
+            queue.lock().unwrap().iter().copied().collect();
+        assert_eq!(q, vec![4, 3]);
+    }
 
     #[test]
     fn lanes_snap_to_proof_set() {

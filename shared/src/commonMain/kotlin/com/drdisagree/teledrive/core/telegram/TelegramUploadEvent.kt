@@ -24,6 +24,15 @@ sealed interface UploadWaitReason {
 
     data object Connecting : UploadWaitReason
 
+    /**
+     * vc283 guardian D1: queued behind another fast upload on
+     * the manager mutex (concurrency >= 2). This is a known,
+     * healthy queue wait, NOT a stall: the 180 s watchdog must
+     * not kill it while the upload ahead runs for minutes.
+     * Distinct from [Connecting], which stays stall-monitored.
+     */
+    data object QueuedBehindFastUpload : UploadWaitReason
+
     data class FloodWait(val seconds: Long) : UploadWaitReason
 
     data object SendingMessage : UploadWaitReason

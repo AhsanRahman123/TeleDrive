@@ -19,6 +19,7 @@ import com.drdisagree.teledrive.core.telegram.RemoteDocument
 import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.core.telegram.TelegramLimits
 import com.drdisagree.teledrive.core.telegram.TelegramUploadEvent
+import com.drdisagree.teledrive.core.telegram.UploadWaitReason
 import com.drdisagree.teledrive.data.local.dao.FileDao
 import com.drdisagree.teledrive.data.local.dao.FilePartDao
 import com.drdisagree.teledrive.data.local.entity.FileEntity
@@ -181,6 +182,61 @@ class Vc273TransfersTest {
                 emit(TelegramUploadEvent.Progress(size, size))
                 delay(100)
             }
+        }
+    }
+
+    /**
+     * vc283 guardian D1: queued behind another fast upload
+     * for far longer than the stall watchdog (production:
+     * >180 s queue at concurrency >= 2 while the upload ahead
+     * runs; here stall=1.5 s, queue=4 s, same ratio shape),
+     * then Connecting, progress, Completed. Must settle
+     * COMPLETED, never stall-failed while queued.
+     */
+    private class QueuedBehindFastUploadTelegram :
+        TelegramClient by unused() {
+        override suspend fun getLimits(): TelegramLimits =
+            TelegramLimits.REGULAR
+        override suspend fun ensureStorageChat(
+            knownChatId: Long?
+        ): Long = knownChatId ?: 1L
+
+        override fun uploadDocument(
+            chatId: Long,
+            localPath: String,
+            fileName: String,
+            mimeType: String,
+            caption: String,
+            thumbnailPath: String?
+        ): Flow<TelegramUploadEvent> = flow {
+            val size = File(localPath).length()
+            emit(
+                TelegramUploadEvent.Waiting(
+                    UploadWaitReason.QueuedBehindFastUpload
+                )
+            )
+            delay(4_000)
+            emit(
+                TelegramUploadEvent.Waiting(
+                    UploadWaitReason.Connecting
+                )
+            )
+            emit(TelegramUploadEvent.Progress(size, size))
+            emit(
+                TelegramUploadEvent.Completed(
+                    RemoteDocument(
+                        chatId = chatId,
+                        messageId = 42L,
+                        remoteFileId = "remote-$fileName",
+                        uniqueFileId = "unique-$fileName",
+                        fileName = fileName,
+                        mimeType = mimeType,
+                        sizeBytes = size,
+                        caption = caption,
+                        dateSeconds = 0
+                    )
+                )
+            )
         }
     }
 
@@ -733,6 +789,50 @@ class Vc273TransfersTest {
 
             assertTrue("drain never settled", settled == true)
             assertEquals(TransferState.COMPLETED, dao.byId("t-done100")!!.state)
+            Unit
+        }
+
+    @Test
+    fun `vc283 queued behind fast upload beyond stall timeout completes not stall-failed`() =
+        runBlocking {
+            val dao = FakeTransferDao()
+            val fileDao = UploadFileDao()
+            // Concurrency >= 2 is the D1 shape: two large
+            // uploads admitted, one queues behind the other.
+            val settings = Settings(
+                UserPreferences(
+                    transferConcurrency = 2,
+                    transferRetryCount = 0
+                )
+            )
+            addUpload(fileDao, dao, "queued1", createdAt = 1)
+            addUpload(fileDao, dao, "queued2", createdAt = 2)
+
+            val settled = withTimeoutOrNull(20_000) {
+                drainer(
+                    dao, fileDao,
+                    QueuedBehindFastUploadTelegram(), settings,
+                    stallTimeoutMs = 1_500
+                ).drain(
+                    isStopped = { false },
+                    onTerminalFailure = {}
+                )
+                true
+            }
+
+            assertTrue(
+                "drain never settled; rows=" +
+                    "${dao.byId("t-queued1")} ${dao.byId("t-queued2")}",
+                settled == true
+            )
+            assertEquals(
+                TransferState.COMPLETED,
+                dao.byId("t-queued1")!!.state
+            )
+            assertEquals(
+                TransferState.COMPLETED,
+                dao.byId("t-queued2")!!.state
+            )
             Unit
         }
 }

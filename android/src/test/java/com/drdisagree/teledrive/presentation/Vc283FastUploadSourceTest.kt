@@ -188,4 +188,30 @@ class Vc283FastUploadSourceTest {
         val mutex = manager.indexOf("uploadMutex.withLock")
         assertTrue(queued in 0 until mutex)
     }
+
+    @Test
+    fun guardianD1D2D3Wiring() {
+        val manager = source(
+            "android/src/main/java/com/drdisagree/teledrive/" +
+                "core/fastupload/FastUploadManager.kt"
+        )
+        val executor = source(
+            "shared/src/jvmCommonMain/kotlin/com/drdisagree/" +
+                "teledrive/core/transfer/TransferExecutor.kt"
+        )
+        val rust = source("native/fastupload/src/lib.rs")
+        // D1 distinct queued reason, watchdog suspended.
+        assertTrue(manager.contains("QueuedBehindFastUpload"))
+        assertTrue(executor.contains("QueuedBehindFastUpload"))
+        assertTrue(executor.contains("false to true"))
+        // D2 generation guard on persist/resume/wipe/logout.
+        assertTrue(manager.contains("SessionGenerationGuard"))
+        assertTrue(manager.contains("sessionGuard.invalidate()"))
+        assertTrue(manager.contains("runIfCurrent(generation)"))
+        assertTrue(manager.contains("invalidateAndRun"))
+        // D3 requeue on drop + named panic fatal.
+        assertTrue(rust.contains("impl Drop for ClaimedPart"))
+        assertTrue(rust.contains("ERROR:LANE_PANICKED"))
+        assertFalse(rust.contains("let _ = task.await"))
+    }
 }
