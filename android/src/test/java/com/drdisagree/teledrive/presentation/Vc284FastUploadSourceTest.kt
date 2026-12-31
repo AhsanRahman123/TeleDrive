@@ -102,7 +102,7 @@ class Vc284FastUploadSourceTest {
         )
         assertTrue(
             openEngine.indexOf("isOpenFor") in
-                0 until openEngine.indexOf("nativeOpen")
+                0 until openEngine.indexOf("nativeOpen(")
         )
         assertTrue(manager.contains("engineTracker.markClosed()"))
         assertTrue(manager.contains("engineTracker.markOpen(bound)"))
