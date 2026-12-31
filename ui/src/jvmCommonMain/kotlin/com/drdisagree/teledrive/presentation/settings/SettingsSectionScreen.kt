@@ -251,6 +251,7 @@ import com.drdisagree.teledrive.domain.model.LayoutDensity
 import com.drdisagree.teledrive.domain.model.ViewMode
 import com.drdisagree.teledrive.presentation.platform.LocalDownloadLocationConfigurable
 import com.drdisagree.teledrive.presentation.theme.space
+import com.drdisagree.teledrive.core.transfer.FastUploadLoginDetail
 import com.drdisagree.teledrive.core.transfer.FastUploadLoginState
 import com.drdisagree.teledrive.presentation.platform.LocalDisplayRefreshRateController
 import com.drdisagree.teledrive.presentation.platform.LocalFastUploadController
@@ -2197,7 +2198,13 @@ private fun AdvancedSection(
                 val loginState = fastController?.state
                     ?.collectAsStateWithLifecycle()?.value
                     ?: FastUploadLoginState.NotEnabled
+                val loginDetail = fastController?.detail
+                    ?.collectAsStateWithLifecycle()?.value
+                    ?: FastUploadLoginDetail(state = loginState)
                 var showPassword by remember { mutableStateOf(false) }
+                var showLoginDetail by remember {
+                    mutableStateOf(false)
+                }
                 LaunchedEffect(prefs.fastUploadEnabled) {
                     fastController?.refresh()
                 }
@@ -2221,8 +2228,13 @@ private fun AdvancedSection(
                             }
                         }
                     )
-                    if (prefs.fastUploadEnabled) {
+                    if (prefs.fastUploadEnabled ||
+                        loginDetail.hasStoredSession
+                    ) {
                         val stateText = when {
+                            !prefs.fastUploadEnabled ->
+                                "Saved on this phone \u2014 Fast " +
+                                    "upload is off. Tap for details."
                             prefs.proxyEnabled ->
                                 "Blocked \u2014 proxy is on. " +
                                     "Fast upload cannot run " +
@@ -2251,33 +2263,26 @@ private fun AdvancedSection(
                             loginState is
                                 FastUploadLoginState.NeedsPassword ->
                                 "Second login needs your 2FA " +
-                                    "password. Tap to enter it."
+                                    "password. Tap for details."
                             loginState is
                                 FastUploadLoginState.Failed ->
                                 "Second login failed \u2014 " +
                                     loginState.reason +
-                                    " Tap to try again."
+                                    " Tap for details."
                             loginState is
                                 FastUploadLoginState.Blocked ->
                                 "Blocked \u2014 " + loginState.reason
                             else ->
                                 "Second login not set up yet. " +
-                                    "Tap to set it up now."
+                                    "Tap for details."
                         }
-                        SettingsClickRow(
-                            title = "Fast upload second login",
+                        // vc285: every state opens the detail
+                        // sheet. The vc284 tap was dead when
+                        // Ready (eager early-return) and while
+                        // Enabling (literal no-op).
+                        FastUploadSecondLoginRow(
                             subtitle = stateText,
-                            onClick = {
-                                when (loginState) {
-                                    is FastUploadLoginState
-                                        .NeedsPassword ->
-                                        showPassword = true
-                                    is FastUploadLoginState
-                                        .Enabling -> Unit
-                                    else ->
-                                        fastController?.enableNow()
-                                }
-                            }
+                            onClick = { showLoginDetail = true }
                         )
                     }
                 }
@@ -2338,6 +2343,24 @@ private fun AdvancedSection(
                                 }
                             ) { Text("Cancel") }
                         }
+                    )
+                }
+                if (showLoginDetail) {
+                    FastUploadLoginDetailSheet(
+                        detail = loginDetail,
+                        proxyEnabled = prefs.proxyEnabled,
+                        encryptFiles = prefs.encryptFiles,
+                        fastUploadEnabled = prefs.fastUploadEnabled,
+                        onDismiss = { showLoginDetail = false },
+                        onRecheck = { fastController?.recheck() },
+                        onSetUp = {
+                            viewModel.update {
+                                it.copy(fastUploadEnabled = true)
+                            }
+                            fastController?.enableNow()
+                        },
+                        onEnterPassword = { showPassword = true },
+                        onRemove = { fastController?.removeLogin() }
                     )
                 }
             }

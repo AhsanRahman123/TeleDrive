@@ -626,6 +626,67 @@ class FastUploadManager(
 
     fun hasBoundSession(): Boolean = store.hasSession()
 
+    /** vc285 recheck/remove outcome for the detail sheet. */
+    sealed interface DetailActionOutcome {
+        data class Done(val enable: EnableOutcome) :
+            DetailActionOutcome
+
+        /** Fast lanes are running; never disturb them. */
+        data object BusyUploading : DetailActionOutcome
+
+        /** Setup already running; wait for it to land. */
+        data object BusyEnabling : DetailActionOutcome
+    }
+
+    /**
+     * vc285: re-verify the second login from the detail
+     * sheet. Unlike the vc284 row tap (eager enableNow,
+     * which early-returns when Ready and changed nothing
+     * on screen), this runs the real check: stored session
+     * opened (tracker no-op if already open, so lanes are
+     * never reopened under), native authorized-user check,
+     * account binding compared. Missing/revoked session is
+     * set up fresh; every outcome names itself in
+     * [loginState]. While fast lanes run, the login is
+     * provably in use, so recheck defers by name instead
+     * of touching the engine.
+     */
+    suspend fun recheck(host: Host): DetailActionOutcome {
+        if (uploadMutex.isLocked) {
+            return DetailActionOutcome.BusyUploading
+        }
+        if (_loginState.value is FastUploadLoginState.Enabling) {
+            return DetailActionOutcome.BusyEnabling
+        }
+        return DetailActionOutcome.Done(
+            ensureEnabled(host, eager = false)
+        )
+    }
+
+    /**
+     * vc285: remove the second login from the detail sheet
+     * (checked raw logout + wipe, same as dual logout).
+     * Refuses by name while fast lanes run or setup is in
+     * flight, so removal can never kill an upload or race
+     * a half-created session. Caller turns the toggle off;
+     * re-enable is toggle-on / sheet "Set up".
+     */
+    suspend fun removeLogin(): DetailActionOutcome {
+        if (uploadMutex.isLocked) {
+            return DetailActionOutcome.BusyUploading
+        }
+        if (_loginState.value is FastUploadLoginState.Enabling) {
+            return DetailActionOutcome.BusyEnabling
+        }
+        return enableMutex.withLock {
+            if (uploadMutex.isLocked) {
+                return@withLock DetailActionOutcome.BusyUploading
+            }
+            disableAndLogout()
+            DetailActionOutcome.Done(EnableOutcome.Ready)
+        }
+    }
+
     private fun fastUploadFlow(
         host: Host,
         chatId: Long,
@@ -971,7 +1032,7 @@ class FastUploadManager(
     private fun appVersion(): String = runCatching {
         appContext.packageManager
             .getPackageInfo(appContext.packageName, 0).versionName
-    }.getOrNull() ?: "vc284"
+    }.getOrNull() ?: "vc285"
 
     private fun newRandomId(): Long {
         val random = SecureRandom()
