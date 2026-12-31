@@ -69,6 +69,17 @@ class FastUploadManager(
      */
     private val sessionGuard = SessionGenerationGuard()
 
+    /**
+     * vc284 guardian D1: nativeOpen replaces the Rust engine
+     * and quits its pool, so reopening under running lanes
+     * (second concurrent large upload, toggle off/on during
+     * an upload) killed the first upload. Track which bound
+     * session the engine is already open for; openEngine is
+     * a no-op for that session. Reset on wipe/close.
+     */
+    private val engineTracker = EngineOpenTracker()
+    private val engineMutex = Mutex()
+
     /** TDLib-side callbacks, supplied by TdLibTelegramClient. */
     class Host(
         val confirmQr: suspend (String) -> Boolean,
@@ -318,6 +329,20 @@ class FastUploadManager(
                         generation = wipeSession()
                     }
                     AuthState.Unknown -> {
+                        // vc284 guardian D2: a parked 2FA
+                        // session can read Unknown, not only
+                        // Unauthorized; without this check the
+                        // password prompt hid behind a generic
+                        // failure and setup looped.
+                        if (store.needsPassword() ||
+                            _loginState.value is
+                            FastUploadLoginState.NeedsPassword
+                        ) {
+                            _loginState.value =
+                                FastUploadLoginState
+                                    .NeedsPassword(null)
+                            return EnableOutcome.NeedsPassword
+                        }
                         // Transient (timeout/network): keep the
                         // session, fall back this time (HIGH3).
                         SafeLog.w(TAG, "FAST_UPLOAD session check unknown: keeping session")
@@ -359,8 +384,11 @@ class FastUploadManager(
             }
         ) {
             SafeLog.w(TAG, "FAST_UPLOAD enable superseded by wipe: aborted")
+            engineTracker.markClosed()
+            runCatching { FastUploadNative.nativeClose() }
             return EnableOutcome.Failed("enable-failed")
         }
+        engineTracker.markOpen(currentUserId)
         SafeLog.w(TAG, "FAST_UPLOAD enabling second login (device=${FastUploadProof.DEVICE_MODEL})")
         // vc284 QR machine: confirm every new token value
         // (rotation re-confirms), one false confirm retries
@@ -874,23 +902,44 @@ class FastUploadManager(
     private suspend fun authorizedUserId(): Long? =
         (authorizedState() as? AuthState.Authorized)?.userId
 
-    private suspend fun openEngine(): Boolean {
-        if (!FastUploadNative.available) return false
-        val credentials = settingsRepository.getTelegramCredentials()
-            ?: return false
-        val blob = store.loadSession() ?: return false
-        val opened = withContext(Dispatchers.IO) {
-            FastUploadNative.nativeOpen(
-                blob,
-                credentials.apiId,
-                credentials.apiHash,
-                FastUploadProof.DEVICE_MODEL,
-                "Android ${Build.VERSION.RELEASE}",
-                appVersion()
-            )
+    private suspend fun openEngine(): Boolean =
+        engineMutex.withLock {
+            if (!FastUploadNative.available) return false
+            val bound = store.boundUserId() ?: return false
+            // D1: already open for this bound session: never
+            // nativeOpen again, it replaces the Rust engine
+            // and quits the pool under running lanes.
+            if (engineTracker.isOpenFor(bound)) return true
+            val credentials =
+                settingsRepository.getTelegramCredentials()
+                    ?: return false
+            val blob = store.loadSession() ?: return false
+            val opened = withContext(Dispatchers.IO) {
+                FastUploadNative.nativeOpen(
+                    blob,
+                    credentials.apiId,
+                    credentials.apiHash,
+                    FastUploadProof.DEVICE_MODEL,
+                    "Android ${Build.VERSION.RELEASE}",
+                    appVersion()
+                )
+            }
+            if (opened == null) {
+                engineTracker.markClosed()
+                return false
+            }
+            // Wiped while nativeOpen ran: do not leave an
+            // engine open for a session that no longer exists.
+            if (store.boundUserId() != bound ||
+                !store.hasSession()
+            ) {
+                engineTracker.markClosed()
+                runCatching { FastUploadNative.nativeClose() }
+                return false
+            }
+            engineTracker.markOpen(bound)
+            true
         }
-        return opened != null
-    }
 
     private fun persistSession(boundUserId: Long, generation: Long) {
         if (!FastUploadNative.available) return
@@ -912,6 +961,7 @@ class FastUploadManager(
         // Bump + delete atomically first: no stale persist can
         // slip between invalidation and the store wipe.
         val generation = sessionGuard.invalidateAndRun { store.wipe() }
+        engineTracker.markClosed()
         if (FastUploadNative.available) {
             runCatching { FastUploadNative.nativeClose() }
         }
@@ -1007,4 +1057,27 @@ internal class SessionGenerationGuard {
                 true
             }
         }
+}
+
+/**
+ * vc284 guardian D1: which bound session the native engine
+ * is already open for. nativeOpen replaces the Rust engine
+ * and quits its pool, so a second open for the same session
+ * must be a no-op while lanes may be running. Wipe/close
+ * resets it, so a fresh session always opens for real.
+ */
+internal class EngineOpenTracker {
+    private val lock = Any()
+    private var openBoundUserId: Long? = null
+
+    fun isOpenFor(boundUserId: Long): Boolean =
+        synchronized(lock) { openBoundUserId == boundUserId }
+
+    fun markOpen(boundUserId: Long) {
+        synchronized(lock) { openBoundUserId = boundUserId }
+    }
+
+    fun markClosed() {
+        synchronized(lock) { openBoundUserId = null }
+    }
 }

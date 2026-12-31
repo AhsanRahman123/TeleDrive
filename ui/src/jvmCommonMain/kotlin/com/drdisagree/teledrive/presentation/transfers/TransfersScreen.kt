@@ -1316,9 +1316,18 @@ private fun transferRate(transfer: TransferTask): String {
     // upload row, in every phase, so engagement is never a
     // guess. ENABLING route already says it in the stage text.
     val base = transferRateBase(transfer)
-    val route = com.drdisagree.teledrive.core.transfer
-        .FastUploadProof.routeLabel(transfer.uploadRoute)
-        ?.takeIf {
+    // vc284 guardian D3: marker is Android-only; desktop
+    // rows stay exactly as before (no Normal-fast-off text
+    // for a feature desktop does not have).
+    val showRoute = com.drdisagree.teledrive.presentation
+        .platform.LocalPlatformCapabilities.current
+        .supportsFastUploadProof
+    val route = if (!showRoute) {
+        null
+    } else {
+        com.drdisagree.teledrive.core.transfer
+            .FastUploadProof.routeLabel(transfer.uploadRoute)
+    }?.takeIf {
             transfer.uploadRoute !=
                 com.drdisagree.teledrive.core.transfer
                     .FastUploadProof.ROUTE_ENABLING

@@ -90,6 +90,44 @@ class Vc284FastUploadSourceTest {
     }
 
     @Test
+    fun guardianD1D2D3() {
+        val manager = source(
+            "android/src/main/java/com/drdisagree/teledrive/" +
+                "core/fastupload/FastUploadManager.kt"
+        )
+        // D1: openEngine consults the tracker before any
+        // nativeOpen, and wipe resets it.
+        val openEngine = manager.substringAfter(
+            "private suspend fun openEngine()"
+        )
+        assertTrue(
+            openEngine.indexOf("isOpenFor") in
+                0 until openEngine.indexOf("nativeOpen")
+        )
+        assertTrue(manager.contains("engineTracker.markClosed()"))
+        assertTrue(manager.contains("engineTracker.markOpen(bound)"))
+        // D2: Unknown auth checks needsPassword before the
+        // generic session-unready failure hides the prompt.
+        val unknown = manager.substringAfter("AuthState.Unknown -> {")
+        assertTrue(
+            unknown.indexOf("needsPassword") in
+                0 until unknown.indexOf("session-unready")
+        )
+        assertTrue(unknown.contains("EnableOutcome.NeedsPassword"))
+        // D3: desktop rows carry no Fast/Normal marker.
+        val screen = source(
+            "ui/src/jvmCommonMain/kotlin/com/drdisagree/" +
+                "teledrive/presentation/transfers/" +
+                "TransfersScreen.kt"
+        )
+        val rate = screen.substringAfter("private fun transferRate(")
+        assertTrue(
+            rate.indexOf("supportsFastUploadProof") in
+                0 until rate.indexOf("routeLabel")
+        )
+    }
+
+    @Test
     fun nativePasswordCheckAndProgressKeep() {
         val rust = source("native/fastupload/src/lib.rs")
         assertTrue(rust.contains("nativeCheckPassword"))
