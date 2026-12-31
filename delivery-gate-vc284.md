@@ -86,7 +86,7 @@ Limits named at completion (known limits, delays, blockers, and untested parts n
 
 ## 6. Delivery statement
 
-Working (with evidence): CI 52989048548 Android job success head 18ce09518 unit tests desktop tests APK assembly signer verify, Rust 8 of 8, failing check 0 of 14 before and 14 of 14 after, APK 53093705 bytes sha256 fd2c8c105fa3c22d90475123cfa8405216a1546c97b2fa9957de54f607332390 signer same as vc283, marker state QR-retry 2FA code plus tests in diff
+Working (with evidence): CI 52989048548 Android job success head 18ce09518 unit tests desktop tests APK assembly signer verify, emulator smoke 49 of 50 classes pass with only pdf-selection-geometry exit 1, same pre-existing failure recorded on vc283 baseline, held-back, Rust 8 of 8, failing check 0 of 14 before and 14 of 14 after, APK 53093705 bytes sha256 fd2c8c105fa3c22d90475123cfa8405216a1546c97b2fa9957de54f607332390 signer same as vc283, marker state QR-retry 2FA code plus tests in diff
 Held back or hidden (user will not meet it broken): fast upload default off, desktop rows hidden, small and internal uploads Normal named, proxy and encryption Normal named, 2FA setup parks to prompt instead of wipe-loop
 Still only provable on the user's device (named plainly, no test list handed over unless the user asks for one): enable Fast upload in Settings Advanced and watch second login state reach Ready or named reason, then same 128 MB file lanes 4 then 8, marker must show Fast upload with lane count on row and island while notch speed is compared; if marker shows Normal, its plain reason is the answer
 Fallback if this build is bad: vc283 and vc282 untouched, toggle off or proxy on returns every upload to the existing TDLib path, raw session wipe on mismatch revoke logout
