@@ -82,7 +82,7 @@ Limits named at completion (known limits, delays, blockers, and untested parts n
 
 ## 6. Delivery statement
 
-Working (with evidence): CI 53004931787 Android job success head 593138dba unit tests desktop tests render tests APK assembly signer verify, failing check 0 of 10 before and 10 of 10 after, APK 53110093 bytes sha256 0bfe5a5a33c096709086a685f53f8589f488a9720e70cd7167bf5d76deb3f091 signer same as vc284, phone-width resting pressed detail renders looked at, emulator smoke still running at gate time with Android job already success
+Working (with evidence): CI 53004931787 Android job success head 593138dba unit tests desktop tests render tests APK assembly signer verify, failing check 0 of 10 before and 10 of 10 after, APK 53110093 bytes sha256 0bfe5a5a33c096709086a685f53f8589f488a9720e70cd7167bf5d76deb3f091 signer same as vc284, phone-width resting pressed detail renders looked at, emulator smoke 47 of 50 classes pass, failures html-preview-archive-interaction, pdf-switch-integrity and the pre-existing pdf-selection-geometry, none in the vc285 diff surfaces, overall run conclusion failure from smoke only while Android job success
 Held back or hidden (user will not meet it broken): desktop rows hidden, remove and recheck refuse by name while lanes run, primary button disabled named while setup or action runs, fast upload still default off
 Still only provable on the user's device (named plainly, no test list handed over unless the user asks for one): tap Fast upload second login row in Settings Advanced, sheet opens, Recheck lands a result, Remove with confirm then Set up again round-trips
 Fallback if this build is bad: vc284 untouched, toggle off or proxy on returns every upload to the existing TDLib Normal path
