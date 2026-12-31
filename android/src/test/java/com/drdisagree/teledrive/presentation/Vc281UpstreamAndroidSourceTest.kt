@@ -111,9 +111,9 @@ class Vc281UpstreamAndroidSourceTest {
     }
 
     @Test
-    fun versionIsVc282() {
+    fun versionIsVc283() {
         val gradle = source("android/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 282"))
-        assertTrue(gradle.contains("1.5.0-vc282"))
+        assertTrue(gradle.contains("versionCode = 283"))
+        assertTrue(gradle.contains("1.5.0-vc283"))
     }
 }
