@@ -71,7 +71,7 @@ class Vc286PipelinedUploadSourceTest {
 
     @Test
     fun markerOnlyAfterSocketsLive() {
-        assertTrue(lib.contains("sink.on_lanes_live(live_lanes.len()"))
+        assertTrue(lib.contains("sink.on_lanes_live(\n            live_lanes.len(),"))
         assertTrue(manager.contains("override fun onLanesLive"))
         assertTrue(manager.contains("routeFastLive"))
         // No FAST marker before the flow/sockets in the client.
