@@ -47,3 +47,13 @@ interface DisplayRefreshRateController {
 val LocalDisplayRefreshRateController = staticCompositionLocalOf<DisplayRefreshRateController?> {
     null
 }
+
+/**
+ * vc284: fast-upload second-login controller (Android only;
+ * null on desktop where the rows are hidden). Settings uses
+ * it for eager enable, visible state, and the 2FA prompt.
+ */
+val LocalFastUploadController =
+    staticCompositionLocalOf<
+        com.drdisagree.teledrive.core.transfer.FastUploadController?
+        > { null }

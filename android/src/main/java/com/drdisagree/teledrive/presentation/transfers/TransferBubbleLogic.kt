@@ -1,6 +1,7 @@
 package com.drdisagree.teledrive.presentation.transfers
 
 import androidx.compose.ui.graphics.Color
+import com.drdisagree.teledrive.core.transfer.FastUploadProof
 import com.drdisagree.teledrive.core.transfer.TransferTruthEngine
 import com.drdisagree.teledrive.domain.model.TransferStage
 import com.drdisagree.teledrive.domain.model.TransferState
@@ -771,8 +772,23 @@ fun summarizeTransfers(
                 TransferStage.FLOOD_WAIT ->
                     "Telegram asked us to wait — then this file sends"
                 TransferStage.FINISHING -> "Finishing…"
+                TransferStage.ENABLING_FAST_UPLOAD ->
+                    "Setting up fast upload second login…"
             }
         }
+    }
+    // vc284: island carries the Fast/Normal marker of the
+    // running upload, moving or waiting, so engagement is
+    // visible without opening Transfers.
+    val routeLabel = state.active.firstOrNull {
+        it.state == TransferState.RUNNING && it.uploadRoute != null
+    }?.uploadRoute
+        ?.takeIf { it != FastUploadProof.ROUTE_ENABLING }
+        ?.let { FastUploadProof.routeLabel(it) }
+    val stageLabelWithRoute = when {
+        routeLabel == null -> stageLabel
+        stageLabel == null -> routeLabel
+        else -> "$stageLabel \u00b7 $routeLabel"
     }
 
     return TransferBubbleSummary(
@@ -816,7 +832,7 @@ fun summarizeTransfers(
         } else {
             state.completed.size
         },
-        stageLabel = stageLabel,
+        stageLabel = stageLabelWithRoute,
         batchCompletedBytes = totals?.batchCompletedBytes ?: 0L,
         currentName = truthSnapshot.currentName
             ?: state.active.firstOrNull {

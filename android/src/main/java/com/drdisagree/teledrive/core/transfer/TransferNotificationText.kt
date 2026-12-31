@@ -43,7 +43,9 @@ fun transferNotificationContent(
     waitingReason: String? = null,
     percentOverride: Int? = null,
     etaSeconds: Long? = null,
-    stalled: Boolean = false
+    stalled: Boolean = false,
+    // vc284: Fast/Normal marker, shown in every phase.
+    routeLabel: String? = null
 ): TransferNotificationContent {
     // vc276: never 100 while bytes remain, even on the
     // fallback path; the engine override already obeys this.
@@ -95,6 +97,11 @@ fun transferNotificationContent(
             if (eta != null) append(" · ${formatEta(eta)} left")
         }
     }
+    val titleWithRoute = if (routeLabel == null) {
+        title
+    } else {
+        "$title \u00b7 $routeLabel"
+    }
     val detail = buildString {
         append("${formatBytes(doneBytes)} of ${formatBytes(totalBytes)}")
         if (totalCount > 1) append(" · $doneCount of $totalCount done")
@@ -107,7 +114,7 @@ fun transferNotificationContent(
         detail
     }
     return TransferNotificationContent(
-        title = title,
+        title = titleWithRoute,
         text = text,
         bigText = text,
         percent = percent,

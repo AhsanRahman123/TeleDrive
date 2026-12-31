@@ -468,7 +468,32 @@ class TransferExecutor(
         // byte slot with zero network movement and delay the
         // first byte. Split files still stage one 512 MiB
         // part at a time inside PartUploader (named limit).
-        val splits = splitsIntoParts(entity, sourceFile, encrypt)
+        val splitDecision = splitsIntoParts(entity, sourceFile, encrypt)
+        val splits = splitDecision.splits
+        // vc284: name the engine on the row at preparation.
+        // Split = Normal with the named blocker (encryption /
+        // proxy / already-split / fast off) instead of vc283's
+        // silent 4-part diversion. Whole-file fast-eligible
+        // clears any stale marker; the client emits the true
+        // Route (Fast lanes or Normal reason) before bytes.
+        // Known-Normal whole files (fast off, small, encrypted)
+        // are named now so desktop/small rows are honest too.
+        val initialRoute = when {
+            splits -> FastUploadProof.routeNormal(
+                splitDecision.normalReason ?: "split-parts"
+            )
+            !prefs.fastUploadEnabled ->
+                FastUploadProof.routeNormal("fast-off")
+            encrypt -> FastUploadProof.routeNormal("encryption")
+            prefs.proxyEnabled ->
+                FastUploadProof.routeNormal("proxy")
+            uploadSize <= 10L * 1024 * 1024 ->
+                FastUploadProof.routeNormal("small")
+            else -> null
+        }
+        transferDao.setUploadRoute(
+            transfer.id, initialRoute, System.currentTimeMillis()
+        )
         var stagingFile: File? = null
         val (preparedUploadPath, preparedUploadName) =
             if (encrypt && !splits) {
@@ -691,6 +716,15 @@ class TransferExecutor(
             }.collect { event ->
                 currentCoroutineContext().ensureActive()
                 when (event) {
+                    is TelegramUploadEvent.Route -> {
+                        // vc284: persist Fast/Normal marker; a
+                        // mid-flow fallback flips it honestly.
+                        transferDao.setUploadRoute(
+                            transfer.id,
+                            event.route,
+                            System.currentTimeMillis()
+                        )
+                    }
                     is TelegramUploadEvent.Started -> {
                         // vc275: Started no longer clears the stage
                         // to a generic label; until the first byte
@@ -718,6 +752,8 @@ class TransferExecutor(
                                 TransferStage.FINISHING
                             is UploadWaitReason.Finishing ->
                                 TransferStage.FINISHING
+                            is UploadWaitReason.EnablingFastUpload ->
+                                TransferStage.ENABLING_FAST_UPLOAD
                         }
                         stageIsWaiting = stage != TransferStage.FINISHING
                         stageIsFinishing = stage == TransferStage.FINISHING
@@ -914,12 +950,30 @@ class TransferExecutor(
      * A file already split stays split; the limit is checked against the sealed size, which grows
      * by a frame header per megabyte.
      */
+    /** vc284: split verdict plus the named Normal reason. */
+    private data class SplitDecision(
+        val splits: Boolean,
+        val normalReason: String?
+    )
+
     private suspend fun splitsIntoParts(
         entity: FileEntity,
         source: File,
         encrypt: Boolean
-    ): Boolean {
-        if (filePartDao.countOf(entity.id) > 0) return true
+    ): SplitDecision {
+        val prefs = settingsRepository.preferences.first()
+        if (filePartDao.countOf(entity.id) > 0) {
+            return SplitDecision(
+                splits = true,
+                normalReason = FastUploadProof.splitNormalReason(
+                    alreadySplit = true,
+                    encrypt = encrypt,
+                    proxyEnabled = prefs.proxyEnabled,
+                    fastEnabled = prefs.fastUploadEnabled,
+                    overAccountLimit = false
+                )
+            )
+        }
         val limit = runCatching { telegramClient.getLimits() }
             .getOrDefault(TelegramLimits.REGULAR)
             .maxFileBytes
@@ -933,12 +987,25 @@ class TransferExecutor(
         // encrypted files keep the split path; if the fast lane
         // declines, the single-file TDLib path runs.
         if (!encrypt && uploadSize <= limit) {
-            val prefs = settingsRepository.preferences.first()
             if (prefs.fastUploadEnabled && !prefs.proxyEnabled) {
-                return false
+                return SplitDecision(splits = false, normalReason = null)
             }
         }
-        return FileParts.splits(uploadSize, limit)
+        val splits = FileParts.splits(uploadSize, limit)
+        return SplitDecision(
+            splits = splits,
+            normalReason = if (splits) {
+                FastUploadProof.splitNormalReason(
+                    alreadySplit = false,
+                    encrypt = encrypt,
+                    proxyEnabled = prefs.proxyEnabled,
+                    fastEnabled = prefs.fastUploadEnabled,
+                    overAccountLimit = uploadSize > limit
+                )
+            } else {
+                null
+            }
+        )
     }
 
     private suspend fun uploadInParts(

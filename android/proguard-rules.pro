@@ -34,3 +34,14 @@
 # (package moved between releases) and through JNI.
 -keep class io.github.anilbeesetti.** { *; }
 -dontwarn io.github.anilbeesetti.**
+
+# vc284: Rust lane threads call Progress by name (onAcked /
+# onResumeState / onWait); a minified build must not rename
+# them or progress dies silently while bytes move.
+-keep class com.drdisagree.teledrive.core.fastupload.FastUploadNative { *; }
+-keep interface com.drdisagree.teledrive.core.fastupload.FastUploadNative$Progress { *; }
+-keepclassmembers class * implements com.drdisagree.teledrive.core.fastupload.FastUploadNative$Progress {
+    void onAcked(long, long, int, int);
+    void onResumeState(java.lang.String);
+    void onWait(long, boolean);
+}

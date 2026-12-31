@@ -7,6 +7,7 @@ import com.drdisagree.teledrive.core.crypto.CredentialCipher
 import com.drdisagree.teledrive.core.telegram.RemoteDocument
 import com.drdisagree.teledrive.core.telegram.TelegramUploadEvent
 import com.drdisagree.teledrive.core.telegram.UploadWaitReason
+import com.drdisagree.teledrive.core.transfer.FastUploadLoginState
 import com.drdisagree.teledrive.core.transfer.FastUploadProof
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import java.io.File
@@ -21,6 +22,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -77,7 +81,58 @@ class FastUploadManager(
         data class UseTdlib(val reason: String) : Result
 
         /** Fast lane owns this upload; collect its events. */
-        data class Fast(val events: Flow<TelegramUploadEvent>) : Result
+        data class Fast(
+            val events: Flow<TelegramUploadEvent>,
+            val lanes: Int
+        ) : Result
+    }
+
+    /**
+     * vc284: visible second-login state for Settings. vc283
+     * had none: toggle on said nothing, setup hid inside the
+     * first upload, and every decline was silent.
+     */
+    private val _loginState =
+        MutableStateFlow<FastUploadLoginState>(
+            FastUploadLoginState.NotEnabled
+        )
+    val loginState: StateFlow<FastUploadLoginState> =
+        _loginState.asStateFlow()
+
+    /** Why setup ended the way it did; reason is a marker code. */
+    sealed interface EnableOutcome {
+        data object Ready : EnableOutcome
+        data object NeedsPassword : EnableOutcome
+        data class Failed(val code: String) : EnableOutcome
+        data class Blocked(val code: String) : EnableOutcome
+    }
+
+    /** Re-derive visible state from prefs + stored session. */
+    suspend fun refreshLoginState() {
+        if (_loginState.value is FastUploadLoginState.Enabling ||
+            _loginState.value is FastUploadLoginState.NeedsPassword
+        ) {
+            return
+        }
+        val prefs = settingsRepository.preferences.first()
+        _loginState.value = when {
+            !prefs.fastUploadEnabled ->
+                FastUploadLoginState.NotEnabled
+            prefs.proxyEnabled -> FastUploadLoginState.Blocked(
+                "Proxy is on \u2014 fast upload cannot run " +
+                    "while a proxy is on"
+            )
+            !FastUploadNative.available ->
+                FastUploadLoginState.Blocked(
+                    "Fast upload engine is not available " +
+                        "on this phone"
+                )
+            store.hasSession() && store.needsPassword() ->
+                FastUploadLoginState.NeedsPassword(null)
+            store.hasSession() && store.boundUserId() != null ->
+                FastUploadLoginState.Ready
+            else -> FastUploadLoginState.NotEnabled
+        }
     }
 
     suspend fun tryUpload(
@@ -86,7 +141,8 @@ class FastUploadManager(
         localPath: String,
         fileName: String,
         mimeType: String,
-        caption: String
+        caption: String,
+        onEnabling: suspend (Int) -> Unit = {}
     ): Result {
         val prefs = settingsRepository.preferences.first()
         val file = File(localPath)
@@ -110,32 +166,46 @@ class FastUploadManager(
             nativeAvailable = FastUploadNative.available
         )
         when (block) {
-            null -> {
-                // Validate/repair the stored session before the
-                // flow: dead/revoked/corrupt wipes and re-enables
-                // here instead of sticking forever (HIGH2);
-                // transient unknown keeps the session (HIGH3).
-                if (!ensureEnabled(host)) {
-                    return Result.UseTdlib("session-unready")
+            null, FastUploadProof.BlockReason.NO_SESSION -> {
+                // Validate/repair the stored session, or create
+                // the second login. vc284: setup is visible
+                // (onEnabling stage + Settings state) and every
+                // outcome names itself; failure falls back to
+                // TDLib, never blocks the upload.
+                when (val outcome = ensureEnabled(host, onEnabling)) {
+                    EnableOutcome.Ready -> Unit
+                    EnableOutcome.NeedsPassword ->
+                        return Result.UseTdlib("needs-password")
+                    is EnableOutcome.Failed ->
+                        return Result.UseTdlib(outcome.code)
+                    is EnableOutcome.Blocked ->
+                        return Result.UseTdlib(outcome.code)
                 }
-            }
-            FastUploadProof.BlockReason.NO_SESSION -> {
-                // One-tap enable: first eligible upload creates the
-                // second login. Failure falls back, never blocks.
-                val enabled = ensureEnabled(host)
-                if (!enabled) return Result.UseTdlib("enable-failed")
             }
             FastUploadProof.BlockReason.ACCOUNT_MISMATCH -> {
                 // Account switch kills the raw session immediately.
                 SafeLog.w(TAG, "FAST_UPLOAD account mismatch: raw session wiped")
                 wipeSession()
+                _loginState.value = FastUploadLoginState.Failed(
+                    "Second login was for another account; " +
+                        "set it up again"
+                )
                 return Result.UseTdlib("account-mismatch")
             }
-            else -> return Result.UseTdlib(block.name.lowercase())
+            else -> {
+                if (block == FastUploadProof.BlockReason.PROXY_ON) {
+                    _loginState.value = FastUploadLoginState.Blocked(
+                        "Proxy is on \u2014 fast upload cannot " +
+                            "run while a proxy is on"
+                    )
+                }
+                return Result.UseTdlib(block.name.lowercase())
+            }
         }
         val lanes = FastUploadProof.sanitizeLanes(prefs.fastUploadLanes)
         return Result.Fast(
-            fastUploadFlow(host, chatId, file, fileName, mimeType, caption, lanes)
+            fastUploadFlow(host, chatId, file, fileName, mimeType, caption, lanes),
+            lanes
         )
     }
 
@@ -145,13 +215,54 @@ class FastUploadManager(
      * as a deeplink), native polls until SUCCESS and binds the
      * session to the current account.
      */
-    suspend fun ensureEnabled(host: Host): Boolean = enableMutex.withLock {
+    suspend fun ensureEnabled(
+        host: Host,
+        onEnabling: suspend (Int) -> Unit = {},
+        eager: Boolean = false
+    ): EnableOutcome = enableMutex.withLock {
         var generation = sessionGuard.current()
-        if (!FastUploadNative.available) return false
-        val prefs = settingsRepository.preferences.first()
-        if (!prefs.fastUploadEnabled || prefs.proxyEnabled) return false
-        val currentUserId = runCatching { host.currentUserId() }.getOrNull()
-            ?: return false
+        if (!FastUploadNative.available) {
+            _loginState.value = FastUploadLoginState.Blocked(
+                "Fast upload engine is not available on this phone"
+            )
+            return EnableOutcome.Blocked("native_missing")
+        }
+        // Eager toggle-on races the DataStore write: wait
+        // briefly for the preference to land instead of
+        // reading the old off value and doing nothing.
+        var prefs = settingsRepository.preferences.first()
+        if (eager && !prefs.fastUploadEnabled) {
+            var waited = 0
+            while (!prefs.fastUploadEnabled && waited < 20) {
+                delay(100)
+                waited++
+                prefs = settingsRepository.preferences.first()
+            }
+        }
+        if (!prefs.fastUploadEnabled) {
+            _loginState.value = FastUploadLoginState.NotEnabled
+            return EnableOutcome.Blocked("disabled")
+        }
+        if (prefs.proxyEnabled) {
+            _loginState.value = FastUploadLoginState.Blocked(
+                "Proxy is on \u2014 fast upload cannot run " +
+                    "while a proxy is on"
+            )
+            return EnableOutcome.Blocked("proxy")
+        }
+        val currentUserId = try {
+            host.currentUserId()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            null
+        } ?: run {
+            _loginState.value = FastUploadLoginState.Failed(
+                "Could not confirm the account just now \u2014 " +
+                    "check the connection and try again"
+            )
+            return EnableOutcome.Failed("account_unknown")
+        }
         if (store.hasSession()) {
             val bound = store.boundUserId()
             val blob = store.loadSession()
@@ -172,13 +283,29 @@ class FastUploadManager(
                     is AuthState.Authorized -> {
                         if (auth.userId == currentUserId) {
                             persistSession(currentUserId, generation)
-                            return true
+                            store.setNeedsPassword(false)
+                            _loginState.value =
+                                FastUploadLoginState.Ready
+                            return EnableOutcome.Ready
                         }
                         generation = wipeSession()
                     }
                     is AuthState.Revoked, AuthState.Unauthorized -> {
                         // Revoked/dead/unauthenticated: wipe and
-                        // re-enable fresh below (HIGH2).
+                        // re-enable fresh below (HIGH2). A parked
+                        // 2FA session reads Unauthorized here only
+                        // before password entry; the password path
+                        // below keeps it, and submitPassword uses
+                        // the parked session directly.
+                        if (store.needsPassword() ||
+                            _loginState.value is
+                            FastUploadLoginState.NeedsPassword
+                        ) {
+                            _loginState.value =
+                                FastUploadLoginState
+                                    .NeedsPassword(null)
+                            return EnableOutcome.NeedsPassword
+                        }
                         SafeLog.w(TAG, "FAST_UPLOAD session revoked/dead: wiped, re-enabling")
                         generation = wipeSession()
                     }
@@ -186,13 +313,22 @@ class FastUploadManager(
                         // Transient (timeout/network): keep the
                         // session, fall back this time (HIGH3).
                         SafeLog.w(TAG, "FAST_UPLOAD session check unknown: keeping session")
-                        return false
+                        _loginState.value = FastUploadLoginState.Failed(
+                            "Could not check the second login " +
+                                "just now \u2014 try again"
+                        )
+                        return EnableOutcome.Failed("session-unready")
                     }
                 }
             }
         }
         val credentials = settingsRepository.getTelegramCredentials()
-            ?: return false
+            ?: run {
+                _loginState.value = FastUploadLoginState.Failed(
+                    "Telegram sign-in details are missing"
+                )
+                return EnableOutcome.Failed("enable-failed")
+            }
         val opened = withContext(Dispatchers.IO) {
             FastUploadNative.nativeOpen(
                 null,
@@ -202,7 +338,12 @@ class FastUploadManager(
                 "Android ${Build.VERSION.RELEASE}",
                 appVersion()
             )
-        } ?: return false
+        } ?: run {
+            _loginState.value = FastUploadLoginState.Failed(
+                "Second login could not start"
+            )
+            return EnableOutcome.Failed("enable-failed")
+        }
         // D2: a logout/wipe during nativeOpen makes this save
         // stale; never resurrect the blob, abort the enable.
         if (!sessionGuard.runIfCurrent(generation) {
@@ -210,11 +351,18 @@ class FastUploadManager(
             }
         ) {
             SafeLog.w(TAG, "FAST_UPLOAD enable superseded by wipe: aborted")
-            return false
+            return EnableOutcome.Failed("enable-failed")
         }
         SafeLog.w(TAG, "FAST_UPLOAD enabling second login (device=${FastUploadProof.DEVICE_MODEL})")
+        // vc284 QR machine: confirm every new token value
+        // (rotation re-confirms), one false confirm retries
+        // with a fresh token instead of wiping, only repeated
+        // failures give up. Setup is visible the whole time.
+        val machine = FastUploadProof.QrEnableMachine()
+        var attempt = 0
+        _loginState.value = FastUploadLoginState.Enabling(0)
+        onEnabling(0)
         val deadline = System.currentTimeMillis() + ENABLE_TIMEOUT_MS
-        var confirmed = false
         while (System.currentTimeMillis() < deadline) {
             val step = withContext(Dispatchers.IO) {
                 FastUploadNative.nativeExportLoginToken()
@@ -222,18 +370,56 @@ class FastUploadManager(
             persistSession(currentUserId, generation)
             when {
                 step.startsWith("TOKEN:") -> {
-                    if (!confirmed) {
-                        // Internal only: straight into TDLib confirm.
-                        val link = "tg://login?token=" + step.removePrefix("TOKEN:")
-                        confirmed = runCatching { host.confirmQr(link) }
-                            .getOrDefault(false)
-                        SafeLog.w(TAG, "FAST_UPLOAD qr confirm accepted=$confirmed")
-                        if (!confirmed) {
-                            wipeSession()
-                            return false
+                    val token = step.removePrefix("TOKEN:")
+                    when (machine.onToken(token)) {
+                        FastUploadProof.QrAction.CONFIRM -> {
+                            attempt++
+                            _loginState.value =
+                                FastUploadLoginState.Enabling(attempt)
+                            onEnabling(attempt)
+                            // Internal only: straight into
+                            // TDLib confirm, never shown/logged.
+                            val accepted = try {
+                                host.confirmQr(
+                                    "tg://login?token=" + token
+                                )
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (e: Exception) {
+                                false
+                            }
+                            SafeLog.w(
+                                TAG,
+                                "FAST_UPLOAD qr confirm " +
+                                    "attempt=$attempt accepted=$accepted"
+                            )
+                            when (machine.onConfirmResult(accepted)) {
+                                FastUploadProof.QrAction.GIVE_UP -> {
+                                    SafeLog.w(
+                                        TAG,
+                                        "FAST_UPLOAD qr confirm " +
+                                            "failed repeatedly: wiped"
+                                    )
+                                    wipeSession()
+                                    _loginState.value =
+                                        FastUploadLoginState.Failed(
+                                            "Second login setup " +
+                                                "did not finish " +
+                                                "\u2014 try again " +
+                                                "when Telegram is " +
+                                                "connected"
+                                        )
+                                    return EnableOutcome.Failed(
+                                        "qr-failed"
+                                    )
+                                }
+                                FastUploadProof.QrAction.RETRY_FRESH ->
+                                    delay(1_500)
+                                else -> delay(1_000)
+                            }
                         }
+                        else -> delay(1_000)
                     }
-                    delay(1_000)
                 }
                 step.startsWith("SUCCESS:") -> {
                     val userId = step.removePrefix("SUCCESS:").toLongOrNull()
@@ -242,16 +428,32 @@ class FastUploadManager(
                         // 0/missing/other is not proof of binding.
                         SafeLog.w(TAG, "FAST_UPLOAD qr success id mismatch: wiped")
                         wipeSession()
-                        return false
+                        _loginState.value = FastUploadLoginState.Failed(
+                            "Second login came back for another " +
+                                "account \u2014 set it up again"
+                        )
+                        return EnableOutcome.Failed("account-mismatch")
                     }
                     persistSession(currentUserId, generation)
+                    store.setNeedsPassword(false)
                     SafeLog.w(TAG, "FAST_UPLOAD second login ready")
-                    return true
+                    _loginState.value = FastUploadLoginState.Ready
+                    return EnableOutcome.Ready
                 }
-                step.contains("SESSION_PASSWORD_NEEDED") -> {
-                    SafeLog.w(TAG, "FAST_UPLOAD qr needs 2FA password: fallback")
-                    wipeSession()
-                    return false
+                FastUploadProof.isPasswordNeeded(step) -> {
+                    // vc284 2FA: park, keep the session, prompt
+                    // in Settings. vc283 wiped here, so 2FA
+                    // accounts could never enable.
+                    SafeLog.w(
+                        TAG,
+                        "FAST_UPLOAD qr needs 2FA password: " +
+                            "parked for prompt"
+                    )
+                    persistSession(currentUserId, generation)
+                    store.setNeedsPassword(true)
+                    _loginState.value =
+                        FastUploadLoginState.NeedsPassword(null)
+                    return EnableOutcome.NeedsPassword
                 }
                 step.startsWith("ERROR:") -> {
                     SafeLog.w(TAG, "FAST_UPLOAD qr step failed: ${step.take(80)}")
@@ -262,7 +464,84 @@ class FastUploadManager(
         }
         SafeLog.w(TAG, "FAST_UPLOAD qr enable timed out: fallback")
         wipeSession()
-        false
+        _loginState.value = FastUploadLoginState.Failed(
+            "Second login setup timed out \u2014 try again"
+        )
+        EnableOutcome.Failed("qr-failed")
+    }
+
+    /**
+     * vc284 2FA prompt path: password goes straight to the
+     * native SRP check, never stored or logged. Wrong password
+     * keeps the parked session and the prompt; success binds
+     * Ready. Returns the outcome for the caller.
+     */
+    suspend fun submitPassword(
+        host: Host,
+        password: String
+    ): EnableOutcome = enableMutex.withLock {
+        val currentUserId = try {
+            host.currentUserId()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            null
+        } ?: return EnableOutcome.Failed("account_unknown")
+        if (!store.hasSession() || store.boundUserId() != currentUserId) {
+            _loginState.value = FastUploadLoginState.NotEnabled
+            return EnableOutcome.Failed("no_session")
+        }
+        if (!openEngine()) {
+            _loginState.value = FastUploadLoginState.Failed(
+                "Second login could not open \u2014 set it up again"
+            )
+            return EnableOutcome.Failed("open-failed")
+        }
+        _loginState.value = FastUploadLoginState.Enabling(0)
+        val result = withContext(Dispatchers.IO) {
+            FastUploadNative.nativeCheckPassword(password)
+        }
+        when {
+            result.startsWith("SUCCESS:") -> {
+                val userId =
+                    result.removePrefix("SUCCESS:").toLongOrNull()
+                if (!FastUploadProof.qrSuccessMatches(
+                        userId, currentUserId
+                    )
+                ) {
+                    wipeSession()
+                    _loginState.value = FastUploadLoginState.Failed(
+                        "Second login came back for another " +
+                            "account \u2014 set it up again"
+                    )
+                    return EnableOutcome.Failed("account-mismatch")
+                }
+                persistSession(
+                    currentUserId, sessionGuard.current()
+                )
+                store.setNeedsPassword(false)
+                SafeLog.w(TAG, "FAST_UPLOAD second login ready (2FA)")
+                _loginState.value = FastUploadLoginState.Ready
+                EnableOutcome.Ready
+            }
+            result.contains("PASSWORD_HASH_INVALID") -> {
+                SafeLog.w(TAG, "FAST_UPLOAD 2FA password rejected")
+                _loginState.value = FastUploadLoginState.NeedsPassword(
+                    "Wrong password \u2014 try again"
+                )
+                EnableOutcome.NeedsPassword
+            }
+            else -> {
+                SafeLog.w(
+                    TAG,
+                    "FAST_UPLOAD 2FA check failed: ${result.take(80)}"
+                )
+                _loginState.value = FastUploadLoginState.NeedsPassword(
+                    "Password check did not finish \u2014 try again"
+                )
+                EnableOutcome.NeedsPassword
+            }
+        }
     }
 
     /**
@@ -301,6 +580,7 @@ class FastUploadManager(
             }
         }
         wipeSession()
+        _loginState.value = FastUploadLoginState.NotEnabled
         SafeLog.w(
             TAG,
             "FAST_UPLOAD disabled, raw session wiped, " +
@@ -633,7 +913,7 @@ class FastUploadManager(
     private fun appVersion(): String = runCatching {
         appContext.packageManager
             .getPackageInfo(appContext.packageName, 0).versionName
-    }.getOrNull() ?: "vc283"
+    }.getOrNull() ?: "vc284"
 
     private fun newRandomId(): Long {
         val random = SecureRandom()
@@ -675,7 +955,7 @@ class FastUploadManager(
     companion object {
         private const val TAG = "FastUpload"
         private const val MIN_FAST_BYTES: Long = 10L * 1024 * 1024
-        private const val ENABLE_TIMEOUT_MS: Long = 45_000
+        private const val ENABLE_TIMEOUT_MS: Long = 120_000
         private const val RECONCILE_ATTEMPTS: Int = 30
         private const val LOGOUT_ATTEMPTS: Int = 3
         private const val RECONCILE_DELAY_MS: Long = 1_000

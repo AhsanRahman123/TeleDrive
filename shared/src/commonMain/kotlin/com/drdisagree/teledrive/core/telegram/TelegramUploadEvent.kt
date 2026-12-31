@@ -12,6 +12,15 @@ sealed interface TelegramUploadEvent {
      */
     data class Waiting(val reason: UploadWaitReason) : TelegramUploadEvent
 
+    /**
+     * vc284: which engine owns this upload, named before bytes
+     * move ("FAST:<lanes>" / "NORMAL:<code>" / "ENABLING" from
+     * FastUploadProof). Persisted on the transfer row so the
+     * row/island/notification always show Fast vs Normal with
+     * the plain reason; a mid-flow fallback re-emits NORMAL.
+     */
+    data class Route(val route: String) : TelegramUploadEvent
+
     data class Progress(val transferredBytes: Long, val totalBytes: Long) : TelegramUploadEvent
 
     data class Completed(val document: RemoteDocument) : TelegramUploadEvent
@@ -38,4 +47,12 @@ sealed interface UploadWaitReason {
     data object SendingMessage : UploadWaitReason
 
     data object Finishing : UploadWaitReason
+
+    /**
+     * vc284: second-login setup running before the fast lane
+     * can engage. [attempt] changes per QR confirm retry, so
+     * the stall watchdog sees named life instead of silence
+     * (vc283 setup was invisible inside the upload).
+     */
+    data class EnablingFastUpload(val attempt: Int) : UploadWaitReason
 }

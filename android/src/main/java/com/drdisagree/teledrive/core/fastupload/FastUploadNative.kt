@@ -56,6 +56,14 @@ object FastUploadNative {
 
     external fun nativeLogout(): String
 
+    /**
+     * vc284 2FA: SRP password check for the parked second
+     * login. Password is passed straight through, never
+     * stored or logged. SUCCESS:<userId> | ERROR:<name>
+     * (PASSWORD_HASH_INVALID = wrong password).
+     */
+    external fun nativeCheckPassword(password: String): String
+
     external fun nativeClose()
 
     external fun nativeCancelUpload()

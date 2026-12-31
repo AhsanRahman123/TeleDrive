@@ -15,6 +15,7 @@ fun TransferEntity.toDomain(): TransferTask = TransferTask(
     errorMessage = errorMessage,
     speedBytesPerSecond = speedBytesPerSecond,
     stage = stage,
+    uploadRoute = uploadRoute,
     createdAt = createdAt,
     updatedAt = updatedAt,
     completedAt = completedAt,

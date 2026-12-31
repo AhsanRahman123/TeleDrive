@@ -258,9 +258,20 @@ class TransferQueueWorker(
                         "preparing this file on the phone"
                     TransferStage.WAITING_SLOT ->
                         "waiting for a free upload slot"
+                    TransferStage.ENABLING_FAST_UPLOAD ->
+                        "setting up fast upload second login"
                     else -> null
                     }
                 }
+                // vc284: notification carries the Fast/Normal
+                // marker of the running upload.
+                val routeLabel = active.firstOrNull {
+                    it.state == TransferState.RUNNING &&
+                        it.uploadRoute != null
+                }?.uploadRoute
+                    ?.takeIf { it != FastUploadProof.ROUTE_ENABLING }
+                    ?.let { FastUploadProof.routeLabel(it) }
+                val waitingWithRoute = waitingReason
                 val content = transferNotificationContent(
                     uploading = active.any { it.type.isUpload },
                     downloading = active.any { !it.type.isUpload },
@@ -274,7 +285,8 @@ class TransferQueueWorker(
                     doneCount = doneCount,
                     totalCount = doneCount + leftCount,
                     finishing = snapshot.anyFinishing,
-                    waitingReason = waitingReason,
+                    waitingReason = waitingWithRoute,
+                    routeLabel = routeLabel,
                     stalled = snapshot.anyStalled,
                     percentOverride = snapshot.aggregatePercent,
                     etaSeconds = snapshot.aggregateEtaSeconds

@@ -988,7 +988,7 @@
     <!-- Settings: advanced -->
     <string name="settings_debug_logging">Debug logging</string>
     <string name="settings_fast_upload">Fast upload (proof)</string>
-    <string name="settings_fast_upload_subtitle">Second login named Pranto Drive Upload in Telegram Devices, confirmed in one tap on first large upload. Parallel lanes beside the normal upload, which stays as fallback. Off while a proxy is on.</string>
+    <string name="settings_fast_upload_subtitle">Second login named Pranto Drive Upload in Telegram Devices, set up as soon as you turn this on. Parallel lanes beside the normal upload, which stays as fallback. Off while a proxy is on.</string>
     <string name="settings_fast_upload_lanes">Fast upload lanes</string>
     <string name="settings_share_debug_log">Share log</string>
     <string name="settings_share_debug_log_subtitle">Send the debug log to attach to a bug report</string>

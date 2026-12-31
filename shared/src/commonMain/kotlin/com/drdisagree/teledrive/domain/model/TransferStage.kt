@@ -39,5 +39,8 @@ enum class TransferStage {
     FLOOD_WAIT,
 
     /** vc275: all bytes sent, the message is being finished. */
-    FINISHING
+    FINISHING,
+
+    /** vc284: fast-upload second login is being set up. */
+    ENABLING_FAST_UPLOAD
 }

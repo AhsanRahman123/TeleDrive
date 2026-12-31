@@ -231,6 +231,18 @@ interface TransferDao {
     suspend fun setStage(id: String, stage: TransferStage?, updatedAt: Long)
 
     /**
+     * vc284: route marker write. Not RUNNING-guarded like the
+     * stage: the marker is a fact about the attempt and must
+     * survive pause/finish so the row keeps saying which
+     * engine ran (or why Normal ran instead).
+     */
+    @Query(
+        "UPDATE transfers SET uploadRoute = :route, " +
+            "updatedAt = :updatedAt WHERE id = :id"
+    )
+    suspend fun setUploadRoute(id: String, route: String?, updatedAt: Long)
+
+    /**
      * Monotonic in transferredBytes (vc181 A2): MAX() makes the stored value
      * incapable of regressing, whatever order concurrent progress writes land in.
      * No caller legitimately lowers transferredBytes through this statement —

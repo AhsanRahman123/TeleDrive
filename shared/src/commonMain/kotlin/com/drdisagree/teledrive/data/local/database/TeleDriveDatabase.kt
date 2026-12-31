@@ -68,7 +68,7 @@ import com.drdisagree.teledrive.data.local.entity.TransferEntity
         BackupQueueStateEntity::class,
         BackupScanStateEntity::class
     ],
-    version = 26,
+    version = 27,
     exportSchema = true
 )
 @ConstructedBy(TeleDriveDatabaseConstructor::class)

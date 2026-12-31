@@ -10,6 +10,7 @@ import com.drdisagree.teledrive.BuildConfig
 import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.core.fastupload.FastUploadFallbackException
 import com.drdisagree.teledrive.core.fastupload.FastUploadManager
+import com.drdisagree.teledrive.core.transfer.FastUploadProof
 import com.drdisagree.teledrive.core.files.MimeTypes
 import android.webkit.MimeTypeMap
 import com.drdisagree.teledrive.domain.model.Country
@@ -1405,12 +1406,41 @@ class TdLibTelegramClient(
                 },
                 getDocument = { c, m -> getDocument(c, m) }
             )
+            // vc284: engagement named before bytes. Setup emits
+            // ENABLING route + stage per QR attempt; the verdict
+            // emits FAST:<lanes> or NORMAL:<plain code>, which
+            // the executor persists on the row.
             when (val result = manager.tryUpload(
-                host, chatId, localPath, fileName, mimeType, caption
+                host, chatId, localPath, fileName, mimeType, caption,
+                onEnabling = { attempt ->
+                    emit(
+                        TelegramUploadEvent.Route(
+                            FastUploadProof.ROUTE_ENABLING
+                        )
+                    )
+                    emit(
+                        TelegramUploadEvent.Waiting(
+                            UploadWaitReason.EnablingFastUpload(attempt)
+                        )
+                    )
+                }
             )) {
-                is FastUploadManager.Result.Fast -> fastEvents = result.events
-                is FastUploadManager.Result.UseTdlib ->
+                is FastUploadManager.Result.Fast -> {
+                    emit(
+                        TelegramUploadEvent.Route(
+                            FastUploadProof.routeFast(result.lanes)
+                        )
+                    )
+                    fastEvents = result.events
+                }
+                is FastUploadManager.Result.UseTdlib -> {
                     SafeLog.w(TAG, "FAST_UPLOAD tdlib path: ${result.reason}")
+                    emit(
+                        TelegramUploadEvent.Route(
+                            FastUploadProof.routeNormal(result.reason)
+                        )
+                    )
+                }
             }
         }
         if (fastEvents != null) {
@@ -1419,6 +1449,20 @@ class TdLibTelegramClient(
                 return@flow
             } catch (fallback: FastUploadFallbackException) {
                 SafeLog.w(TAG, "FAST_UPLOAD fallback: ${fallback.message}")
+                // Marker flips to Normal with the plain reason
+                // before TDLib restarts from byte zero.
+                emit(
+                    TelegramUploadEvent.Route(
+                        FastUploadProof.routeNormal(
+                            fallback.message
+                                ?.removePrefix("fast-upload fallback: ")
+                                ?.substringBefore(":")
+                                ?.trim()
+                                .orEmpty()
+                                .ifEmpty { "enable-failed" }
+                        )
+                    )
+                )
             }
         }
         uploadDocumentImpl(

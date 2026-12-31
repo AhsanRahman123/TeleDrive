@@ -207,6 +207,9 @@ class PartUploader(
                                 when (event) {
                                     is TelegramUploadEvent.Started -> Unit
                                     is TelegramUploadEvent.Waiting -> Unit
+                                    // vc284: split rows already carry
+                                    // the Normal marker from the executor.
+                                    is TelegramUploadEvent.Route -> Unit
                                     is TelegramUploadEvent.Progress -> {
                                         progressMutex.withLock {
                                             inFlight[index] =

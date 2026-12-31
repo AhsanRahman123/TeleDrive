@@ -1312,6 +1312,26 @@ private fun failedSectionTitle(failed: List<TransferTask>): String {
 
 @Composable
 private fun transferRate(transfer: TransferTask): String {
+    // vc284: Fast/Normal marker rides the rate line on every
+    // upload row, in every phase, so engagement is never a
+    // guess. ENABLING route already says it in the stage text.
+    val base = transferRateBase(transfer)
+    val route = com.drdisagree.teledrive.core.transfer
+        .FastUploadProof.routeLabel(transfer.uploadRoute)
+        ?.takeIf {
+            transfer.uploadRoute !=
+                com.drdisagree.teledrive.core.transfer
+                    .FastUploadProof.ROUTE_ENABLING
+        }
+    return when {
+        route == null -> base
+        base.isEmpty() -> route
+        else -> "$base \u00b7 $route"
+    }
+}
+
+@Composable
+private fun transferRateBase(transfer: TransferTask): String {
     // vc275: one truth. Finishing/waiting phases carry no speed;
     // a frozen row decays to no speed on the engine's clock.
     val truth = TransferTruthEngine.shared
@@ -1332,6 +1352,9 @@ private fun transferRate(transfer: TransferTask): String {
         else -> Unit
     }
     val stage = transfer.stage
+    if (stage == TransferStage.ENABLING_FAST_UPLOAD) {
+        return "Setting up fast upload second login\u2026"
+    }
     if (stage != null) {
         return stringResource(
             when (stage) {

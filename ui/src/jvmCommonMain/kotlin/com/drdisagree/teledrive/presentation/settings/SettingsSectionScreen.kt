@@ -251,7 +251,10 @@ import com.drdisagree.teledrive.domain.model.LayoutDensity
 import com.drdisagree.teledrive.domain.model.ViewMode
 import com.drdisagree.teledrive.presentation.platform.LocalDownloadLocationConfigurable
 import com.drdisagree.teledrive.presentation.theme.space
+import com.drdisagree.teledrive.core.transfer.FastUploadLoginState
 import com.drdisagree.teledrive.presentation.platform.LocalDisplayRefreshRateController
+import com.drdisagree.teledrive.presentation.platform.LocalFastUploadController
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.drdisagree.teledrive.resources.settings_download_location
 import com.drdisagree.teledrive.resources.settings_download_location_default
 import com.drdisagree.teledrive.resources.settings_download_location_reset
@@ -2186,16 +2189,157 @@ private fun AdvancedSection(
         }
         if (supportsFastUpload) {
             add {
-                SettingsSwitchRow(
-                    title = stringResource(Res.string.settings_fast_upload),
-                    subtitle = stringResource(
-                        Res.string.settings_fast_upload_subtitle
-                    ),
-                    checked = prefs.fastUploadEnabled,
-                    onChange = { value ->
-                        viewModel.update { it.copy(fastUploadEnabled = value) }
+                // vc284: eager setup + visible second-login
+                // state. vc283 created the login lazily inside
+                // the first upload with no state anywhere, so
+                // toggle-on proved nothing.
+                val fastController = LocalFastUploadController.current
+                val loginState = fastController?.state
+                    ?.collectAsStateWithLifecycle()?.value
+                    ?: FastUploadLoginState.NotEnabled
+                var showPassword by remember { mutableStateOf(false) }
+                LaunchedEffect(prefs.fastUploadEnabled) {
+                    fastController?.refresh()
+                }
+                Column {
+                    SettingsSwitchRow(
+                        title = stringResource(
+                            Res.string.settings_fast_upload
+                        ),
+                        subtitle = stringResource(
+                            Res.string.settings_fast_upload_subtitle
+                        ),
+                        checked = prefs.fastUploadEnabled,
+                        onChange = { value ->
+                            viewModel.update {
+                                it.copy(fastUploadEnabled = value)
+                            }
+                            if (value) {
+                                fastController?.enableNow()
+                            } else {
+                                fastController?.refresh()
+                            }
+                        }
+                    )
+                    if (prefs.fastUploadEnabled) {
+                        val stateText = when {
+                            prefs.proxyEnabled ->
+                                "Blocked \u2014 proxy is on. " +
+                                    "Fast upload cannot run " +
+                                    "while a proxy is on."
+                            loginState is
+                                FastUploadLoginState.Enabling ->
+                                "Setting up second login\u2026" +
+                                    if (loginState.attempt > 0) {
+                                        " (try ${loginState.attempt})"
+                                    } else {
+                                        ""
+                                    }
+                            loginState is
+                                FastUploadLoginState.Ready ->
+                                "Second login ready \u2014 " +
+                                    "large uploads will show " +
+                                    "\u201cFast upload\u201d with " +
+                                    "the lane count." +
+                                    if (prefs.encryptFiles) {
+                                        " Encryption is on, so " +
+                                            "large encrypted files " +
+                                            "still use Normal upload."
+                                    } else {
+                                        ""
+                                    }
+                            loginState is
+                                FastUploadLoginState.NeedsPassword ->
+                                "Second login needs your 2FA " +
+                                    "password. Tap to enter it."
+                            loginState is
+                                FastUploadLoginState.Failed ->
+                                "Second login failed \u2014 " +
+                                    loginState.reason +
+                                    " Tap to try again."
+                            loginState is
+                                FastUploadLoginState.Blocked ->
+                                "Blocked \u2014 " + loginState.reason
+                            else ->
+                                "Second login not set up yet. " +
+                                    "Tap to set it up now."
+                        }
+                        SettingsClickRow(
+                            title = "Fast upload second login",
+                            subtitle = stateText,
+                            onClick = {
+                                when (loginState) {
+                                    is FastUploadLoginState
+                                        .NeedsPassword ->
+                                        showPassword = true
+                                    is FastUploadLoginState
+                                        .Enabling -> Unit
+                                    else ->
+                                        fastController?.enableNow()
+                                }
+                            }
+                        )
                     }
-                )
+                }
+                if (showPassword) {
+                    var password by remember { mutableStateOf("") }
+                    val hint = (loginState as?
+                        FastUploadLoginState.NeedsPassword)?.hint
+                    AlertDialog(
+                        onDismissRequest = { showPassword = false },
+                        title = {
+                            Text("Enter your 2FA password")
+                        },
+                        text = {
+                            Column {
+                                Text(
+                                    hint ?: (
+                                        "Telegram asks for your " +
+                                            "two-step verification " +
+                                            "password to finish " +
+                                            "the second login. It " +
+                                            "is checked with " +
+                                            "Telegram and never " +
+                                            "stored."
+                                        ),
+                                    style = MaterialTheme
+                                        .typography.bodyMedium
+                                )
+                                OutlinedTextField(
+                                    value = password,
+                                    onValueChange = {
+                                        password = it
+                                    },
+                                    label = { Text("2FA password") },
+                                    singleLine = true,
+                                    visualTransformation =
+                                        PasswordVisualTransformation(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 12.dp)
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    fastController
+                                        ?.submitPassword(password)
+                                    password = ""
+                                    showPassword = false
+                                },
+                                enabled = password.isNotEmpty()
+                            ) { Text("Confirm") }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = {
+                                    showPassword = false
+                                }
+                            ) { Text("Cancel") }
+                        }
+                    )
+                }
             }
             if (prefs.fastUploadEnabled) {
                 add {

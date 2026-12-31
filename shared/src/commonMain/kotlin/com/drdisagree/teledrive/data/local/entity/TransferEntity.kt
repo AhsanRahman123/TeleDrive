@@ -29,6 +29,11 @@ data class TransferEntity(
     val backupSessionId: String? = null,
     val speedBytesPerSecond: Long = 0,
     val stage: TransferStage? = null,
+    // vc284: Fast/Normal upload route marker (FastUploadProof
+    // encoding), persisted so row/island/notification can name
+    // the engine and the plain fallback reason. Null = not an
+    // upload whose route is known yet.
+    val uploadRoute: String? = null,
     val createdAt: Long,
     val updatedAt: Long,
     val completedAt: Long? = null

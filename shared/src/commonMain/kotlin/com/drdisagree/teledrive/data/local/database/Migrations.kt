@@ -5,6 +5,20 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 
 /**
+ * vc284 fast-upload engagement marker: nullable route text on
+ * transfers ("FAST:<lanes>" / "NORMAL:<code>" / "ENABLING").
+ * Existing rows get null (route unknown for past attempts);
+ * no row is touched, moved or deleted.
+ */
+val MIGRATION_26_27 = object : Migration(26, 27) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "ALTER TABLE `transfers` ADD COLUMN `uploadRoute` TEXT"
+        )
+    }
+}
+
+/**
  * vc262 folder-open hotfix: chatId-leading composite indexes on files.
  * Every section query filters by chatId (folder children and decoration
  * aggregates also by folderId; Home/Trash by trashedAt), but files had

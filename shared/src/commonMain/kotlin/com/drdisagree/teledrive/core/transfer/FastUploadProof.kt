@@ -259,4 +259,129 @@ object FastUploadProof {
         }
         return false
     }
+
+    // ---------------------------------------------------------------
+    // vc284: engagement is visible. vc283 failed Pranto's phone
+    // test (4 and 8 lanes both ~1.2 MB/s with freezes) and the
+    // UI could not say whether the fast lane ever engaged:
+    // every decline was silent. The route marker is persisted
+    // on the transfer row ("FAST:<lanes>", "NORMAL:<code>",
+    // "ENABLING") and read by row, island, and notification,
+    // so Fast vs Normal-with-reason is always on screen.
+    // ---------------------------------------------------------------
+
+    const val ROUTE_ENABLING: String = "ENABLING"
+
+    fun routeFast(lanes: Int): String = "FAST:${sanitizeLanes(lanes)}"
+
+    fun routeNormal(code: String): String = "NORMAL:$code"
+
+    /** Plain words for every decline code; never the raw code. */
+    fun plainReason(code: String): String = when (code) {
+        "proxy", "proxy_on", "proxy-on" -> "proxy is on"
+        "encryption" -> "encryption is on"
+        "already-split" -> "this file was already split into parts"
+        "split-part", "split-parts" -> "sent in parts"
+        "fast-off", "disabled" -> "fast upload is off"
+        "small" -> "small file"
+        "too-large" -> "file is over the account limit"
+        "native_missing", "native-missing" ->
+            "fast upload engine is not available on this phone"
+        "no_session", "no-session" -> "second login is not set up yet"
+        "needs-password" -> "second login needs your 2FA password"
+        "account_unknown", "account-unknown" ->
+            "could not confirm the account just now"
+        "account-mismatch" -> "second login was for another account"
+        "session-unready" -> "second login session is not ready"
+        "enable-failed", "qr-failed" ->
+            "second login setup did not finish"
+        "no-file" -> "file is missing"
+        "auth-unknown" -> "could not check the second login just now"
+        "revoked" -> "second login was revoked"
+        "unauthenticated" -> "second login is signed out"
+        "open-failed" -> "second login could not open"
+        else -> "fast lane did not run"
+    }
+
+    /** Marker text for row/island/notification, null = no marker. */
+    fun routeLabel(route: String?): String? = when {
+        route == null -> null
+        route == ROUTE_ENABLING ->
+            "Fast upload \u2014 setting up second login\u2026"
+        route.startsWith("FAST:") -> {
+            val lanes = route.removePrefix("FAST:").toIntOrNull()
+            if (lanes == null) {
+                "Fast upload"
+            } else {
+                "Fast upload \u00b7 $lanes lanes"
+            }
+        }
+        route.startsWith("NORMAL:") ->
+            "Normal upload \u2014 " +
+                plainReason(route.removePrefix("NORMAL:"))
+        else -> null
+    }
+
+    /**
+     * Why a large file splits into TDLib parts instead of taking
+     * the whole-file fast lane, named at preparation time so the
+     * row can say it instead of silently splitting (audit
+     * suspect 1: encryption/proxy on = 4x32 MiB parts, freeze
+     * pattern identical to vc282). Null = no named blocker.
+     */
+    fun splitNormalReason(
+        alreadySplit: Boolean,
+        encrypt: Boolean,
+        proxyEnabled: Boolean,
+        fastEnabled: Boolean,
+        overAccountLimit: Boolean
+    ): String? = when {
+        alreadySplit -> "already-split"
+        encrypt -> "encryption"
+        proxyEnabled -> "proxy"
+        !fastEnabled -> "fast-off"
+        overAccountLimit -> "too-large"
+        else -> null
+    }
+
+    fun isPasswordNeeded(step: String): Boolean =
+        step.contains("SESSION_PASSWORD_NEEDED")
+
+    enum class QrAction { CONFIRM, WAIT, RETRY_FRESH, GIVE_UP }
+
+    /**
+     * vc284 QR enable machine. vc283 confirmed exactly one
+     * token: one false during Reconnecting wiped the session,
+     * and a rotated token was never re-confirmed, so enable
+     * burned to the deadline and wiped. Here: a new token
+     * value always confirms (rotation included), the same
+     * token waits, a failed confirm retries with a fresh
+     * token, and only [maxConfirmAttempts] failed confirms
+     * give up. Token values are compared, never logged.
+     */
+    class QrEnableMachine(private val maxConfirmAttempts: Int = 5) {
+        private var lastToken: String? = null
+        private var failedConfirms: Int = 0
+
+        fun onToken(token: String): QrAction =
+            if (token == lastToken) {
+                QrAction.WAIT
+            } else {
+                lastToken = token
+                QrAction.CONFIRM
+            }
+
+        fun onConfirmResult(accepted: Boolean): QrAction {
+            if (accepted) return QrAction.WAIT
+            failedConfirms++
+            // Force the next exported token to confirm even if
+            // the server hands back the same value.
+            lastToken = null
+            return if (failedConfirms >= maxConfirmAttempts) {
+                QrAction.GIVE_UP
+            } else {
+                QrAction.RETRY_FRESH
+            }
+        }
+    }
 }

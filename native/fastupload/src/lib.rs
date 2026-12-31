@@ -618,6 +618,70 @@ impl Engine {
         })
     }
 
+    /// vc284 2FA password check for the parked QR login.
+    /// account.getPassword + grammers SRP check_password; the
+    /// password itself never leaves this call and is never
+    /// logged. SUCCESS:<userId> / ERROR:<name>, with
+    /// PASSWORD_HASH_INVALID naming a wrong password so the
+    /// prompt can retry instead of wiping (vc283 wipe-loop).
+    pub fn check_password(&self, password: &str) -> String {
+        let client = self.client.clone();
+        let password = password.as_bytes().to_vec();
+        self.block_on(async move {
+            let info = match tokio::time::timeout(
+                MAIN_RPC_TIMEOUT,
+                client.invoke(&tl::functions::account::GetPassword {}),
+            )
+            .await
+            {
+                Ok(Ok(info)) => info,
+                Ok(Err(e)) => return format!("ERROR:{}", rpc_name(&e)),
+                Err(_) => return "ERROR:TIMEOUT".to_string(),
+            };
+            let password_info: tl::types::account::Password = info.into();
+            let token =
+                grammers_client::client::PasswordToken::new(password_info);
+            match tokio::time::timeout(
+                MAIN_RPC_TIMEOUT,
+                client.check_password(token, password),
+            )
+            .await
+            {
+                Err(_) => "ERROR:TIMEOUT".to_string(),
+                Ok(Ok(_user)) => {
+                    // Name the account from the server, same as
+                    // authorized_user, so Kotlin binds exactly.
+                    match tokio::time::timeout(
+                        MAIN_RPC_TIMEOUT,
+                        client.invoke(&tl::functions::users::GetUsers {
+                            id: vec![tl::enums::InputUser::UserSelf],
+                        }),
+                    )
+                    .await
+                    {
+                        Ok(Ok(users)) => match users.first() {
+                            Some(tl::enums::User::User(user)) => {
+                                format!("SUCCESS:{}", user.id)
+                            }
+                            _ => "ERROR:NO_USER".to_string(),
+                        },
+                        Ok(Err(e)) => {
+                            format!("ERROR:{}", rpc_name(&e))
+                        }
+                        Err(_) => "ERROR:TIMEOUT".to_string(),
+                    }
+                }
+                Ok(Err(grammers_client::SignInError::InvalidPassword(
+                    _,
+                ))) => "ERROR:PASSWORD_HASH_INVALID".to_string(),
+                Ok(Err(grammers_client::SignInError::Other(e))) => {
+                    format!("ERROR:{}", rpc_name(&e))
+                }
+                Ok(Err(_)) => "ERROR:PASSWORD_CHECK".to_string(),
+            }
+        })
+    }
+
     pub fn logout(&self) -> String {
         let client = self.client.clone();
         self.block_on(async move {
@@ -1630,6 +1694,19 @@ mod jni_bridge {
     ) -> jni::sys::jstring {
         let value = current_engine()
             .map(|e| e.logout())
+            .unwrap_or_else(|| "ERROR:NOT_OPEN".into());
+        string_result(&mut env, value)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_drdisagree_teledrive_core_fastupload_FastUploadNative_nativeCheckPassword(
+        mut env: JNIEnv,
+        _class: JClass,
+        password: JString,
+    ) -> jni::sys::jstring {
+        let password = to_string(&mut env, &password);
+        let value = current_engine()
+            .map(|e| e.check_password(&password))
             .unwrap_or_else(|| "ERROR:NOT_OPEN".into());
         string_result(&mut env, value)
     }

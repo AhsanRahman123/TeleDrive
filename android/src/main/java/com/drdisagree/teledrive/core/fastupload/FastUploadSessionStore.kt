@@ -29,6 +29,10 @@ class FastUploadSessionStore(
     private val sessionFile = File(dir, "session.enc")
     private val bindingFile = File(dir, "binding.txt")
     private val resumeDir = File(dir, "resume").apply { mkdirs() }
+    // vc284: parked 2FA marker (no secret, just "password
+    // still needed") so a restart shows the prompt instead of
+    // claiming Ready. Dies with wipe() like everything here.
+    private val needsPasswordFile = File(dir, "needs-password.txt")
 
     fun hasSession(): Boolean = sessionFile.isFile && sessionFile.length() > 0
 
@@ -42,6 +46,16 @@ class FastUploadSessionStore(
         writeAtomic(sessionFile, cipher.encrypt(blob))
         writeAtomic(bindingFile, boundUserId.toString().toByteArray())
     }
+
+    fun setNeedsPassword(needed: Boolean) {
+        if (needed) {
+            writeAtomic(needsPasswordFile, "1".toByteArray())
+        } else {
+            needsPasswordFile.delete()
+        }
+    }
+
+    fun needsPassword(): Boolean = needsPasswordFile.isFile
 
     fun boundUserId(): Long? =
         runCatching { bindingFile.readText().trim().toLong() }.getOrNull()

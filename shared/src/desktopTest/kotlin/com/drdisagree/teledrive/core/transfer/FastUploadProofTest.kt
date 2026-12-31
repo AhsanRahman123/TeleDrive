@@ -291,4 +291,124 @@ class UploadEvidenceVc283Test {
         assertEquals(1, recorder.snapshotFor("a").gaps)
         assertEquals(0, recorder.snapshotFor("b").gaps)
     }
+
+    // vc284: engagement must be visible, never silent.
+    @Test
+    fun `route label names fast lanes and normal reason`() {
+        assertEquals(
+            "Fast upload \u00b7 8 lanes",
+            FastUploadProof.routeLabel(FastUploadProof.routeFast(8))
+        )
+        assertEquals(
+            "Normal upload \u2014 proxy is on",
+            FastUploadProof.routeLabel(FastUploadProof.routeNormal("proxy"))
+        )
+        assertEquals(
+            "Normal upload \u2014 encryption is on",
+            FastUploadProof.routeLabel(
+                FastUploadProof.routeNormal("encryption")
+            )
+        )
+        assertTrue(
+            FastUploadProof.routeLabel(FastUploadProof.ROUTE_ENABLING)!!
+                .contains("setting up")
+        )
+        assertNull(FastUploadProof.routeLabel(null))
+        // Every audit fallback code gets plain words, never raw code.
+        for (code in listOf(
+            "small", "split-part", "already-split", "fast-off",
+            "disabled", "proxy_on", "native_missing", "no_session",
+            "account_unknown", "account-mismatch", "session-unready",
+            "enable-failed", "needs-password", "qr-failed",
+            "too-large", "no-file"
+        )) {
+            val label = FastUploadProof.routeLabel(
+                FastUploadProof.routeNormal(code)
+            )!!
+            assertTrue("$code -> $label", label.startsWith("Normal upload"))
+            assertFalse("$code leaked raw", label.contains(code))
+        }
+    }
+
+    @Test
+    fun `split decision names its blocker`() {
+        assertEquals(
+            "already-split",
+            FastUploadProof.splitNormalReason(
+                alreadySplit = true, encrypt = false,
+                proxyEnabled = false, fastEnabled = true,
+                overAccountLimit = false
+            )
+        )
+        assertEquals(
+            "encryption",
+            FastUploadProof.splitNormalReason(
+                alreadySplit = false, encrypt = true,
+                proxyEnabled = false, fastEnabled = true,
+                overAccountLimit = false
+            )
+        )
+        assertEquals(
+            "proxy",
+            FastUploadProof.splitNormalReason(
+                alreadySplit = false, encrypt = false,
+                proxyEnabled = true, fastEnabled = true,
+                overAccountLimit = false
+            )
+        )
+        assertEquals(
+            "fast-off",
+            FastUploadProof.splitNormalReason(
+                alreadySplit = false, encrypt = false,
+                proxyEnabled = false, fastEnabled = false,
+                overAccountLimit = false
+            )
+        )
+    }
+
+    @Test
+    fun `qr machine retries confirm and reconfirms rotation`() {
+        val machine = FastUploadProof.QrEnableMachine(maxConfirmAttempts = 3)
+        // First token: confirm. Same token again: wait, no re-confirm.
+        assertEquals(
+            FastUploadProof.QrAction.CONFIRM, machine.onToken("aaa")
+        )
+        assertEquals(
+            FastUploadProof.QrAction.WAIT,
+            machine.onConfirmResult(accepted = true)
+        )
+        assertEquals(
+            FastUploadProof.QrAction.WAIT, machine.onToken("aaa")
+        )
+        // Rotated token after a successful confirm: confirm the new one.
+        assertEquals(
+            FastUploadProof.QrAction.CONFIRM, machine.onToken("bbb")
+        )
+        // One false (Reconnecting) never wipes: fresh token retry.
+        assertEquals(
+            FastUploadProof.QrAction.RETRY_FRESH,
+            machine.onConfirmResult(accepted = false)
+        )
+        assertEquals(
+            FastUploadProof.QrAction.CONFIRM, machine.onToken("ccc")
+        )
+        assertEquals(
+            FastUploadProof.QrAction.RETRY_FRESH,
+            machine.onConfirmResult(accepted = false)
+        )
+        assertEquals(
+            FastUploadProof.QrAction.CONFIRM, machine.onToken("ddd")
+        )
+        // Attempts exhausted: only now give up.
+        assertEquals(
+            FastUploadProof.QrAction.GIVE_UP,
+            machine.onConfirmResult(accepted = false)
+        )
+        assertTrue(
+            FastUploadProof.isPasswordNeeded(
+                "ERROR:SESSION_PASSWORD_NEEDED"
+            )
+        )
+        assertFalse(FastUploadProof.isPasswordNeeded("TOKEN:abc"))
+    }
 }

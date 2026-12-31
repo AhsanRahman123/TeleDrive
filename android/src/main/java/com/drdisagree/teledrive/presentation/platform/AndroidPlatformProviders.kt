@@ -42,7 +42,9 @@ import com.drdisagree.teledrive.presentation.common.openFileWithChooser
 import com.drdisagree.teledrive.presentation.common.openLink
 import com.drdisagree.teledrive.presentation.common.shareLocalFiles
 import com.drdisagree.teledrive.presentation.platform.AndroidUploadPickerDialog
+import com.drdisagree.teledrive.core.transfer.FastUploadController
 import com.drdisagree.teledrive.presentation.platform.LocalDisplayRefreshRateController
+import com.drdisagree.teledrive.presentation.platform.LocalFastUploadController
 import com.drdisagree.teledrive.presentation.platform.LocalTransferBubblePreference
 import com.drdisagree.teledrive.presentation.transfers.AndroidTransferBubbleStore
 import com.drdisagree.teledrive.presentation.transfers.TransferWidgetOverlay
@@ -335,10 +337,12 @@ fun ProvidePlatformActions(
     }
 
     val transferBubbleStore = koinInject<AndroidTransferBubbleStore>()
+    val fastUploadController = koinInject<FastUploadController>()
 
     CompositionLocalProvider(
         LocalTransferBubblePreference provides transferBubbleStore,
         LocalDisplayRefreshRateController provides displayRefreshRateController,
+        LocalFastUploadController provides fastUploadController,
         LocalAppIcon provides appIcon,
         LocalStandardFolders provides standardFolders,
         LocalUrlOpener provides urlOpener,
