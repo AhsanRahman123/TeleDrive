@@ -1,21 +1,21 @@
 # Delivery gate vc284 — visible fast-upload engagement
 
-Build: vc284 visible fast-upload engagement, branch round/vc284-20261231, CI head 18ce09518 (schema v27 commit 7ffe4d52c after CI, no code change), on vc283 head 2facc00c7
+Build: vc284 visible fast-upload engagement plus guardian fix round D1 D2 D3, branch round/vc284-20261231, CI head 226bd092c run 52997079003, on vc283 head 2facc00c7
 Version / version code: 1.5.0-vc284 / 284
-Artifact file + hash: Pranto.Drive-vc284.APK, 53093705 bytes, sha256 fd2c8c105fa3c22d90475123cfa8405216a1546c97b2fa9957de54f607332390, CI 52989048548 Android job success head 18ce09518, signer 46648f405622ce2099aad5f7af2410a3ab8120f8915d6c59329a24bb8a78f8f0 same as vc283 verified apksigner, aapt2 versionCode 284 versionName 1.5.0-vc284 package com.drdisagree.teledrive.preview2, packaged libfastupload.so sha256 2ae5a411efb0a99c1025bfafbf1de22e066e9e7e6d0f3cac7e22b128bd02934c identical to committed jniLibs, nativeCheckPassword symbol present
+Artifact file + hash: Pranto.Drive-vc284.APK, 53323081 bytes, sha256 113e5cd4495ac9f7ae1078d168ba0365b10027bfe1a7d209f60483180ee79670, CI 52997079003 Android job success head 226bd092c, signer 46648f405622ce2099aad5f7af2410a3ab8120f8915d6c59329a24bb8a78f8f0 same as vc283 verified apksigner, aapt2 versionCode 284 versionName 1.5.0-vc284 package com.drdisagree.teledrive.preview2
 Known-good fallback kept untouched: vc283 and vc282 builds untouched, in-app TDLib upload path unchanged as fallback, toggle off or proxy on returns every upload to Normal
 Builder: Builder vc284 subagent (depth 2)
-Independent checker (must not be the builder): NOT DONE by builder — depth-2 subagent cannot spawn a checker child; parent must spawn fresh guardian on head 7ffe4d52c before Pranto installs, builder self-review found and fixed eager-enable engine replacement risk in b9d7f7a45
+Independent checker (must not be the builder): guardian FIX-THEN-DELIVER on head 0cef196eb found D1 engine reopen under lanes, D2 Unknown auth hiding 2FA prompt, D3 desktop Normal marker; this round fixes all three, parent re-checks head 226bd092c before Pranto installs
 
 ## 1. Control inventory — tap/click every visible thing
 
 | Screen / route | Control | Action tried | Expected result | Reverse path tried | Status | Evidence |
 |---|---|---|---|---|---|---|
-| Settings Advanced Android | Fast upload toggle off to on | Code path plus source test, no device tap | Eager second-login setup starts at once, state row shows Setting up then Ready or named failure | Toggle off, state refresh, uploads Normal fast-off | held-back | Vc284FastUploadSourceTest settingsStateEagerEnableAndPasswordPrompt pass in CI 52989048548, device tap owed |
+| Settings Advanced Android | Fast upload toggle off to on | Code path plus source test, no device tap | Eager second-login setup starts at once, state row shows Setting up then Ready or named failure | Toggle off, state refresh, uploads Normal fast-off | held-back | Vc284FastUploadSourceTest settingsStateEagerEnableAndPasswordPrompt pass in CI 52997079003, device tap owed |
 | Settings Advanced Android | Second login state row tap | Code path plus source test | Not set up or Failed tap retries setup, NeedsPassword tap opens password dialog, Enabling tap does nothing | Cancel dialog leaves prompt state | held-back | SettingsSectionScreen state row plus dialog in diff, device tap owed |
 | Settings Advanced Android | 2FA password dialog Confirm | Native SRP check code plus Rust compile | Wrong password keeps prompt with Wrong password note, right password binds Ready, password never stored or logged | Cancel keeps parked session | held-back | nativeCheckPassword symbol in packaged so, cargo test 8 of 8, device 2FA run owed |
 | Settings Advanced Android | Fast upload lanes slider 1 2 4 8 | Existing slider unchanged | Snaps to proof set, marker shows chosen lanes | Slider back to 1 | pass | FastUploadProofTest lanes snap pass in CI desktopTest |
-| Settings Advanced desktop | Fast upload rows | Capability flag false on desktop | Rows hidden, no dead control | n/a desktop unchanged | pass | supportsFastUploadProof Android-only, controller local null on desktop |
+| Settings Advanced desktop | Fast upload rows and transfer row marker | Capability flag false on desktop | Rows hidden and no Fast Normal marker on desktop transfer rows, desktop unchanged | n/a desktop unchanged | pass | supportsFastUploadProof Android-only, controller local null on desktop, guardian D3 transferRate gated on supportsFastUploadProof with source test in CI 52997079003 |
 | Upload large file fast ready | Row island notification marker | Route event plus persisted uploadRoute code | Fast upload with lane count on row, island, notification in every phase | Mid-flow fallback flips marker to Normal with plain reason | held-back | Vc284FastUploadSourceTest routeMarkerPersistedAndShownEverywhere pass, phone marker sighting owed |
 | Upload large file proxy or encryption on | Split decision marker | splitNormalReason unit tests | Normal upload proxy is on or encryption is on, never silent 4-part split | Proxy or encryption off, next upload re-decides | pass | FastUploadProofTest split decision names its blocker pass |
 | Upload already-split retry | Split decision marker | splitNormalReason unit test | Normal upload this file was already split into parts | Fresh pick of same file can fast-lane | pass | already-split case in split decision test |
@@ -41,10 +41,10 @@ Independent checker (must not be the builder): NOT DONE by builder — depth-2 s
 
 | Previously passed flow | Tried again on this build | Status | Evidence |
 |---|---|---|---|
-| vc283 fast-upload source guards | Android unit tests CI 52989048548 | pass | Vc283FastUploadSourceTest pass after version assertion update |
-| vc277 vc278 upload source guards | Android unit tests CI 52989048548 | pass | testDebugUnitTest success, failure-details step skipped |
+| vc283 fast-upload source guards | Android unit tests CI 52997079003 | pass | Vc283FastUploadSourceTest pass after version assertion update |
+| vc277 vc278 upload source guards | Android unit tests CI 52997079003 | pass | testDebugUnitTest success, failure-details step skipped |
 | Shared desktop tests incl FastUploadProofTest | CI desktopTest step | pass | Android job success, desktop failure-details skipped |
-| Room upgrade v10 to current | ReleaseUpgradeMigrationTest with MIGRATION_26_27 | pass | desktopTest success in CI 52989048548 |
+| Room upgrade v10 to current | ReleaseUpgradeMigrationTest with MIGRATION_26_27 | pass | desktopTest success in CI 52997079003 |
 | Rust engine tests | cargo test local | pass | 8 of 8 including claimed_part_requeues_on_lane_panic_drop |
 | Protected vc277 wins island sorting videos lyrics colour picker | Diff scope check | pass | No island dot drag Next Previous, sorting, scroll, homepage Videos, lyrics, colour picker files in vc284 diff; island change is stage-label text only |
 | Failing check before, same check after | check_vc284.py 14 wiring checks | pass | 0 of 14 on vc283 code, 14 of 14 after, hidden_files vc284-upload check_vc284.py |
@@ -57,7 +57,7 @@ Universal surface checked (each changed feature, shortcut, and control on every 
 Queue and blocking prompt checked (pending before and after resume, pause stops enqueueing and running work, force-close recovery, no prompt parks or silently cancels a started batch, or none with why): 2FA prompt parks only second-login setup, uploads fall back Normal needs-password and never block; parked flag persisted in session store across restart; queue behaviour unchanged
 Reference capture checked (reference screens, controls, gestures, scroll and wheel actions, and keyboard mapping captured before building and compared side by side, every user recording current and earlier searched with timestamps cited, nothing named missing or not shown without that search, or none with why): audit A-engagement-audit.md from Pranto vc283 videos is the reference; freeze pattern and invisible engagement are the faults fixed, no new reference app
 Batch transfer shape checked (whole nested count at start, active maximum, queued order, next starts on finish, no silent stall or dead resume, single large file continuous or mid-file wait named, or none with why): one fast upload at a time unchanged, setup stage named per QR attempt so stall watchdog sees life, 120 s setup deadline under 180 s watchdog
-App and cache size checked (total app plus cache and data against the user budget, in-app accounting agrees with the operating system total, or none with why): arm64 APK 53093705 bytes, libfastupload.so 2383096 bytes packaged identical sha to committed source
+App and cache size checked (total app plus cache and data against the user budget, in-app accounting agrees with the operating system total, or none with why): arm64 APK 53323081 bytes, libfastupload.so 2383096 bytes packaged identical sha to committed source
 Timed feature checked (sync against the real media clock on the proving file and source, background advance, mini and full player, or none with why): none, no timed feature in this round
 Locked ground and scope checked (confirmed-working and do-not-touch surfaces and platforms named before editing, only the named scope changed, locked flows re-proved unchanged on the same real file and flow, or none with why): island dot drag Next Previous notification tap, sorting scroll place memory, homepage Videos, lyrics, colour picker, TDLib fallback, honest speed, no rectangular tap box, light animation all untouched; diff is fast-upload engagement, marker surfaces, DB column, settings rows
 Interactive claim proof checked (each claimed point mapped to a gate row tapped in its live state, claimed count reconciles with passing rows, repeated gestures chain with instant feedback, animated transition shown, reference behaviour actually observed, or none with why): claims mapped to control rows, live taps held-back pending phone, unit and source tests named per row
@@ -76,17 +76,20 @@ Limits named at completion (known limits, delays, blockers, and untested parts n
 | Settings eager enable state password | Source wiring test | Toggle-on race waits for pref write | pass | settingsStateEagerEnableAndPasswordPrompt plus eager wait in manager |
 | Native 2FA check packaged | Packaged so symbol table | Wrong password code PASSWORD_HASH_INVALID named | pass | llvm-nm nativeCheckPassword in APK so, sha identical to committed |
 | Eager enable cannot kill running upload | Code guard b9d7f7a45 | Ready re-tap no-op, engine not replaced | held-back | Guard in ensureEnabled, device concurrent run owed |
+| Guardian D1 second concurrent large upload and toggle off on cannot reopen engine | EngineOpenTracker unit tests plus source guard | openEngine no-op when already open for bound session, wipe resets, serialized by engineMutex | pass | EngineOpenTrackerTest 3 tests and Vc284FastUploadSourceTest guardianD1D2D3 pass in CI 52997079003 Android job, device concurrent run still owed |
+| Guardian D2 Unknown auth with parked 2FA shows password prompt | Source guard on Unknown branch | needsPassword check returns NeedsPassword before session-unready failure | pass | guardianD1D2D3 source test pass in CI 52997079003, real 2FA device run still owed |
+| Guardian D3 desktop transfer rows unchanged | Source guard on transferRate | Marker only when supportsFastUploadProof, desktop rows carry no Normal fast-off text | pass | guardianD1D2D3 source test pass in CI 52997079003 |
 | Lane speed beats Normal stall | No account run yet | Same 128 MB lanes 4 then 8 vs notch, marker Fast | held-back | Phone decisive test in delivery statement |
 
 ## 5. Independent check
 
 - Checker read the diff and the filled rows above, then re-tried the highest risk rows without trusting the builder's summary.
-- Checker verdict: NOT RUN — builder is depth-2 and cannot spawn a checker child; parent must spawn fresh guardian on head 7ffe4d52c and re-try marker, eager enable, QR retry, 2FA park, migration rows before Pranto installs
-- Rows the checker changed from pass to fail/held-back: none yet, checker owed; builder self-review moved eager-enable concurrency to held-back and fixed engine replacement risk
+- Checker verdict: guardian FIX-THEN-DELIVER on head 0cef196eb, D1 D2 D3 fixed in 6ad16235f plus test fix 226bd092c, CI 52997079003 Android job success; parent re-checks the three fixes before Pranto installs
+- Rows the checker changed from pass to fail/held-back: D1 concurrent-upload engine reopen, D2 Unknown-auth 2FA prompt, D3 desktop marker; all three fixed and covered by EngineOpenTrackerTest plus guardianD1D2D3 source test
 
 ## 6. Delivery statement
 
-Working (with evidence): CI 52989048548 Android job success head 18ce09518 unit tests desktop tests APK assembly signer verify, emulator smoke 49 of 50 classes pass with only pdf-selection-geometry exit 1, same pre-existing failure recorded on vc283 baseline, held-back, Rust 8 of 8, failing check 0 of 14 before and 14 of 14 after, APK 53093705 bytes sha256 fd2c8c105fa3c22d90475123cfa8405216a1546c97b2fa9957de54f607332390 signer same as vc283, marker state QR-retry 2FA code plus tests in diff
+Working (with evidence): CI 52997079003 Android job success head 226bd092c unit tests desktop tests APK assembly signer verify, guardian D1 D2 D3 fixes with EngineOpenTrackerTest and guardianD1D2D3 source test, failing check 0 of 4 before and 4 of 4 after, APK 53323081 bytes sha256 113e5cd4495ac9f7ae1078d168ba0365b10027bfe1a7d209f60483180ee79670 signer same as vc283, marker state QR-retry 2FA code plus tests in diff, emulator smoke 49 of 50 classes pass with only pdf-selection-geometry exit 1, same pre-existing failure recorded on vc283 baseline and first vc284 CI, held-back, overall run conclusion failure from that smoke class only while Android job success
 Held back or hidden (user will not meet it broken): fast upload default off, desktop rows hidden, small and internal uploads Normal named, proxy and encryption Normal named, 2FA setup parks to prompt instead of wipe-loop
 Still only provable on the user's device (named plainly, no test list handed over unless the user asks for one): enable Fast upload in Settings Advanced and watch second login state reach Ready or named reason, then same 128 MB file lanes 4 then 8, marker must show Fast upload with lane count on row and island while notch speed is compared; if marker shows Normal, its plain reason is the answer
 Fallback if this build is bad: vc283 and vc282 untouched, toggle off or proxy on returns every upload to the existing TDLib path, raw session wipe on mismatch revoke logout
