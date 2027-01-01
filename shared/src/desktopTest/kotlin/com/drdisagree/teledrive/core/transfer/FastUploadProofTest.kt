@@ -228,6 +228,34 @@ class FastUploadProofTest {
     }
 
     @Test
+    fun `vc289 endpoint decline carries diagnostic counts`() {
+        val route = FastUploadProof.fallbackRouteCode(
+            "ERROR:NO_UPLOAD_ENDPOINT:diag=" +
+                "home5.this2.total40.homeopts0.thisopts8.main0." +
+                "media0.tcpo1.cdn0.secret0.badport0.host0.sess0." +
+                "auththis0"
+        )
+        assertTrue(route.startsWith("native-no-upload-endpoint["))
+        val label = FastUploadProof.routeLabel(
+            FastUploadProof.routeNormal(route)
+        )
+        assertEquals(
+            "Normal upload \u2014 no fast upload server was " +
+                "offered for this account (vc289 home DC 5, " +
+                "server DC 2, main 0 media 0 of 40 servers, " +
+                "session 0)",
+            label
+        )
+        assertEquals(
+            "Fast upload \u00b7 4 lanes \u00b7 16 in flight " +
+                "\u00b7 session server",
+            FastUploadProof.routeLabel(
+                FastUploadProof.routeFastLive(4, 4, 16, "session")
+            )
+        )
+    }
+
+    @Test
     fun `guardian fresh random id on identity mismatch`() {
         val stored = FastUploadProof.ResumeIdentity(
             sizeBytes = 100, mtimeMs = 5, fileName = "a.bin",

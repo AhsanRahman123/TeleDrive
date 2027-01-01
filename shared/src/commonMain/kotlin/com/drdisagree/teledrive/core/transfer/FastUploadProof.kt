@@ -153,7 +153,7 @@ object FastUploadProof {
         val windowPerConnection: Int = 0,
         val endpointCount: Int = 0,
         val laneStats: String = "",
-        // vc288 appended DONE field: "media" or "main", the
+        // vc288/vc289 appended DONE field: endpoint tier, the
         // endpoint tier the lanes actually used ("" on old).
         val endpointKind: String = ""
     )
@@ -315,7 +315,10 @@ object FastUploadProof {
         val inFlight = inFlightCap.coerceIn(1, alive * window)
         // vc288: ":main" / ":media" names the endpoint tier
         // the lanes really used; absent on older routes.
-        val kind = endpointKind.takeIf { it == "main" || it == "media" }
+        val kind = endpointKind.takeIf {
+            it == "main" || it == "media" || it == "thisdc" ||
+                it == "session" || it == "hostname"
+        }
         return "FAST:${alive}w${window}i$inFlight" +
             if (kind != null) ":$kind" else ""
     }
@@ -323,6 +326,26 @@ object FastUploadProof {
     fun routeNormal(code: String): String = "NORMAL:$code"
 
     /** Plain words for every decline code; never the raw code. */
+    fun routeReason(code: String): String {
+        // vc289: endpoint decline carries diagnostic counts so
+        // the marker itself distinguishes the build and shape:
+        // native-no-upload-endpoint[home5.this2.total40...]
+        if (code.startsWith("native-no-upload-endpoint[")) {
+            val diag = code.substringAfter("[")
+                .substringBefore("]")
+            fun field(name: String): String =
+                Regex("(?:^|\\.)$name(-?\\d+)")
+                    .find(diag)?.groupValues?.get(1) ?: "?"
+            return "no fast upload server was offered for " +
+                "this account (vc289 home DC ${field("home")}, " +
+                "server DC ${field("this")}, main " +
+                "${field("main")} media ${field("media")} of " +
+                "${field("total")} servers, session " +
+                "${field("sess")})"
+        }
+        return plainReason(code)
+    }
+
     fun plainReason(code: String): String = when (code) {
         "proxy", "proxy_on", "proxy-on" -> "proxy is on"
         "encryption" -> "encryption is on"
@@ -415,7 +438,15 @@ object FastUploadProof {
         val base = raw.replace(Regex("^PART_\\d+$"), "PART")
             .replace(Regex("_\\d+$"), "")
         if (base.isEmpty()) return "enable-failed"
-        return "native-" + base.lowercase().replace("_", "-")
+        val route = "native-" + base.lowercase().replace("_", "-")
+        if (base == "NO_UPLOAD_ENDPOINT") {
+            val diag = trimmed.substringAfter("diag=", "")
+                .takeWhile {
+                    it.isLetterOrDigit() || it == '.' || it == '-'
+                }
+            if (diag.isNotEmpty()) return "$route[$diag]"
+        }
+        return route
     }
 
     /** Marker text for row/island/notification, null = no marker. */
@@ -435,6 +466,9 @@ object FastUploadProof {
             val kindSuffix = when (body.substringAfter(":", "")) {
                 "main" -> " \u00b7 main server"
                 "media" -> " \u00b7 media server"
+                "thisdc" -> " \u00b7 server DC"
+                "session" -> " \u00b7 session server"
+                "hostname" -> " \u00b7 named server"
                 else -> ""
             }
             when {
@@ -447,7 +481,7 @@ object FastUploadProof {
         }
         route.startsWith("NORMAL:") ->
             "Normal upload \u2014 " +
-                plainReason(route.removePrefix("NORMAL:"))
+                routeReason(route.removePrefix("NORMAL:"))
         else -> null
     }
 

@@ -931,14 +931,79 @@ async fn upload_async(
         .iter()
         .map(|tl::enums::DcOption::Option(o)| o)
         .collect();
-    let (media_endpoints, endpoint_kind) =
-        select_upload_endpoints(&options, home_dc);
-    if media_endpoints.is_empty() {
-        return Err("ERROR:NO_UPLOAD_ENDPOINT".to_string());
-    }
-    let media_endpoint = media_endpoints[0];
-    let auth_key = session
+    // vc289: tier chain cannot come up empty while the main
+    // session itself is connected. Session dc_option(home)
+    // address + auth key is the proven main-pool pair;
+    // config.this_dc tier only with an auth key for that DC.
+    let this_dc = config.this_dc;
+    let session_home = session
         .dc_option(home_dc)
+        .map_err(|_| "ERROR:SESSION".to_string())?;
+    let session_addr = session_home.as_ref().and_then(|o| {
+        let addr = SocketAddr::V4(o.ipv4);
+        if o.ipv4.port() != 0 && !o.ipv4.ip().is_unspecified() {
+            Some(addr)
+        } else {
+            None
+        }
+    });
+    let auth_this_dc = this_dc != home_dc
+        && session
+            .dc_option(this_dc)
+            .map_err(|_| "ERROR:SESSION".to_string())?
+            .map(|o| o.auth_key.is_some())
+            .unwrap_or(false);
+    let mut selection = select_upload_endpoints_v2(
+        &options,
+        home_dc,
+        this_dc,
+        session_addr,
+        auth_this_dc,
+    );
+    if selection.endpoints.is_empty()
+        && !selection.hostname_candidates.is_empty()
+    {
+        // Last tier: hostname ip_address values, DNS-resolved
+        // inside the engagement budget.
+        for (host, port, dc) in selection.hostname_candidates.clone() {
+            let remaining = engagement_deadline
+                .saturating_duration_since(Instant::now());
+            if remaining < Duration::from_secs(3) {
+                break;
+            }
+            if let Ok(Ok(addrs)) = tokio::time::timeout(
+                remaining.min(Duration::from_secs(10)),
+                tokio::net::lookup_host((host.as_str(), port)),
+            )
+            .await
+            {
+                for addr in addrs {
+                    if !selection.endpoints.contains(&addr) {
+                        selection.endpoints.push(addr);
+                    }
+                }
+                if !selection.endpoints.is_empty() {
+                    selection.kind = EndpointKind::Hostname;
+                    selection.auth_dc = dc;
+                    break;
+                }
+            }
+        }
+    }
+    if selection.endpoints.is_empty() {
+        return Err(format!(
+            "ERROR:NO_UPLOAD_ENDPOINT:diag={}",
+            selection.diag.encode(home_dc, this_dc)
+        ));
+    }
+    let media_endpoints = selection.endpoints.clone();
+    let endpoint_kind = selection.kind;
+    let auth_dc = selection.auth_dc;
+    let media_endpoint = media_endpoints[0];
+    // Auth-key DC correctness: lanes connect to endpoints of
+    // auth_dc only, with that DC's own auth key.
+    let auth_key = session
+        .dc_option(auth_dc)
         .map_err(|_| "ERROR:SESSION".to_string())?
         .and_then(|o| o.auth_key)
         .ok_or_else(|| "ERROR:NO_AUTH_KEY".to_string())?;
@@ -1210,7 +1275,7 @@ async fn upload_async(
         .ok_or_else(|| "ERROR:SEND_MEDIA_NO_MESSAGE_ID".to_string())?;
     Ok(UploadOutcome {
         message_id,
-        dc_id: home_dc,
+        dc_id: auth_dc,
         media_endpoint: media_endpoint.to_string(),
         acked_bytes: acked_bytes.load(Ordering::SeqCst) as u64,
         elapsed_ms: started.elapsed().as_millis() as u64,
@@ -2380,11 +2445,14 @@ mod jni_bridge {
 }
 
 
-/// vc288 endpoint tier actually used by the lanes.
+/// vc288/vc289 endpoint tier actually used by the lanes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndpointKind {
     MediaOnly,
     Main,
+    ThisDc,
+    Session,
+    Hostname,
 }
 
 impl EndpointKind {
@@ -2392,54 +2460,225 @@ impl EndpointKind {
         match self {
             EndpointKind::MediaOnly => "media",
             EndpointKind::Main => "main",
+            EndpointKind::ThisDc => "thisdc",
+            EndpointKind::Session => "session",
+            EndpointKind::Hostname => "hostname",
         }
     }
 }
 
-/// vc288: choose upload endpoints for the home DC from
-/// help.getConfig options. Main endpoints first: official
-/// clients upload over regular endpoints (TDLib upload pool
-/// allow_media_only=false; Android upload is not a media
-/// connection type; media_only is a download preference and
-/// DC1/3/5 offer none — Pranto vc287 fail-closed on it).
-/// Media-only endpoints are a last-resort fallback only.
-/// tcpo-only, ipv6, cdn and secret (obfuscated) options are
-/// never usable lane endpoints. Deduped in config order so
-/// lane spread/rotation stays stable. Empty only when the
-/// config offers nothing usable at all.
-pub fn select_upload_endpoints(
+/// vc289 diagnostic counts for the decline marker: why
+/// selection came up empty, decisive in Pranto's next video
+/// (vc287/vc288 plain text was identical, no version shown).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EndpointDiag {
+    pub total: usize,
+    pub home_opts: usize,
+    pub this_opts: usize,
+    pub main_usable: usize,
+    pub media_usable: usize,
+    pub excl_tcpo: usize,
+    pub excl_cdn: usize,
+    pub excl_secret: usize,
+    pub excl_badport: usize,
+    pub hostname: usize,
+    pub session_addr: bool,
+    pub auth_this: bool,
+}
+
+impl EndpointDiag {
+    pub fn encode(&self, home_dc: i32, this_dc: i32) -> String {
+        format!(
+            "home{}.this{}.total{}.homeopts{}.thisopts{}.main{}.media{}.tcpo{}.cdn{}.secret{}.badport{}.host{}.sess{}.auththis{}",
+            home_dc,
+            this_dc,
+            self.total,
+            self.home_opts,
+            self.this_opts,
+            self.main_usable,
+            self.media_usable,
+            self.excl_tcpo,
+            self.excl_cdn,
+            self.excl_secret,
+            self.excl_badport,
+            self.hostname,
+            self.session_addr as u8,
+            self.auth_this as u8,
+        )
+    }
+}
+
+pub struct EndpointSelection {
+    pub endpoints: Vec<SocketAddr>,
+    pub kind: EndpointKind,
+    /// DC whose auth key the lanes must use; endpoints are
+    /// always that DC's (session tier: proven home pair).
+    pub auth_dc: i32,
+    pub diag: EndpointDiag,
+    pub hostname_candidates: Vec<(String, u16, i32)>,
+}
+
+fn parse_option_addr(o: &tl::types::DcOption) -> Option<SocketAddr> {
+    if let Ok(ip) = o.ip_address.parse::<Ipv4Addr>() {
+        Some(SocketAddr::V4(SocketAddrV4::new(ip, o.port as u16)))
+    } else if let Ok(ip) = o.ip_address.parse::<Ipv6Addr>() {
+        Some(SocketAddr::V6(SocketAddrV6::new(
+            ip,
+            o.port as u16,
+            0,
+            0,
+        )))
+    } else {
+        None
+    }
+}
+
+fn is_hostname(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 253
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && value.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// vc289 tier chain: config main home -> config media home ->
+/// config this_dc (only when session holds an auth key for
+/// that DC, so lanes never present the wrong DC's key) ->
+/// session dc_option(home) address (proven main-pool pair) ->
+/// hostname candidates for DNS. tcpo/cdn/secret/bad-port
+/// options are never usable plain lane endpoints; IPv6
+/// literals are parsed (vc288 excluded them). Deduped in
+/// config order. Empty only when every tier is empty, and
+/// then diag names the counts.
+pub fn select_upload_endpoints_v2(
     options: &[&tl::types::DcOption],
     home_dc: i32,
-) -> (Vec<SocketAddr>, EndpointKind) {
-    let usable = |o: &&tl::types::DcOption| {
-        o.id == home_dc
-            && !o.tcpo_only
-            && !o.ipv6
+    this_dc: i32,
+    session_addr: Option<SocketAddr>,
+    auth_this_dc: bool,
+) -> EndpointSelection {
+    let mut diag = EndpointDiag {
+        total: options.len(),
+        session_addr: session_addr.is_some(),
+        auth_this: auth_this_dc,
+        ..Default::default()
+    };
+    let flags_ok = |o: &tl::types::DcOption| {
+        !o.tcpo_only
             && !o.cdn
             && o.secret.is_none()
             && (1..=65535).contains(&o.port)
     };
-    for (kind, want_media) in
-        [(EndpointKind::Main, false), (EndpointKind::MediaOnly, true)]
-    {
-        let mut endpoints: Vec<SocketAddr> = Vec::new();
-        for option in options
-            .iter()
-            .filter(|o| usable(o) && o.media_only == want_media)
-        {
-            if let Ok(ip) = option.ip_address.parse::<Ipv4Addr>() {
-                let addr =
-                    SocketAddr::V4(SocketAddrV4::new(ip, option.port as u16));
-                if !endpoints.contains(&addr) {
-                    endpoints.push(addr);
+    for o in options {
+        if o.id == home_dc {
+            diag.home_opts += 1;
+        }
+        if o.id == this_dc {
+            diag.this_opts += 1;
+        }
+        if o.id == home_dc || o.id == this_dc {
+            if o.tcpo_only {
+                diag.excl_tcpo += 1;
+            }
+            if o.cdn {
+                diag.excl_cdn += 1;
+            }
+            if o.secret.is_some() {
+                diag.excl_secret += 1;
+            }
+            if !(1..=65535).contains(&o.port) {
+                diag.excl_badport += 1;
+            }
+            if flags_ok(o) && parse_option_addr(o).is_none() {
+                if is_hostname(&o.ip_address) {
+                    diag.hostname += 1;
+                }
+            }
+            if o.id == home_dc && flags_ok(o) {
+                if parse_option_addr(o).is_some() {
+                    if o.media_only {
+                        diag.media_usable += 1;
+                    } else {
+                        diag.main_usable += 1;
+                    }
                 }
             }
         }
-        if !endpoints.is_empty() {
-            return (endpoints, kind);
+    }
+    let tier = |dc: i32, want_media: bool| -> Vec<SocketAddr> {
+        let mut out: Vec<SocketAddr> = Vec::new();
+        for o in options
+            .iter()
+            .filter(|o| o.id == dc && o.media_only == want_media && flags_ok(o))
+        {
+            if let Some(addr) = parse_option_addr(o) {
+                if !out.contains(&addr) {
+                    out.push(addr);
+                }
+            }
+        }
+        out
+    };
+    let mut hostname_candidates: Vec<(String, u16, i32)> = Vec::new();
+    let mut host_dcs = vec![home_dc];
+    if this_dc != home_dc && auth_this_dc {
+        host_dcs.push(this_dc);
+    }
+    for dc in host_dcs {
+        for want_media in [false, true] {
+            for o in options.iter().filter(|o| {
+                o.id == dc && o.media_only == want_media && flags_ok(o)
+            }) {
+                if parse_option_addr(o).is_none()
+                    && is_hostname(&o.ip_address)
+                {
+                    let cand = (o.ip_address.clone(), o.port as u16, dc);
+                    if !hostname_candidates.contains(&cand) {
+                        hostname_candidates.push(cand);
+                    }
+                }
+            }
         }
     }
-    (Vec::new(), EndpointKind::Main)
+    let mut tiers: Vec<(Vec<SocketAddr>, EndpointKind, i32)> = vec![
+        (tier(home_dc, false), EndpointKind::Main, home_dc),
+        (tier(home_dc, true), EndpointKind::MediaOnly, home_dc),
+    ];
+    if this_dc != home_dc && auth_this_dc {
+        tiers.push((tier(this_dc, false), EndpointKind::ThisDc, this_dc));
+        tiers.push((tier(this_dc, true), EndpointKind::ThisDc, this_dc));
+    }
+    if let Some(addr) = session_addr {
+        tiers.push((vec![addr], EndpointKind::Session, home_dc));
+    }
+    for (endpoints, kind, auth_dc) in tiers {
+        if !endpoints.is_empty() {
+            return EndpointSelection {
+                endpoints,
+                kind,
+                auth_dc,
+                diag,
+                hostname_candidates,
+            };
+        }
+    }
+    EndpointSelection {
+        endpoints: Vec::new(),
+        kind: EndpointKind::Main,
+        auth_dc: home_dc,
+        diag,
+        hostname_candidates,
+    }
+}
+
+/// vc288 wrapper kept for its tests/callers.
+pub fn select_upload_endpoints(
+    options: &[&tl::types::DcOption],
+    home_dc: i32,
+) -> (Vec<SocketAddr>, EndpointKind) {
+    let sel = select_upload_endpoints_v2(options, home_dc, home_dc, None, false);
+    (sel.endpoints, sel.kind)
 }
 
 #[cfg(test)]
@@ -2491,7 +2730,11 @@ mod tests {
         assert_eq!(kind, EndpointKind::Main);
         assert_eq!(
             endpoints.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
-            vec!["91.108.56.100:443", "91.108.56.101:443"]
+            vec![
+                "91.108.56.100:443",
+                "91.108.56.101:443",
+                "[2001:db8::1]:443"
+            ]
         );
     }
 
@@ -2524,6 +2767,67 @@ mod tests {
         let refs: Vec<&tl::types::DcOption> = opts.iter().collect();
         let (endpoints, _) = select_upload_endpoints(&refs, 5);
         assert!(endpoints.is_empty());
+    }
+
+
+    #[test]
+    fn vc289_home_this_mismatch_uses_this_dc_only_with_auth() {
+        // Shape A: home 5, config this_dc 2, usable only id 2.
+        let opts = vec![dc_option(2, "149.154.167.51", false)];
+        let refs: Vec<&tl::types::DcOption> = opts.iter().collect();
+        // Without auth key for DC2: never present home key there.
+        let sel = select_upload_endpoints_v2(&refs, 5, 2, None, false);
+        assert!(sel.endpoints.is_empty());
+        assert_eq!(sel.diag.home_opts, 0);
+        assert_eq!(sel.diag.this_opts, 1);
+        // With DC2 auth key: this_dc tier, auth_dc=2.
+        let sel = select_upload_endpoints_v2(&refs, 5, 2, None, true);
+        assert_eq!(sel.kind, EndpointKind::ThisDc);
+        assert_eq!(sel.auth_dc, 2);
+        assert_eq!(sel.endpoints.len(), 1);
+    }
+
+    #[test]
+    fn vc289_all_home_excluded_falls_to_session_address() {
+        // Shape B: home options tcpo/cdn/secret only.
+        let mut tcpo = dc_option(5, "91.108.56.102", false);
+        tcpo.tcpo_only = true;
+        let mut cdn = dc_option(5, "91.108.56.103", false);
+        cdn.cdn = true;
+        let mut secret = dc_option(5, "91.108.56.104", false);
+        secret.secret = Some(vec![1]);
+        let opts = vec![tcpo, cdn, secret];
+        let refs: Vec<&tl::types::DcOption> = opts.iter().collect();
+        let session_addr: SocketAddr = "91.108.56.100:443".parse().unwrap();
+        let sel =
+            select_upload_endpoints_v2(&refs, 5, 5, Some(session_addr), false);
+        assert_eq!(sel.kind, EndpointKind::Session);
+        assert_eq!(sel.auth_dc, 5);
+        assert_eq!(sel.endpoints, vec![session_addr]);
+        assert_eq!(sel.diag.excl_tcpo, 1);
+        assert_eq!(sel.diag.excl_cdn, 1);
+        assert_eq!(sel.diag.excl_secret, 1);
+        assert!(sel.diag.encode(5, 5).contains("sess1"));
+    }
+
+    #[test]
+    fn vc289_hostname_and_ipv6_shapes() {
+        // Shape C: hostname ip_address -> DNS candidates, diag host1.
+        let opts = vec![dc_option(5, "dc5.example.invalid", false)];
+        let refs: Vec<&tl::types::DcOption> = opts.iter().collect();
+        let sel = select_upload_endpoints_v2(&refs, 5, 5, None, false);
+        assert!(sel.endpoints.is_empty());
+        assert_eq!(sel.hostname_candidates.len(), 1);
+        assert_eq!(sel.hostname_candidates[0].2, 5);
+        assert_eq!(sel.diag.hostname, 1);
+        // Shape D: IPv6-only home engages directly.
+        let mut v6 = dc_option(5, "2001:db8::9", false);
+        v6.ipv6 = true;
+        let opts = vec![v6];
+        let refs: Vec<&tl::types::DcOption> = opts.iter().collect();
+        let sel = select_upload_endpoints_v2(&refs, 5, 5, None, false);
+        assert_eq!(sel.kind, EndpointKind::Main);
+        assert_eq!(sel.endpoints[0].to_string(), "[2001:db8::9]:443");
     }
 
     #[test]

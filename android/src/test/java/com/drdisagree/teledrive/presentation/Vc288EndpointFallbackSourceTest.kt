@@ -44,7 +44,7 @@ class Vc288EndpointFallbackSourceTest {
         assertTrue(lib.contains("ERROR:NO_UPLOAD_ENDPOINT"))
         // Unusable options stay excluded in both tiers.
         assertTrue(lib.contains("!o.tcpo_only"))
-        assertTrue(lib.contains("!o.ipv6"))
+        assertTrue(lib.contains("Ipv6Addr")) // vc289: IPv6 parsed, not excluded
         assertTrue(lib.contains("!o.cdn"))
         assertTrue(lib.contains("o.secret.is_none()"))
     }
@@ -61,9 +61,9 @@ class Vc288EndpointFallbackSourceTest {
     }
 
     @Test
-    fun versionIsVc288() {
+    fun versionIsVc289() {
         val gradle = source("android/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 288"))
-        assertTrue(gradle.contains("1.5.0-vc288"))
+        assertTrue(gradle.contains("versionCode = 289"))
+        assertTrue(gradle.contains("1.5.0-vc289"))
     }
 }
