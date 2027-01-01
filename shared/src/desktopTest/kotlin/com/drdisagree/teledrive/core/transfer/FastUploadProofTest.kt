@@ -256,6 +256,45 @@ class FastUploadProofTest {
     }
 
     @Test
+    fun `vc290 pacing cap and waiting marker`() {
+        assertEquals(4, FastUploadProof.cappedLanes(8, false))
+        assertEquals(8, FastUploadProof.cappedLanes(8, true))
+        assertEquals(2, FastUploadProof.cappedLanes(2, false))
+        assertEquals(4, FastUploadProof.cappedLanes(4, false))
+        assertEquals(
+            "Fast upload \u00b7 4 lanes \u00b7 16 in flight " +
+                "\u00b7 main server \u00b7 capped from 8 " +
+                "(free account)",
+            FastUploadProof.routeLabel(
+                FastUploadProof.routeFastLive(
+                    4, 4, 16, "main", cappedFrom = 8
+                )
+            )
+        )
+        assertEquals(
+            "Fast upload \u00b7 4 lanes \u00b7 16 in flight " +
+                "\u00b7 main server \u00b7 capped from 8 " +
+                "(free account) \u00b7 1 lane waiting",
+            FastUploadProof.routeLabel(
+                FastUploadProof.routeFastLive(
+                    4, 4, 16, "main", cappedFrom = 8,
+                    waitingLanes = 1
+                )
+            )
+        )
+        // Premium 8 lanes: window 2, still 16 in flight, no cap note.
+        assertEquals(
+            "Fast upload \u00b7 8 lanes \u00b7 16 in flight " +
+                "\u00b7 main server",
+            FastUploadProof.routeLabel(
+                FastUploadProof.routeFastLive(
+                    8, 2, 16, "main", cappedFrom = 8
+                )
+            )
+        )
+    }
+
+    @Test
     fun `guardian fresh random id on identity mismatch`() {
         val stored = FastUploadProof.ResumeIdentity(
             sizeBytes = 100, mtimeMs = 5, fileName = "a.bin",

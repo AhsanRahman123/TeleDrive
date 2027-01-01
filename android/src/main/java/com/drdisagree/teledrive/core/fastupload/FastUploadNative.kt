@@ -22,7 +22,7 @@ object FastUploadNative {
     interface Progress {
         fun onAcked(ackedBytes: Long, totalBytes: Long, partIndex: Int, totalParts: Int)
         fun onResumeState(json: String)
-        fun onWait(seconds: Long, premium: Boolean)
+        fun onWait(seconds: Long, premium: Boolean, waitingLanes: Int, totalLanes: Int)
 
         /**
          * vc286: fired once after every lane socket connect+init
@@ -94,6 +94,7 @@ object FastUploadNative {
         mimeType: String,
         fileName: String,
         lanes: Int,
+        premium: Boolean,
         resumeJson: String,
         randomId: Long,
         mtimeMs: Long,

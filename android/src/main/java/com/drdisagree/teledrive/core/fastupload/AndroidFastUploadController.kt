@@ -67,6 +67,10 @@ class AndroidFastUploadController(
         },
         getDocument = { chatId, messageId ->
             telegramClient.getDocument(chatId, messageId)
+        },
+        isPremium = {
+            runCatching { telegramClient.getCurrentUser().isPremium }
+                .getOrDefault(false)
         }
     )
 

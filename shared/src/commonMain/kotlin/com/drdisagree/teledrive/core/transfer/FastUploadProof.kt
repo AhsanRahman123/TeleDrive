@@ -19,6 +19,16 @@ object FastUploadProof {
         if (lanes in LANE_CHOICES) lanes else 4
 
     /**
+     * vc290 official pacing: 4 upload connections free,
+     * 8 Premium, 16 parts in flight total. vc289 ran the
+     * user's 8-lane setting on a free account (32 in flight)
+     * and hit repeated FLOOD_WAIT whole-file freezes.
+     * Setting respected within the cap.
+     */
+    fun cappedLanes(requested: Int, isPremium: Boolean): Int =
+        sanitizeLanes(requested).coerceAtMost(if (isPremium) 8 else 4)
+
+    /**
      * Why fast upload must not run right now, or null when it may.
      * Every non-null reason is a hard disable: the upload falls back
      * to the untouched TDLib path, never a silent bypass.
@@ -308,7 +318,9 @@ object FastUploadProof {
         lanesAlive: Int,
         windowPerConnection: Int,
         inFlightCap: Int = lanesAlive * windowPerConnection,
-        endpointKind: String = ""
+        endpointKind: String = "",
+        cappedFrom: Int = 0,
+        waitingLanes: Int = 0
     ): String {
         val alive = lanesAlive.coerceAtLeast(1)
         val window = windowPerConnection.coerceAtLeast(1)
@@ -319,8 +331,15 @@ object FastUploadProof {
             it == "main" || it == "media" || it == "thisdc" ||
                 it == "session" || it == "hostname"
         }
+        // vc290 suffixes: ";cap8" = setting 8 capped by the
+        // free-account official limit; ";wait2" = 2 lanes in
+        // flood backoff while the rest keep sending.
+        val suffix = buildString {
+            if (cappedFrom > alive) append(";cap$cappedFrom")
+            if (waitingLanes > 0) append(";wait$waitingLanes")
+        }
         return "FAST:${alive}w${window}i$inFlight" +
-            if (kind != null) ":$kind" else ""
+            (if (kind != null) ":$kind" else "") + suffix
     }
 
     fun routeNormal(code: String): String = "NORMAL:$code"
@@ -463,7 +482,9 @@ object FastUploadProof {
             // persisted before it existed (lanes x window then).
             val inFlight = body.substringAfter("i", "")
                 .substringBefore(":").toIntOrNull()
-            val kindSuffix = when (body.substringAfter(":", "")) {
+            val kindSuffix = when (
+                body.substringAfter(":", "").substringBefore(";")
+            ) {
                 "main" -> " \u00b7 main server"
                 "media" -> " \u00b7 media server"
                 "thisdc" -> " \u00b7 server DC"
@@ -471,12 +492,24 @@ object FastUploadProof {
                 "hostname" -> " \u00b7 named server"
                 else -> ""
             }
+            val cappedFrom = Regex(";cap(\\d+)").find(body)
+                ?.groupValues?.get(1)?.toIntOrNull()
+            val waiting = Regex(";wait(\\d+)").find(body)
+                ?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val capSuffix = if (cappedFrom != null && lanes != null &&
+                cappedFrom > lanes
+            ) " \u00b7 capped from $cappedFrom (free account)" else ""
+            val waitSuffix = if (waiting > 0) {
+                " \u00b7 $waiting lane${if (waiting == 1) "" else "s"} waiting"
+            } else ""
             when {
                 lanes == null -> "Fast upload"
                 window == null || (window <= 1 && inFlight == null) ->
-                    "Fast upload \u00b7 $lanes lanes$kindSuffix"
+                    "Fast upload \u00b7 $lanes lanes$kindSuffix" +
+                        capSuffix + waitSuffix
                 else -> "Fast upload \u00b7 $lanes lanes \u00b7 " +
-                    "${inFlight ?: lanes * window} in flight$kindSuffix"
+                    "${inFlight ?: lanes * window} in flight" +
+                    kindSuffix + capSuffix + waitSuffix
             }
         }
         route.startsWith("NORMAL:") ->

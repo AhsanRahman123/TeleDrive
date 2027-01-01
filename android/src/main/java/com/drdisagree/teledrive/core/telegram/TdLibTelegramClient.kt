@@ -1404,7 +1404,11 @@ class TdLibTelegramClient(
                 currentUserId = {
                     runCatching { getCurrentUser().id }.getOrNull()
                 },
-                getDocument = { c, m -> getDocument(c, m) }
+                getDocument = { c, m -> getDocument(c, m) },
+                isPremium = {
+                    runCatching { getCurrentUser().isPremium }
+                        .getOrDefault(false)
+                }
             )
             // vc284: engagement named before bytes. Setup emits
             // ENABLING route + stage per QR attempt; the verdict

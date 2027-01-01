@@ -84,7 +84,10 @@ class FastUploadManager(
     class Host(
         val confirmQr: suspend (String) -> Boolean,
         val currentUserId: suspend () -> Long?,
-        val getDocument: suspend (Long, Long) -> RemoteDocument?
+        val getDocument: suspend (Long, Long) -> RemoteDocument?,
+        // vc290: official pacing cap needs the account tier.
+        // Unknown/false = free cap, never over-parallel.
+        val isPremium: suspend () -> Boolean = { false }
     )
 
     sealed interface Result {
@@ -719,8 +722,13 @@ class FastUploadManager(
             if (prefsNow.proxyEnabled) {
                 throw FastUploadFallbackException("proxy-on")
             }
-            val lanes = FastUploadProof.sanitizeLanes(
+            val requestedLanes = FastUploadProof.sanitizeLanes(
                 prefsNow.fastUploadLanes
+            )
+            val isPremium = runCatching { host.isPremium() }
+                .getOrDefault(false)
+            val lanes = FastUploadProof.cappedLanes(
+                requestedLanes, isPremium
             )
             val currentUserId = runCatching { host.currentUserId() }.getOrNull()
                 // Transient unknown account: fall back, no wipe.
@@ -773,7 +781,8 @@ class FastUploadManager(
             }
             SafeLog.w(
                 TAG,
-                "FAST_UPLOAD start lanes=$lanes bytes=${file.length()} " +
+                "FAST_UPLOAD start lanes=$lanes requested=$requestedLanes " +
+                    "premium=$isPremium bytes=${file.length()} " +
                     "resume=${resumeJson.isNotEmpty()}"
             )
             trySend(TelegramUploadEvent.Waiting(UploadWaitReason.Connecting))
@@ -781,6 +790,8 @@ class FastUploadManager(
             val relay = launch {
                 for (event in progressChannel) trySend(event)
             }
+            var liveRoute: Triple<Int, Int, Int>? = null
+            var liveKind = ""
             val callback = object : FastUploadNative.Progress {
                 override fun onAcked(
                     ackedBytes: Long,
@@ -822,28 +833,57 @@ class FastUploadManager(
                             "inFlight=$inFlightCap " +
                             "endpointKind=$endpointKind"
                     )
+                    liveRoute = Triple(lanesAlive, windowPerConnection, inFlightCap)
+                    liveKind = endpointKind
                     progressChannel.trySend(
                         TelegramUploadEvent.Route(
                             FastUploadProof.routeFastLive(
                                 lanesAlive,
                                 windowPerConnection,
                                 inFlightCap,
-                                endpointKind
+                                endpointKind,
+                                cappedFrom = requestedLanes
                             )
                         )
                     )
                 }
 
-                override fun onWait(seconds: Long, premium: Boolean) {
+                override fun onWait(
+                    seconds: Long,
+                    premium: Boolean,
+                    waitingLanes: Int,
+                    totalLanes: Int
+                ) {
                     SafeLog.w(
                         TAG,
-                        "FAST_UPLOAD flood wait seconds=$seconds premium=$premium"
+                        "FAST_UPLOAD flood wait seconds=$seconds " +
+                            "premium=$premium waiting=$waitingLanes/$totalLanes"
                     )
-                    progressChannel.trySend(
-                        TelegramUploadEvent.Waiting(
-                            UploadWaitReason.FloodWait(seconds)
+                    // vc290: one lane in flood backoff is not a
+                    // whole-file wait while other lanes send.
+                    // Only when every lane waits does the row
+                    // show the flood-wait state; otherwise the
+                    // marker names the waiting lane count.
+                    liveRoute?.let { (alive, window, cap) ->
+                        progressChannel.trySend(
+                            TelegramUploadEvent.Route(
+                                FastUploadProof.routeFastLive(
+                                    alive, window, cap, liveKind,
+                                    cappedFrom = requestedLanes,
+                                    waitingLanes = waitingLanes
+                                )
+                            )
                         )
-                    )
+                    }
+                    if (seconds > 0 && totalLanes > 0 &&
+                        waitingLanes >= totalLanes
+                    ) {
+                        progressChannel.trySend(
+                            TelegramUploadEvent.Waiting(
+                                UploadWaitReason.FloodWait(seconds)
+                            )
+                        )
+                    }
                 }
             }
             val outcome = try {
@@ -856,6 +896,7 @@ class FastUploadManager(
                         mimeType,
                         fileName,
                         lanes,
+                        isPremium,
                         resumeJson,
                         identity.randomId,
                         identity.mtimeMs,

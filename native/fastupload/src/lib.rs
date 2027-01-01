@@ -54,6 +54,25 @@ pub const PART_SIZE: usize = 512 * 1024;
 /// lane held exactly 1 unacked part (grammers invoke awaited the
 /// ack), capping throughput at lanes*512KiB/ack-cycle.
 pub const WINDOW_PER_CONNECTION: usize = 4;
+/// vc290 official pacing: total in-flight budget 16 parts
+/// (8 MiB), lanes 4 free / 8 Premium. vc289 ran 8 lanes x 4
+/// = 32 in flight on a free account and hit repeated
+/// FLOOD_WAIT whole-file freezes (~18.5MB bursts, 15-17s waits).
+pub const MAX_IN_FLIGHT: usize = 16;
+pub const MAX_LANES_FREE: usize = 4;
+pub const MAX_LANES_PREMIUM: usize = 8;
+
+/// (lanes, window per connection, in-flight cap) for a request.
+/// User setting respected within the official cap.
+pub fn pacing(requested: usize, premium: bool, remaining_parts: usize) -> (usize, usize, usize) {
+    let cap = if premium { MAX_LANES_PREMIUM } else { MAX_LANES_FREE };
+    let lanes = sanitize_lanes(requested as i32).min(cap).min(remaining_parts);
+    let window = if lanes == 0 { WINDOW_PER_CONNECTION } else {
+        (MAX_IN_FLIGHT / lanes).clamp(1, WINDOW_PER_CONNECTION)
+    };
+    let in_flight = (lanes * window).min(MAX_IN_FLIGHT).min(remaining_parts);
+    (lanes, window, in_flight)
+}
 pub const BIG_FILE_THRESHOLD: u64 = 10 * 1024 * 1024;
 const MAX_PART_ATTEMPTS: u32 = 12;
 const MAX_FLOOD_WAITS: u32 = 30;
@@ -465,7 +484,7 @@ pub fn resume_json(
 pub trait ProgressSink: Send + Sync {
     fn on_acked(&self, acked_bytes: u64, total_bytes: u64, part_index: usize, total_parts: usize);
     fn on_resume_state(&self, json: &str);
-    fn on_wait(&self, seconds: u64, premium: bool);
+    fn on_wait(&self, seconds: u64, premium: bool, waiting_lanes: usize, total_lanes: usize);
     /// vc286: fired once, after every lane socket connect+init
     /// attempt resolved and at least one lane is live. The FAST
     /// marker is emitted from here, never before sockets exist,
@@ -804,6 +823,7 @@ pub struct UploadRequest {
     pub mime_type: String,
     pub file_name: String,
     pub lanes: usize,
+    pub premium: bool,
     pub resume_json: String,
     pub random_id: i64,
     pub mtime_ms: i64,
@@ -1025,7 +1045,8 @@ async fn upload_async(
     // not total parts, so idle sockets never inflate the marker.
     let remaining_parts = queue.lock().unwrap().len();
     let requested_lanes = sanitize_lanes(request.lanes as i32);
-    let lanes = capped_lanes(requested_lanes, remaining_parts);
+    let (lanes, window_per_connection, in_flight) =
+        pacing(requested_lanes, request.premium, remaining_parts);
     let first_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let lane_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let fatal = Arc::new(AtomicBool::new(false));
@@ -1140,18 +1161,23 @@ async fn upload_async(
         sink.on_lanes_live(
             live_lanes.len(),
             requested_lanes,
-            WINDOW_PER_CONNECTION,
-            in_flight_cap(live_lanes.len(), remaining_parts),
+            window_per_connection,
+            in_flight.min(live_lanes.len() * window_per_connection),
             endpoint_kind.as_str(),
         );
     }
 
+    let waiting_lanes = Arc::new(AtomicUsize::new(0));
+    let total_live_lanes = live_lanes.len();
     let mut lane_tasks = Vec::new();
     for (lane, sender, stats) in live_lanes {
         let ctx = LaneCtx {
             acked: Arc::clone(&acked),
             acked_bytes: Arc::clone(&acked_bytes),
             flood_waits: Arc::clone(&flood_waits),
+            waiting_lanes: Arc::clone(&waiting_lanes),
+            total_lanes: total_live_lanes,
+            window: window_per_connection,
             queue: Arc::clone(&queue),
             first_error: Arc::clone(&first_error),
             lane_error: Arc::clone(&lane_error),
@@ -1280,7 +1306,7 @@ async fn upload_async(
         acked_bytes: acked_bytes.load(Ordering::SeqCst) as u64,
         elapsed_ms: started.elapsed().as_millis() as u64,
         lanes_used: lanes_acked,
-        window_per_connection: WINDOW_PER_CONNECTION,
+        window_per_connection,
         endpoint_count: media_endpoints.len(),
         endpoint_kind: endpoint_kind.as_str(),
         lane_stats,
@@ -1358,6 +1384,9 @@ struct LaneCtx {
     acked: Arc<Mutex<Vec<bool>>>,
     acked_bytes: Arc<AtomicI64>,
     flood_waits: Arc<AtomicUsize>,
+    waiting_lanes: Arc<AtomicUsize>,
+    total_lanes: usize,
+    window: usize,
     queue: Arc<Mutex<VecDeque<usize>>>,
     first_error: Arc<Mutex<Option<String>>>,
     lane_error: Arc<Mutex<Option<String>>>,
@@ -1419,6 +1448,11 @@ async fn run_lane(
     };
     let mut inflight: Vec<Inflight> = Vec::new();
     let mut delayed: Vec<Inflight> = Vec::new();
+    // vc290: flood pauses THIS lane only. While paused it
+    // claims no fresh parts (vc289 refilled straight into the
+    // same flood); other lanes keep sending.
+    let mut flood_pause_until: Option<Instant> = None;
+    let mut counted_waiting = false;
     let mut endpoint_cursor = lane % ctx.endpoints.len().max(1);
 
     'lane: loop {
@@ -1434,7 +1468,7 @@ async fn run_lane(
         // elapsed first, then fresh claims from the queue.
         let now = Instant::now();
         let mut d = 0;
-        while d < delayed.len() && inflight.len() < WINDOW_PER_CONNECTION {
+        while d < delayed.len() && inflight.len() < ctx.window {
             if delayed[d].retry_at.map(|t| t <= now).unwrap_or(true) {
                 let mut part = delayed.remove(d);
                 part.retry_at = None;
@@ -1444,7 +1478,13 @@ async fn run_lane(
                 d += 1;
             }
         }
-        while inflight.len() < WINDOW_PER_CONNECTION {
+        let lane_paused = flood_pause_until.map(|t| t > now).unwrap_or(false);
+        if !lane_paused && counted_waiting {
+            counted_waiting = false;
+            let left = ctx.waiting_lanes.fetch_sub(1, Ordering::SeqCst) - 1;
+            ctx.sink.on_wait(0, false, left, ctx.total_lanes);
+        }
+        while !lane_paused && inflight.len() < ctx.window {
             let index = match ctx.queue.lock().unwrap().pop_front() {
                 Some(i) => i,
                 None => break,
@@ -1595,14 +1635,25 @@ async fn run_lane(
                             );
                             break 'lane;
                         }
-                        ctx.sink.on_wait(seconds, premium);
-                        // Flood requeue: park THIS part delayed
-                        // (freeing its window slot), the lane
-                        // refills with other parts meanwhile.
-                        let mut part = inflight.remove(i);
-                        part.retry_at = Some(
-                            Instant::now() + Duration::from_secs(seconds),
+                        // vc290 per-lane backoff: pause this lane
+                        // for the exact wait plus a small lane
+                        // stagger so lanes do not all retry in
+                        // the same second and re-flood together.
+                        let pause = Duration::from_secs(seconds)
+                            + Duration::from_millis(250 * lane as u64);
+                        flood_pause_until = Some(Instant::now() + pause);
+                        if !counted_waiting {
+                            counted_waiting = true;
+                            ctx.waiting_lanes.fetch_add(1, Ordering::SeqCst);
+                        }
+                        ctx.sink.on_wait(
+                            seconds,
+                            premium,
+                            ctx.waiting_lanes.load(Ordering::SeqCst),
+                            ctx.total_lanes,
                         );
+                        let mut part = inflight.remove(i);
+                        part.retry_at = Some(Instant::now() + pause);
                         delayed.push(part);
                         continue;
                     }
@@ -1700,6 +1751,9 @@ async fn run_lane(
     }
     // Dropping inflight requeues every unacked claimed part via
     // ClaimedPart::drop for surviving lanes.
+    if counted_waiting {
+        ctx.waiting_lanes.fetch_sub(1, Ordering::SeqCst);
+    }
     drop(inflight);
     drop(delayed);
     stats
@@ -2247,11 +2301,16 @@ mod jni_bridge {
                 }
             }
         }
-        fn on_wait(&self, seconds: u64, premium: bool) {
+        fn on_wait(&self, seconds: u64, premium: bool, waiting_lanes: usize, total_lanes: usize) {
             self.call(
                 "onWait",
-                "(JZ)V",
-                &[JValue::Long(seconds as i64), JValue::Bool(premium as u8)],
+                "(JZII)V",
+                &[
+                    JValue::Long(seconds as i64),
+                    JValue::Bool(premium as u8),
+                    JValue::Int(waiting_lanes as i32),
+                    JValue::Int(total_lanes as i32),
+                ],
             );
         }
     }
@@ -2261,7 +2320,7 @@ mod jni_bridge {
         env: JNIEnv,
         _class: JClass,
     ) -> jni::sys::jstring {
-        env.new_string("fastupload-0.2.0 grammers-0.12+enqueue lanes=1,2,4,8 window=4 main-endpoints-media-last-resort")
+        env.new_string("fastupload-0.3.0 grammers-0.12+enqueue pacing=4free-8premium-16inflight flood-per-lane")
             .map(|s| s.into_raw())
             .unwrap_or(std::ptr::null_mut())
     }
@@ -2392,6 +2451,7 @@ mod jni_bridge {
         mime_type: JString,
         file_name: JString,
         lanes: jint,
+        premium: jni::sys::jboolean,
         resume_json: JString,
         random_id: jlong,
         mtime_ms: jlong,
@@ -2419,6 +2479,7 @@ mod jni_bridge {
             mime_type: to_string(&mut env, &mime_type),
             file_name: to_string(&mut env, &file_name),
             lanes: sanitize_lanes(lanes),
+            premium: premium != 0,
             resume_json: to_string(&mut env, &resume_json),
             random_id,
             mtime_ms,
@@ -2955,6 +3016,19 @@ mod tests {
         assert_eq!(base64url_nopad(b"fo"), "Zm8");
         assert_eq!(base64url_nopad(b"foo"), "Zm9v");
         assert_eq!(base64url_nopad(&[0xfb, 0xff]), "-_8");
+    }
+
+    #[test]
+    #[test]
+    fn pacing_caps_free_and_premium() {
+        // vc289 shape: 8 requested free -> 4 lanes, 16 in flight.
+        assert_eq!(pacing(8, false, 251), (4, 4, 16));
+        assert_eq!(pacing(8, true, 251), (8, 2, 16));
+        assert_eq!(pacing(4, false, 251), (4, 4, 16));
+        assert_eq!(pacing(2, false, 251), (2, 4, 8));
+        assert_eq!(pacing(1, false, 251), (1, 4, 4));
+        assert_eq!(pacing(8, false, 2), (2, 4, 2));
+        assert_eq!(pacing(8, true, 0).0, 0);
     }
 
     #[test]
