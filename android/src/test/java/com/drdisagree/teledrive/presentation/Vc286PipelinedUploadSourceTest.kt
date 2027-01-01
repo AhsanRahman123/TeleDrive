@@ -104,12 +104,12 @@ class Vc286PipelinedUploadSourceTest {
         // Lanes cap by parts remaining (resume-aware), not
         // total parts; marker in-flight caps the same way.
         assertTrue(
-            lib.contains("capped_lanes(requested_lanes, remaining_parts)")
+            lib.contains("pacing(requested_lanes, request.premium, remaining_parts)")
         )
         assertFalse(lib.contains(".min(total_parts.max(1))"))
         assertTrue(
             lib.contains(
-                "in_flight_cap(live_lanes.len(), remaining_parts)"
+                "in_flight.min(live_lanes.len() * window_per_connection)"
             )
         )
         assertTrue(lib.contains("guardian_d2_lanes_capped_by_remaining_queue"))
