@@ -1950,7 +1950,7 @@ async fn resolve_peer(
         };
         for chat in &chats {
             if let tl::enums::Chat::Channel(channel) = chat {
-                if channel.id == bare {
+                if channel.id == bare && !channel.min {
                     if let Some(access_hash) = channel.access_hash {
                         if access_hash != 0 {
                             return Ok(tl::enums::InputPeer::Channel(
