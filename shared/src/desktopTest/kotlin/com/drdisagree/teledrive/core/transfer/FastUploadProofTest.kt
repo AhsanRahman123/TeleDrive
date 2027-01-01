@@ -199,6 +199,35 @@ class FastUploadProofTest {
     }
 
     @Test
+    fun `vc288 DONE and marker name endpoint kind`() {
+        val done = FastUploadProof.parseDone(
+            "DONE|99|5|91.108.56.100:443|134217728|24000|4|0|4|2|" +
+                "lane0:ack=64|main"
+        )
+        assertEquals("main", done?.endpointKind)
+        assertEquals(2, done?.endpointCount)
+        assertEquals(
+            "Fast upload \u00b7 4 lanes \u00b7 16 in flight " +
+                "\u00b7 main server",
+            FastUploadProof.routeLabel(
+                FastUploadProof.routeFastLive(4, 4, 16, "main")
+            )
+        )
+        assertEquals(
+            "Fast upload \u00b7 4 lanes \u00b7 16 in flight " +
+                "\u00b7 media server",
+            FastUploadProof.routeLabel(
+                FastUploadProof.routeFastLive(4, 4, 16, "media")
+            )
+        )
+        // Unknown kind never renders; old routes unchanged.
+        assertEquals(
+            "FAST:4w4i16",
+            FastUploadProof.routeFastLive(4, 4, 16, "bogus")
+        )
+    }
+
+    @Test
     fun `guardian fresh random id on identity mismatch`() {
         val stored = FastUploadProof.ResumeIdentity(
             sizeBytes = 100, mtimeMs = 5, fileName = "a.bin",
@@ -405,7 +434,7 @@ class UploadEvidenceVc283Test {
         )
         for (outcome in listOf(
             "ERROR:CHANNEL_NOT_FOUND",
-            "ERROR:NO_MEDIA_ONLY_ENDPOINT",
+            "ERROR:NO_UPLOAD_ENDPOINT",
             "ERROR:NO_AUTH_KEY",
             "ERROR:LANE_CONNECT:io",
             "ERROR:GET_DIALOGS:FLOOD_WAIT_5",

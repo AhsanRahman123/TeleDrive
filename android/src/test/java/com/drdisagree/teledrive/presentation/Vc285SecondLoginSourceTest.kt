@@ -108,7 +108,7 @@ class Vc285SecondLoginSourceTest {
     @Test
     fun versionIsVc287() {
         val gradle = source("android/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 287"))
-        assertTrue(gradle.contains("1.5.0-vc287"))
+        assertTrue(gradle.contains("versionCode = 288"))
+        assertTrue(gradle.contains("1.5.0-vc288"))
     }
 }

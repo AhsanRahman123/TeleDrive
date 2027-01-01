@@ -64,7 +64,7 @@ class Vc287FastLaneEngagementSourceTest {
     fun everyNativeDeclineHasPlainWords() {
         for (code in listOf(
             "native-channel-not-found",
-            "native-no-media-only-endpoint",
+            "native-no-upload-endpoint",
             "native-no-auth-key",
             "native-lane-connect",
             "native-lane-init",
@@ -109,9 +109,9 @@ class Vc287FastLaneEngagementSourceTest {
     }
 
     @Test
-    fun versionIsVc287() {
+    fun versionIsVc288() {
         val gradle = source("android/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 287"))
-        assertTrue(gradle.contains("1.5.0-vc287"))
+        assertTrue(gradle.contains("versionCode = 288"))
+        assertTrue(gradle.contains("1.5.0-vc288"))
     }
 }

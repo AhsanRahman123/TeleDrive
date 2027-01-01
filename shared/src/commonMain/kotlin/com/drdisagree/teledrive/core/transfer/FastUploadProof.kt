@@ -152,7 +152,10 @@ object FastUploadProof {
         // config offered, per-lane ack/latency/reconnect stats.
         val windowPerConnection: Int = 0,
         val endpointCount: Int = 0,
-        val laneStats: String = ""
+        val laneStats: String = "",
+        // vc288 appended DONE field: "media" or "main", the
+        // endpoint tier the lanes actually used ("" on old).
+        val endpointKind: String = ""
     )
 
     /**
@@ -162,7 +165,7 @@ object FastUploadProof {
     fun parseDone(outcome: String): DoneOutcome? {
         if (!outcome.startsWith("DONE|")) return null
         val f = outcome.removePrefix("DONE|").split("|")
-        if (f.size != 7 && f.size != 10) return null
+        if (f.size != 7 && f.size != 10 && f.size != 11) return null
         return DoneOutcome(
             rawMessageId = f[0].toLongOrNull() ?: return null,
             dcId = f[1].toIntOrNull() ?: return null,
@@ -172,17 +175,18 @@ object FastUploadProof {
             elapsedMs = f[4].toLongOrNull() ?: return null,
             lanes = f[5].toIntOrNull() ?: return null,
             floodWaits = f[6].toIntOrNull() ?: return null,
-            windowPerConnection = if (f.size == 10) {
+            windowPerConnection = if (f.size >= 10) {
                 f[7].toIntOrNull() ?: return null
             } else {
                 0
             },
-            endpointCount = if (f.size == 10) {
+            endpointCount = if (f.size >= 10) {
                 f[8].toIntOrNull() ?: return null
             } else {
                 0
             },
-            laneStats = if (f.size == 10) f[9] else ""
+            laneStats = if (f.size >= 10) f[9] else "",
+            endpointKind = if (f.size == 11) f[10] else ""
         )
     }
 
@@ -303,12 +307,17 @@ object FastUploadProof {
     fun routeFastLive(
         lanesAlive: Int,
         windowPerConnection: Int,
-        inFlightCap: Int = lanesAlive * windowPerConnection
+        inFlightCap: Int = lanesAlive * windowPerConnection,
+        endpointKind: String = ""
     ): String {
         val alive = lanesAlive.coerceAtLeast(1)
         val window = windowPerConnection.coerceAtLeast(1)
         val inFlight = inFlightCap.coerceIn(1, alive * window)
-        return "FAST:${alive}w${window}i$inFlight"
+        // vc288: ":main" / ":media" names the endpoint tier
+        // the lanes really used; absent on older routes.
+        val kind = endpointKind.takeIf { it == "main" || it == "media" }
+        return "FAST:${alive}w${window}i$inFlight" +
+            if (kind != null) ":$kind" else ""
     }
 
     fun routeNormal(code: String): String = "NORMAL:$code"
@@ -351,7 +360,8 @@ object FastUploadProof {
             "fast lane could not list chats to find the channel"
         "native-get-config", "native-get-config-timeout" ->
             "fast lane could not get Telegram server settings"
-        "native-no-media-only-endpoint" ->
+        "native-no-media-only-endpoint",
+        "native-no-upload-endpoint" ->
             "no fast upload server was offered for this account"
         "native-no-auth-key", "native-session",
         "native-bad-session-blob" ->
@@ -421,13 +431,18 @@ object FastUploadProof {
             // Guardian D2 in-flight ceiling; absent on routes
             // persisted before it existed (lanes x window then).
             val inFlight = body.substringAfter("i", "")
-                .toIntOrNull()
+                .substringBefore(":").toIntOrNull()
+            val kindSuffix = when (body.substringAfter(":", "")) {
+                "main" -> " \u00b7 main server"
+                "media" -> " \u00b7 media server"
+                else -> ""
+            }
             when {
                 lanes == null -> "Fast upload"
                 window == null || (window <= 1 && inFlight == null) ->
-                    "Fast upload \u00b7 $lanes lanes"
+                    "Fast upload \u00b7 $lanes lanes$kindSuffix"
                 else -> "Fast upload \u00b7 $lanes lanes \u00b7 " +
-                    "${inFlight ?: lanes * window} in flight"
+                    "${inFlight ?: lanes * window} in flight$kindSuffix"
             }
         }
         route.startsWith("NORMAL:") ->

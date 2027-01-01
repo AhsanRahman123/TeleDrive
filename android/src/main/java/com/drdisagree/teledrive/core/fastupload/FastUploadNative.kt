@@ -33,7 +33,8 @@ object FastUploadNative {
             lanesAlive: Int,
             lanesRequested: Int,
             windowPerConnection: Int,
-            inFlightCap: Int
+            inFlightCap: Int,
+            endpointKind: String
         )
     }
 
@@ -81,9 +82,10 @@ object FastUploadNative {
     external fun nativeCancelUpload()
 
     /**
-     * DONE|<messageId>|<dcId>|<mediaEndpoint>|<ackedBytes>|
+     * DONE|<messageId>|<dcId>|<endpoint>|<ackedBytes>|
      * <elapsedMs>|<lanesAcked>|<floodWaits>|<windowPerConnection>|
-     * <endpointCount>|<laneStats> (pipe-separated) | ERROR:<name>
+     * <endpointCount>|<laneStats>|<endpointKind media/main>
+     * (pipe-separated) | ERROR:<name>
      */
     external fun nativeUpload(
         path: String,

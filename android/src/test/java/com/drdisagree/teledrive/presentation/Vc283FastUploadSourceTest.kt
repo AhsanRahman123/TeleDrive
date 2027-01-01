@@ -71,7 +71,8 @@ class Vc283FastUploadSourceTest {
         val rust = source("native/fastupload/src/lib.rs")
         assertTrue(rust.contains("Pranto Drive Upload"))
         assertTrue(rust.contains("media_only"))
-        assertTrue(rust.contains("NO_MEDIA_ONLY_ENDPOINT"))
+        assertTrue(rust.contains("select_upload_endpoints"))
+        assertFalse(rust.contains("ERROR:NO_MEDIA_ONLY_ENDPOINT"))
         assertTrue(rust.contains("InvokeWithoutUpdates"))
         assertTrue(rust.contains("SaveBigFilePart"))
         assertTrue(rust.contains("ExportLoginToken"))
@@ -95,8 +96,8 @@ class Vc283FastUploadSourceTest {
     @Test
     fun version284() {
         val gradle = source("android/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 287"))
-        assertTrue(gradle.contains("1.5.0-vc287"))
+        assertTrue(gradle.contains("versionCode = 288"))
+        assertTrue(gradle.contains("1.5.0-vc288"))
     }
 
     @Test
@@ -111,7 +112,7 @@ class Vc283FastUploadSourceTest {
         assertTrue(manager.contains("reconcileMatches("))
         assertTrue(manager.contains("parseDone(outcome)"))
         // vc286 appended window/endpoints/laneStats fields.
-        assertTrue(rust.contains("\"DONE|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\""))
+        assertTrue(rust.contains("\"DONE|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\""))
         // 3 fresh random_id choice, 5 prefs recheck inside mutex.
         assertTrue(manager.contains("chooseIdentity("))
         val mutexAt = manager.indexOf("uploadMutex.withLock")

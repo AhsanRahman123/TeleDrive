@@ -13,12 +13,15 @@
 //!   and stored there encrypted with an Android Keystore key. This
 //!   crate never writes the session (or the key) to disk and never
 //!   logs it. `Debug` is never derived on session-bearing types.
-//! - Upload lanes are pinned to `media_only` DC endpoints from
+//! - Upload lanes prefer `media_only` DC endpoints from
 //!   `help.getConfig` for the account's home DC, one TCP connection
 //!   per lane, and run no RPC other than connection init and
-//!   `upload.saveFilePart` / `upload.saveBigFilePart`. If no
-//!   media-only endpoint exists the upload fails closed instead of
-//!   silently using a main endpoint and claiming media lanes.
+//!   `upload.saveFilePart` / `upload.saveBigFilePart`. vc288: when
+//!   the home DC offers no media-only endpoint (Pranto vc287 test:
+//!   NO_MEDIA_ONLY_ENDPOINT, Normal fallback), lanes use the home
+//!   DC main endpoints instead of failing closed, like official
+//!   clients opening upload connections; the endpoint kind is
+//!   named in the marker and DONE log, never claimed as media.
 //! - Progress counts server-acknowledged bytes only.
 //! - `FLOOD_WAIT_X` / `FLOOD_PREMIUM_WAIT_X` are honoured per part
 //!   and surfaced to the caller, never spun through.
@@ -471,6 +474,7 @@ pub trait ProgressSink: Send + Sync {
         _lanes_requested: usize,
         _window: usize,
         _in_flight_cap: usize,
+        _endpoint_kind: &str,
     ) {}
 }
 
@@ -815,6 +819,9 @@ pub struct UploadOutcome {
     pub flood_waits: u32,
     pub window_per_connection: usize,
     pub endpoint_count: usize,
+    /// vc288: "media" or "main" — which endpoint tier the lanes
+    /// actually used, logged in DONE, never overstated.
+    pub endpoint_kind: &'static str,
     /// Per-lane evidence: ack count, ack latency p50/p95 ms,
     /// reconnects, flood waits, connect ms, endpoint.
     pub lane_stats: String,
@@ -902,9 +909,12 @@ async fn upload_async(
         return Err("ERROR:CANCELLED".to_string());
     }
 
-    // Media-only endpoint for the home DC, from the raw session's own
-    // help.getConfig. Fail closed if none: never claim media lanes
-    // over a main endpoint.
+    // Upload endpoints for the home DC, from the raw session's own
+    // help.getConfig. vc288: media-only preferred; when the home
+    // DC offers none, main endpoints carry the lanes (official
+    // clients treat media-only as a preference, not a gate).
+    // Lane i starts on endpoints[i % len] (vc286 spread);
+    // reconnect rotates through the same tier.
     let home_dc = session.home_dc_id().map_err(|_| "ERROR:SESSION".to_string())?;
     let config = tokio::time::timeout(
         MAIN_RPC_TIMEOUT,
@@ -914,26 +924,15 @@ async fn upload_async(
     .map_err(|_| "ERROR:GET_CONFIG_TIMEOUT".to_string())?
     .map_err(|e| format!("ERROR:GET_CONFIG:{}", rpc_name(&e)))?;
     let tl::enums::Config::Config(config) = config;
-    // vc286 endpoint spread: every media-only endpoint the
-    // config offers for the home DC, deduped in config order.
-    // Lane i starts on media_endpoints[i % len] instead of all
-    // lanes sharing the first IP:port; reconnect rotates.
-    let mut media_endpoints: Vec<SocketAddr> = Vec::new();
-    for option in config
+    let options: Vec<&tl::types::DcOption> = config
         .dc_options
         .iter()
         .map(|tl::enums::DcOption::Option(o)| o)
-        .filter(|o| o.id == home_dc && o.media_only && !o.tcpo_only && !o.ipv6)
-    {
-        if let Ok(ip) = option.ip_address.parse::<Ipv4Addr>() {
-            let addr = SocketAddr::V4(SocketAddrV4::new(ip, option.port as u16));
-            if !media_endpoints.contains(&addr) {
-                media_endpoints.push(addr);
-            }
-        }
-    }
+        .collect();
+    let (media_endpoints, endpoint_kind) =
+        select_upload_endpoints(&options, home_dc);
     if media_endpoints.is_empty() {
-        return Err("ERROR:NO_MEDIA_ONLY_ENDPOINT".to_string());
+        return Err("ERROR:NO_UPLOAD_ENDPOINT".to_string());
     }
     let media_endpoint = media_endpoints[0];
     let auth_key = session
@@ -1076,6 +1075,7 @@ async fn upload_async(
             requested_lanes,
             WINDOW_PER_CONNECTION,
             in_flight_cap(live_lanes.len(), remaining_parts),
+            endpoint_kind.as_str(),
         );
     }
 
@@ -1215,6 +1215,7 @@ async fn upload_async(
         lanes_used: lanes_acked,
         window_per_connection: WINDOW_PER_CONNECTION,
         endpoint_count: media_endpoints.len(),
+        endpoint_kind: endpoint_kind.as_str(),
         lane_stats,
         flood_waits: flood_waits.load(Ordering::SeqCst) as u32,
     })
@@ -2157,17 +2158,27 @@ mod jni_bridge {
             requested: usize,
             window: usize,
             in_flight_cap: usize,
+            endpoint_kind: &str,
         ) {
-            self.call(
-                "onLanesLive",
-                "(IIII)V",
-                &[
-                    JValue::Int(alive as i32),
-                    JValue::Int(requested as i32),
-                    JValue::Int(window as i32),
-                    JValue::Int(in_flight_cap as i32),
-                ],
-            );
+            if let Ok(mut env) = self.vm.attach_current_thread() {
+                if let Ok(jstr) = env.new_string(endpoint_kind) {
+                    let _ = env.call_method(
+                        &self.callback,
+                        "onLanesLive",
+                        "(IIIILjava/lang/String;)V",
+                        &[
+                            JValue::Int(alive as i32),
+                            JValue::Int(requested as i32),
+                            JValue::Int(window as i32),
+                            JValue::Int(in_flight_cap as i32),
+                            JValue::Object(&JObject::from(jstr)),
+                        ],
+                    );
+                    if env.exception_check().unwrap_or(false) {
+                        let _ = env.exception_clear();
+                    }
+                }
+            }
         }
         fn on_wait(&self, seconds: u64, premium: bool) {
             self.call(
@@ -2183,7 +2194,7 @@ mod jni_bridge {
         env: JNIEnv,
         _class: JClass,
     ) -> jni::sys::jstring {
-        env.new_string("fastupload-0.2.0 grammers-0.12+enqueue lanes=1,2,4,8 window=4 media-only")
+        env.new_string("fastupload-0.2.0 grammers-0.12+enqueue lanes=1,2,4,8 window=4 media-preferred-main-fallback")
             .map(|s| s.into_raw())
             .unwrap_or(std::ptr::null_mut())
     }
@@ -2347,7 +2358,7 @@ mod jni_bridge {
         };
         let value = match engine.upload(request, sink) {
             Ok(outcome) => format!(
-                "DONE|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                "DONE|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                 outcome.message_id,
                 outcome.dc_id,
                 outcome.media_endpoint,
@@ -2357,7 +2368,8 @@ mod jni_bridge {
                 outcome.flood_waits,
                 outcome.window_per_connection,
                 outcome.endpoint_count,
-                outcome.lane_stats
+                outcome.lane_stats,
+                outcome.endpoint_kind
             ),
             Err(error) => error,
         };
@@ -2365,9 +2377,142 @@ mod jni_bridge {
     }
 }
 
+
+/// vc288 endpoint tier actually used by the lanes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndpointKind {
+    MediaOnly,
+    Main,
+}
+
+impl EndpointKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EndpointKind::MediaOnly => "media",
+            EndpointKind::Main => "main",
+        }
+    }
+}
+
+/// vc288: choose upload endpoints for the home DC from
+/// help.getConfig options. Media-only endpoints are preferred;
+/// when the home DC offers none (Pranto vc287: fail-closed
+/// NO_MEDIA_ONLY_ENDPOINT), the home DC main endpoints carry
+/// the lanes. tcpo-only, ipv6, cdn and secret (obfuscated)
+/// options are never usable lane endpoints. Deduped in config
+/// order so lane spread/rotation stays stable. Empty only
+/// when the config offers nothing usable at all.
+pub fn select_upload_endpoints(
+    options: &[&tl::types::DcOption],
+    home_dc: i32,
+) -> (Vec<SocketAddr>, EndpointKind) {
+    let usable = |o: &&tl::types::DcOption| {
+        o.id == home_dc
+            && !o.tcpo_only
+            && !o.ipv6
+            && !o.cdn
+            && o.secret.is_none()
+            && (1..=65535).contains(&o.port)
+    };
+    for (kind, want_media) in
+        [(EndpointKind::MediaOnly, true), (EndpointKind::Main, false)]
+    {
+        let mut endpoints: Vec<SocketAddr> = Vec::new();
+        for option in options
+            .iter()
+            .filter(|o| usable(o) && o.media_only == want_media)
+        {
+            if let Ok(ip) = option.ip_address.parse::<Ipv4Addr>() {
+                let addr =
+                    SocketAddr::V4(SocketAddrV4::new(ip, option.port as u16));
+                if !endpoints.contains(&addr) {
+                    endpoints.push(addr);
+                }
+            }
+        }
+        if !endpoints.is_empty() {
+            return (endpoints, kind);
+        }
+    }
+    (Vec::new(), EndpointKind::Main)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dc_option(
+        id: i32,
+        ip: &str,
+        media_only: bool,
+    ) -> tl::types::DcOption {
+        tl::types::DcOption {
+            ipv6: false,
+            media_only,
+            tcpo_only: false,
+            cdn: false,
+            r#static: false,
+            this_port_only: false,
+            id,
+            ip_address: ip.to_string(),
+            port: 443,
+            secret: None,
+        }
+    }
+
+    #[test]
+    fn vc288_no_media_only_falls_back_to_home_main_endpoints() {
+        // Pranto vc287 config shape: home DC 5, main only.
+        let mut tcpo = dc_option(5, "91.108.56.102", false);
+        tcpo.tcpo_only = true;
+        let mut v6 = dc_option(5, "2001:db8::1", false);
+        v6.ipv6 = true;
+        let mut cdn = dc_option(5, "91.108.56.103", false);
+        cdn.cdn = true;
+        let mut secret = dc_option(5, "91.108.56.104", false);
+        secret.secret = Some(vec![1, 2, 3]);
+        let opts = vec![
+            dc_option(5, "91.108.56.100", false),
+            dc_option(5, "91.108.56.101", false),
+            dc_option(5, "91.108.56.100", false), // duplicate
+            tcpo,
+            v6,
+            cdn,
+            secret,
+            dc_option(2, "149.154.167.51", true), // other DC media
+        ];
+        let refs: Vec<&tl::types::DcOption> = opts.iter().collect();
+        let (endpoints, kind) = select_upload_endpoints(&refs, 5);
+        assert_eq!(kind, EndpointKind::Main);
+        assert_eq!(
+            endpoints.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+            vec!["91.108.56.100:443", "91.108.56.101:443"]
+        );
+    }
+
+    #[test]
+    fn vc288_media_only_preferred_when_offered() {
+        let opts = vec![
+            dc_option(5, "91.108.56.100", false),
+            dc_option(5, "91.108.56.200", true),
+            dc_option(5, "91.108.56.201", true),
+        ];
+        let refs: Vec<&tl::types::DcOption> = opts.iter().collect();
+        let (endpoints, kind) = select_upload_endpoints(&refs, 5);
+        assert_eq!(kind, EndpointKind::MediaOnly);
+        assert_eq!(endpoints.len(), 2);
+        assert_eq!(endpoints[0].to_string(), "91.108.56.200:443");
+    }
+
+    #[test]
+    fn vc288_nothing_usable_selects_empty() {
+        let mut tcpo = dc_option(5, "91.108.56.102", true);
+        tcpo.tcpo_only = true;
+        let opts = vec![tcpo, dc_option(2, "149.154.167.51", false)];
+        let refs: Vec<&tl::types::DcOption> = opts.iter().collect();
+        let (endpoints, _) = select_upload_endpoints(&refs, 5);
+        assert!(endpoints.is_empty());
+    }
 
     #[test]
     fn claimed_part_requeues_on_lane_panic_drop() {

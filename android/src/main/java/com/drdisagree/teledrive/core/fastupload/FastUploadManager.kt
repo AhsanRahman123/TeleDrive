@@ -806,7 +806,8 @@ class FastUploadManager(
                     lanesAlive: Int,
                     lanesRequested: Int,
                     windowPerConnection: Int,
-                    inFlightCap: Int
+                    inFlightCap: Int,
+                    endpointKind: String
                 ) {
                     // vc286: marker only after sockets live,
                     // naming actual live lanes + the real
@@ -818,14 +819,16 @@ class FastUploadManager(
                         "FAST_UPLOAD lanes live alive=$lanesAlive " +
                             "requested=$lanesRequested " +
                             "window=$windowPerConnection " +
-                            "inFlight=$inFlightCap"
+                            "inFlight=$inFlightCap " +
+                            "endpointKind=$endpointKind"
                     )
                     progressChannel.trySend(
                         TelegramUploadEvent.Route(
                             FastUploadProof.routeFastLive(
                                 lanesAlive,
                                 windowPerConnection,
-                                inFlightCap
+                                inFlightCap,
+                                endpointKind
                             )
                         )
                     )
@@ -914,6 +917,7 @@ class FastUploadManager(
                     "lanesAcked=${done.lanes} floodWaits=${done.floodWaits} " +
                     "window=${done.windowPerConnection} " +
                     "endpoints=${done.endpointCount} " +
+                    "endpointKind=${done.endpointKind} " +
                     "laneStats=${done.laneStats}"
             )
             trySend(TelegramUploadEvent.Waiting(UploadWaitReason.Finishing))
