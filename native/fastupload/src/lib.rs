@@ -57,6 +57,11 @@ const MAX_FLOOD_WAITS: u32 = 30;
 /// TDLib fallback (which handles flood) runs; resume is saved.
 const MAX_FLOOD_WAIT_SECONDS: u64 = 180;
 const LANE_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// vc287 checker D1: whole engagement phase (resolve peer +
+/// getConfig + lane connect/init) must finish well inside the
+/// executor 180 s stall watchdog, or a decline becomes a
+/// failed upload instead of a Normal fallback.
+const ENGAGEMENT_BUDGET: Duration = Duration::from_secs(100);
 const LANE_PART_TIMEOUT: Duration = Duration::from_secs(60);
 /// Main-pool RPCs must never wedge the upload mutex or logout:
 /// every invoke on the main session is bounded (Watcher2 HIGH1).
@@ -885,7 +890,14 @@ async fn upload_async(
         return Err("ERROR:CANCELLED".to_string());
     }
     // Resolve the peer first: failing here costs no uploaded bytes.
-    let peer = resolve_peer(&client, request.tdlib_chat_id).await?;
+    let engagement_deadline = Instant::now() + ENGAGEMENT_BUDGET;
+    let peer = resolve_peer(
+        &client,
+        request.tdlib_chat_id,
+        &cancel,
+        engagement_deadline,
+    )
+    .await?;
     if cancel.load(Ordering::SeqCst) {
         return Err("ERROR:CANCELLED".to_string());
     }
@@ -969,6 +981,7 @@ async fn upload_async(
             // could kill every lane while a working endpoint
             // sat unused in the same config list.
             let endpoints = media_endpoints.clone();
+            let lane_cancel = Arc::clone(&cancel);
             let device_model = device_model.clone();
             let system_version = system_version.clone();
             let app_version = app_version.clone();
@@ -979,20 +992,36 @@ async fn upload_async(
                 let mut last_error: Option<String> = None;
                 let mut connected = None;
                 for attempt in 0..endpoints.len() {
+                    if lane_cancel.load(Ordering::SeqCst) {
+                        last_error =
+                            Some("ERROR:CANCELLED".to_string());
+                        break;
+                    }
+                    let remaining = engagement_deadline
+                        .saturating_duration_since(Instant::now());
+                    if remaining < Duration::from_secs(5) {
+                        last_error = Some(
+                            "ERROR:LANE_CONNECT_TIMEOUT".to_string(),
+                        );
+                        break;
+                    }
                     let endpoint =
                         endpoints[(lane + attempt) % endpoints.len()];
-                    match connect_lane(
+                    // D4: stats name the endpoint last tried,
+                    // matching the error recorded beside it.
+                    stats.endpoint = endpoint;
+                    match connect_lane_budget(
                         endpoint,
                         auth_key,
                         api_id,
                         &device_model,
                         &system_version,
                         &app_version,
+                        remaining.min(Duration::from_secs(40)),
                     )
                     .await
                     {
                         Ok(sender) => {
-                            stats.endpoint = endpoint;
                             connected = Some(sender);
                             break;
                         }
@@ -1649,8 +1678,33 @@ async fn connect_lane(
     system_version: &str,
     app_version: &str,
 ) -> Result<LaneSender, String> {
+    connect_lane_budget(
+        endpoint,
+        auth_key,
+        api_id,
+        device_model,
+        system_version,
+        app_version,
+        LANE_CONNECT_TIMEOUT * 2,
+    )
+    .await
+}
+
+/// Connect + init inside one total budget (checker D1):
+/// half for the socket, half for initConnection.
+#[allow(clippy::too_many_arguments)]
+async fn connect_lane_budget(
+    endpoint: SocketAddr,
+    auth_key: [u8; 256],
+    api_id: i32,
+    device_model: &str,
+    system_version: &str,
+    app_version: &str,
+    budget: Duration,
+) -> Result<LaneSender, String> {
+    let half = budget / 2;
     let mut sender = tokio::time::timeout(
-        LANE_CONNECT_TIMEOUT,
+        half,
         connect_with_auth(
             grammers_mtproto_transport(),
             ServerAddr::Tcp { address: endpoint },
@@ -1675,7 +1729,7 @@ async fn connect_lane(
             query: tl::functions::help::GetConfig {},
         },
     };
-    tokio::time::timeout(LANE_CONNECT_TIMEOUT, sender.invoke(&init))
+    tokio::time::timeout(half, sender.invoke(&init))
         .await
         .map_err(|_| "ERROR:LANE_INIT_TIMEOUT".to_string())?
         .map_err(|e| format!("ERROR:LANE_INIT:{}", rpc_name(&e)))?;
@@ -1741,6 +1795,8 @@ fn grammers_mtproto_transport() -> grammers_mtproto::transport::Full {
 async fn resolve_peer(
     client: &Client,
     tdlib_chat_id: i64,
+    cancel: &AtomicBool,
+    deadline: Instant,
 ) -> Result<tl::enums::InputPeer, String> {
     if tdlib_chat_id == 0 {
         return Ok(tl::enums::InputPeer::PeerSelf);
@@ -1761,7 +1817,9 @@ async fn resolve_peer(
     // page was unreachable and the upload fell back to Normal
     // with the cause masked.
     if let Ok(chats) = tokio::time::timeout(
-        MAIN_RPC_TIMEOUT,
+        MAIN_RPC_TIMEOUT.min(
+            deadline.saturating_duration_since(Instant::now()),
+        ),
         client.invoke(&tl::functions::channels::GetChannels {
             id: vec![tl::enums::InputChannel::Channel(
                 tl::types::InputChannel {
@@ -1780,7 +1838,9 @@ async fn resolve_peer(
             };
             for chat in &list {
                 if let tl::enums::Chat::Channel(channel) = chat {
-                    if channel.id == bare {
+                    // Checker D3: a min channel hash is not
+                    // valid for sendMedia; keep scanning.
+                    if channel.id == bare && !channel.min {
                         if let Some(access_hash) = channel.access_hash {
                             if access_hash != 0 {
                                 return Ok(tl::enums::InputPeer::Channel(
@@ -1798,7 +1858,18 @@ async fn resolve_peer(
     }
     let mut dialogs = client.iter_dialogs();
     for _ in 0..5000 {
-        let next = tokio::time::timeout(MAIN_RPC_TIMEOUT, dialogs.next())
+        if cancel.load(Ordering::SeqCst) {
+            return Err("ERROR:CANCELLED".to_string());
+        }
+        if Instant::now() >= deadline {
+            return Err("ERROR:GET_DIALOGS_TIMEOUT".to_string());
+        }
+        let next = tokio::time::timeout(
+            MAIN_RPC_TIMEOUT.min(
+                deadline.saturating_duration_since(Instant::now()),
+            ),
+            dialogs.next(),
+        )
             .await
             .map_err(|_| "ERROR:GET_DIALOGS_TIMEOUT".to_string())?
             .map_err(|e| format!("ERROR:GET_DIALOGS:{}", rpc_name(&e)))?;
@@ -1807,12 +1878,14 @@ async fn resolve_peer(
         };
         let found = match &dialog.peer {
             grammers_client::peer::Peer::Channel(channel)
-                if channel.raw.id == bare =>
+                if channel.raw.id == bare && !channel.raw.min =>
             {
                 channel.raw.access_hash
             }
             grammers_client::peer::Peer::Group(group) => match &group.raw {
-                tl::enums::Chat::Channel(channel) if channel.id == bare => {
+                tl::enums::Chat::Channel(channel)
+                    if channel.id == bare && !channel.min =>
+                {
                     channel.access_hash
                 }
                 _ => None,
@@ -1841,8 +1914,16 @@ async fn resolve_peer(
     let mut offset_peer = tl::enums::InputPeer::Empty;
     let mut exclude_pinned = false;
     for _page in 0..50 {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("ERROR:CANCELLED".to_string());
+        }
+        if Instant::now() >= deadline {
+            return Err("ERROR:GET_DIALOGS_TIMEOUT".to_string());
+        }
         let dialogs = tokio::time::timeout(
-            MAIN_RPC_TIMEOUT,
+            MAIN_RPC_TIMEOUT.min(
+                deadline.saturating_duration_since(Instant::now()),
+            ),
             client.invoke(&tl::functions::messages::GetDialogs {
                 exclude_pinned,
                 folder_id: Some(1),
@@ -1891,16 +1972,25 @@ async fn resolve_peer(
         else {
             break;
         };
-        if let Some(top) = messages.iter().find_map(|m| match m {
+        // Checker D2: message ids are per-peer, so match the
+        // top message by peer AND id; a service/empty top
+        // message cannot form a consistent offset triple, so
+        // stop paging instead of repeating pages.
+        let top = messages.iter().find_map(|m| match m {
             tl::enums::Message::Message(msg)
-                if msg.id == last.top_message =>
+                if msg.id == last.top_message
+                    && msg.peer_id == last.peer =>
             {
                 Some(msg)
             }
             _ => None,
-        }) {
-            offset_date = top.date;
-            offset_id = top.id;
+        });
+        match top {
+            Some(top) => {
+                offset_date = top.date;
+                offset_id = top.id;
+            }
+            None => break,
         }
         offset_peer = match &last.peer {
             tl::enums::Peer::Channel(peer) => {

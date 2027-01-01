@@ -96,6 +96,19 @@ class Vc287FastLaneEngagementSourceTest {
     }
 
     @Test
+    fun engagementBoundedInsideStallWatchdog() {
+        // Checker D1: resolve + connect finish well inside
+        // the 180 s executor stall watchdog, cancel checked.
+        assertTrue(lib.contains("ENGAGEMENT_BUDGET"))
+        assertTrue(lib.contains("engagement_deadline"))
+        assertTrue(lib.contains("connect_lane_budget"))
+        // Checker D2: archived offset matches peer and id.
+        assertTrue(lib.contains("msg.peer_id == last.peer"))
+        // Checker D3: min channel hash never accepted.
+        assertTrue(lib.contains("!channel.min"))
+    }
+
+    @Test
     fun versionIsVc287() {
         val gradle = source("android/build.gradle.kts")
         assertTrue(gradle.contains("versionCode = 287"))
