@@ -9,8 +9,9 @@ import org.junit.Test
  * vc288 wiring guards: Pranto's vc287 phone test read "no fast
  * upload server was offered for this account" — his home DC
  * offers no media-only endpoint and the native filter failed
- * closed. Media-only is now a preference: home main endpoints
- * carry the lanes, and the marker/DONE name the tier used.
+ * closed. Official clients upload over main endpoints
+ * (media-only is a download preference), so main endpoints
+ * carry the lanes and the marker/DONE name the tier used.
  */
 class Vc288EndpointFallbackSourceTest {
 
@@ -35,7 +36,7 @@ class Vc288EndpointFallbackSourceTest {
     )
 
     @Test
-    fun mediaPreferredMainFallbackNeverFailClosed() {
+    fun mainEndpointsFirstNeverFailClosedOnMediaOnly() {
         assertTrue(lib.contains("fn select_upload_endpoints"))
         assertTrue(lib.contains("EndpointKind::MediaOnly"))
         assertTrue(lib.contains("EndpointKind::Main"))

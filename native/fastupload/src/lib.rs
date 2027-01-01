@@ -13,15 +13,17 @@
 //!   and stored there encrypted with an Android Keystore key. This
 //!   crate never writes the session (or the key) to disk and never
 //!   logs it. `Debug` is never derived on session-bearing types.
-//! - Upload lanes prefer `media_only` DC endpoints from
-//!   `help.getConfig` for the account's home DC, one TCP connection
-//!   per lane, and run no RPC other than connection init and
-//!   `upload.saveFilePart` / `upload.saveBigFilePart`. vc288: when
-//!   the home DC offers no media-only endpoint (Pranto vc287 test:
-//!   NO_MEDIA_ONLY_ENDPOINT, Normal fallback), lanes use the home
-//!   DC main endpoints instead of failing closed, like official
-//!   clients opening upload connections; the endpoint kind is
-//!   named in the marker and DONE log, never claimed as media.
+//! - Upload lanes use the home DC main endpoints from
+//!   `help.getConfig`, one TCP connection per lane, running no
+//!   RPC other than connection init and `upload.saveFilePart` /
+//!   `upload.saveBigFilePart`. vc288 official-source check:
+//!   TDLib upload pool sets allow_media_only=false, Telegram
+//!   Android upload connections take regular addresses only,
+//!   Desktop upload shift is not a media cluster — media_only
+//!   is a download preference, and DC1/3/5 offer none (Pranto
+//!   vc287: fail-closed NO_MEDIA_ONLY_ENDPOINT). Media-only
+//!   endpoints remain only a last-resort fallback; the kind
+//!   used is named in the marker and DONE log.
 //! - Progress counts server-acknowledged bytes only.
 //! - `FLOOD_WAIT_X` / `FLOOD_PREMIUM_WAIT_X` are honoured per part
 //!   and surfaced to the caller, never spun through.
@@ -910,9 +912,9 @@ async fn upload_async(
     }
 
     // Upload endpoints for the home DC, from the raw session's own
-    // help.getConfig. vc288: media-only preferred; when the home
-    // DC offers none, main endpoints carry the lanes (official
-    // clients treat media-only as a preference, not a gate).
+    // help.getConfig. vc288: main endpoints first (official
+    // upload behaviour in TDLib/Android/Desktop source);
+    // media-only only if no main endpoint is offered.
     // Lane i starts on endpoints[i % len] (vc286 spread);
     // reconnect rotates through the same tier.
     let home_dc = session.home_dc_id().map_err(|_| "ERROR:SESSION".to_string())?;
@@ -2194,7 +2196,7 @@ mod jni_bridge {
         env: JNIEnv,
         _class: JClass,
     ) -> jni::sys::jstring {
-        env.new_string("fastupload-0.2.0 grammers-0.12+enqueue lanes=1,2,4,8 window=4 media-preferred-main-fallback")
+        env.new_string("fastupload-0.2.0 grammers-0.12+enqueue lanes=1,2,4,8 window=4 main-endpoints-media-last-resort")
             .map(|s| s.into_raw())
             .unwrap_or(std::ptr::null_mut())
     }
@@ -2395,13 +2397,16 @@ impl EndpointKind {
 }
 
 /// vc288: choose upload endpoints for the home DC from
-/// help.getConfig options. Media-only endpoints are preferred;
-/// when the home DC offers none (Pranto vc287: fail-closed
-/// NO_MEDIA_ONLY_ENDPOINT), the home DC main endpoints carry
-/// the lanes. tcpo-only, ipv6, cdn and secret (obfuscated)
-/// options are never usable lane endpoints. Deduped in config
-/// order so lane spread/rotation stays stable. Empty only
-/// when the config offers nothing usable at all.
+/// help.getConfig options. Main endpoints first: official
+/// clients upload over regular endpoints (TDLib upload pool
+/// allow_media_only=false; Android upload is not a media
+/// connection type; media_only is a download preference and
+/// DC1/3/5 offer none — Pranto vc287 fail-closed on it).
+/// Media-only endpoints are a last-resort fallback only.
+/// tcpo-only, ipv6, cdn and secret (obfuscated) options are
+/// never usable lane endpoints. Deduped in config order so
+/// lane spread/rotation stays stable. Empty only when the
+/// config offers nothing usable at all.
 pub fn select_upload_endpoints(
     options: &[&tl::types::DcOption],
     home_dc: i32,
@@ -2415,7 +2420,7 @@ pub fn select_upload_endpoints(
             && (1..=65535).contains(&o.port)
     };
     for (kind, want_media) in
-        [(EndpointKind::MediaOnly, true), (EndpointKind::Main, false)]
+        [(EndpointKind::Main, false), (EndpointKind::MediaOnly, true)]
     {
         let mut endpoints: Vec<SocketAddr> = Vec::new();
         for option in options
@@ -2491,17 +2496,24 @@ mod tests {
     }
 
     #[test]
-    fn vc288_media_only_preferred_when_offered() {
+    fn vc288_main_preferred_media_only_last_resort() {
+        // Official upload behaviour: regular endpoints even
+        // when media-only ones are offered (DC2/DC4 shape).
         let opts = vec![
-            dc_option(5, "91.108.56.100", false),
-            dc_option(5, "91.108.56.200", true),
-            dc_option(5, "91.108.56.201", true),
+            dc_option(4, "91.108.56.200", true),
+            dc_option(4, "91.108.56.100", false),
         ];
         let refs: Vec<&tl::types::DcOption> = opts.iter().collect();
-        let (endpoints, kind) = select_upload_endpoints(&refs, 5);
+        let (endpoints, kind) = select_upload_endpoints(&refs, 4);
+        assert_eq!(kind, EndpointKind::Main);
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(endpoints[0].to_string(), "91.108.56.100:443");
+        // Media-only alone still engages rather than failing.
+        let opts = vec![dc_option(4, "91.108.56.200", true)];
+        let refs: Vec<&tl::types::DcOption> = opts.iter().collect();
+        let (endpoints, kind) = select_upload_endpoints(&refs, 4);
         assert_eq!(kind, EndpointKind::MediaOnly);
-        assert_eq!(endpoints.len(), 2);
-        assert_eq!(endpoints[0].to_string(), "91.108.56.200:443");
+        assert_eq!(endpoints.len(), 1);
     }
 
     #[test]
