@@ -1114,7 +1114,7 @@ class FastUploadManager(
 }
 
 /** Fast lane declined before sendMedia; caller runs the TDLib path. */
-class FastUploadFallbackException(reason: String) :
+class FastUploadFallbackException(val reason: String) :
     Exception("fast-upload fallback: $reason")
 
 /**

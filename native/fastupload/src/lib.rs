@@ -963,31 +963,50 @@ async fn upload_async(
     if !queue_empty {
         let mut connect_tasks = Vec::new();
         for lane in 0..lanes {
-            let endpoint = media_endpoints[lane % media_endpoints.len()];
+            // vc287: a lane tries every offered endpoint in
+            // rotation before dying. vc286 gave each lane one
+            // spread endpoint only, so dead/refusing endpoints
+            // could kill every lane while a working endpoint
+            // sat unused in the same config list.
+            let endpoints = media_endpoints.clone();
             let device_model = device_model.clone();
             let system_version = system_version.clone();
             let app_version = app_version.clone();
             connect_tasks.push(tokio::spawn(async move {
                 let connect_started = Instant::now();
-                let mut stats = LaneStats::new(lane, endpoint);
-                match connect_lane(
-                    endpoint,
-                    auth_key,
-                    api_id,
-                    &device_model,
-                    &system_version,
-                    &app_version,
-                )
-                .await
-                {
-                    Ok(sender) => {
-                        stats.connect_ms =
-                            connect_started.elapsed().as_millis() as u64;
-                        (lane, Some(sender), stats, None)
+                let first = endpoints[lane % endpoints.len()];
+                let mut stats = LaneStats::new(lane, first);
+                let mut last_error: Option<String> = None;
+                let mut connected = None;
+                for attempt in 0..endpoints.len() {
+                    let endpoint =
+                        endpoints[(lane + attempt) % endpoints.len()];
+                    match connect_lane(
+                        endpoint,
+                        auth_key,
+                        api_id,
+                        &device_model,
+                        &system_version,
+                        &app_version,
+                    )
+                    .await
+                    {
+                        Ok(sender) => {
+                            stats.endpoint = endpoint;
+                            connected = Some(sender);
+                            break;
+                        }
+                        Err(msg) => last_error = Some(msg),
                     }
-                    Err(msg) => {
-                        stats.connect_ms =
-                            connect_started.elapsed().as_millis() as u64;
+                }
+                stats.connect_ms =
+                    connect_started.elapsed().as_millis() as u64;
+                match connected {
+                    Some(sender) => (lane, Some(sender), stats, None),
+                    None => {
+                        let msg = last_error.unwrap_or_else(|| {
+                            "ERROR:NO_LIVE_LANES".to_string()
+                        });
                         stats.error = Some(msg.clone());
                         (lane, None, stats, Some(msg))
                     }
@@ -1728,17 +1747,105 @@ async fn resolve_peer(
     }
     let bare = bare_channel_id(tdlib_chat_id)
         .ok_or_else(|| "ERROR:UNSUPPORTED_CHAT_ID".to_string())?;
-    // The access hash must come from THIS session: page dialogs
-    // until the channel appears. Never borrow TDLib's hash.
+    // The access hash must come from THIS session. Never borrow
+    // TDLib's hash.
+    //
+    // vc287: first ask channels.getChannels directly (works
+    // when the channel is public or already known to this
+    // session), then page dialogs with the upstream iterator.
+    // The vc286 hand-rolled paging discarded the dialogs list,
+    // offset from an arbitrary last message, never set
+    // exclude_pinned after page one (pinned dialogs repeat on
+    // every page), and stopped early when a page carried fewer
+    // than 100 top messages: a drive channel beyond the first
+    // page was unreachable and the upload fell back to Normal
+    // with the cause masked.
+    if let Ok(chats) = tokio::time::timeout(
+        MAIN_RPC_TIMEOUT,
+        client.invoke(&tl::functions::channels::GetChannels {
+            id: vec![tl::enums::InputChannel::Channel(
+                tl::types::InputChannel {
+                    channel_id: bare,
+                    access_hash: 0,
+                },
+            )],
+        }),
+    )
+    .await
+    {
+        if let Ok(chats) = chats {
+            let list = match chats {
+                tl::enums::messages::Chats::Chats(c) => c.chats,
+                tl::enums::messages::Chats::Slice(c) => c.chats,
+            };
+            for chat in &list {
+                if let tl::enums::Chat::Channel(channel) = chat {
+                    if channel.id == bare {
+                        if let Some(access_hash) = channel.access_hash {
+                            if access_hash != 0 {
+                                return Ok(tl::enums::InputPeer::Channel(
+                                    tl::types::InputPeerChannel {
+                                        channel_id: bare,
+                                        access_hash,
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut dialogs = client.iter_dialogs();
+    for _ in 0..5000 {
+        let next = tokio::time::timeout(MAIN_RPC_TIMEOUT, dialogs.next())
+            .await
+            .map_err(|_| "ERROR:GET_DIALOGS_TIMEOUT".to_string())?
+            .map_err(|e| format!("ERROR:GET_DIALOGS:{}", rpc_name(&e)))?;
+        let Some(dialog) = next else {
+            break;
+        };
+        let found = match &dialog.peer {
+            grammers_client::peer::Peer::Channel(channel)
+                if channel.raw.id == bare =>
+            {
+                channel.raw.access_hash
+            }
+            grammers_client::peer::Peer::Group(group) => match &group.raw {
+                tl::enums::Chat::Channel(channel) if channel.id == bare => {
+                    channel.access_hash
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(access_hash) = found {
+            if access_hash != 0 {
+                return Ok(tl::enums::InputPeer::Channel(
+                    tl::types::InputPeerChannel {
+                        channel_id: bare,
+                        access_hash,
+                    },
+                ));
+            }
+        }
+    }
+    // vc287: archived-folder pass. iter_dialogs pages the main
+    // list only; a drive channel the user archived is not in
+    // it. Page folder 1 with upstream offset rules: offset
+    // from the LAST DIALOG (peer + its top message),
+    // exclude_pinned after page one, continue while a full
+    // page came back regardless of top-message count.
     let mut offset_date = 0i32;
     let mut offset_id = 0i32;
     let mut offset_peer = tl::enums::InputPeer::Empty;
+    let mut exclude_pinned = false;
     for _page in 0..50 {
         let dialogs = tokio::time::timeout(
             MAIN_RPC_TIMEOUT,
             client.invoke(&tl::functions::messages::GetDialogs {
-                exclude_pinned: false,
-                folder_id: None,
+                exclude_pinned,
+                folder_id: Some(1),
                 offset_date,
                 offset_id,
                 offset_peer: offset_peer.clone(),
@@ -1749,9 +1856,13 @@ async fn resolve_peer(
         .await
         .map_err(|_| "ERROR:GET_DIALOGS_TIMEOUT".to_string())?
         .map_err(|e| format!("ERROR:GET_DIALOGS:{}", rpc_name(&e)))?;
-        let (chats, messages, count) = match dialogs {
-            tl::enums::messages::Dialogs::Dialogs(d) => (d.chats, d.messages, None),
-            tl::enums::messages::Dialogs::Slice(d) => (d.chats, d.messages, Some(d.count)),
+        let (dialog_list, chats, messages, users) = match dialogs {
+            tl::enums::messages::Dialogs::Dialogs(d) => {
+                (d.dialogs, d.chats, d.messages, d.users)
+            }
+            tl::enums::messages::Dialogs::Slice(d) => {
+                (d.dialogs, d.chats, d.messages, d.users)
+            }
             tl::enums::messages::Dialogs::NotModified(_) => {
                 return Err("ERROR:DIALOGS_NOT_MODIFIED".to_string())
             }
@@ -1760,47 +1871,84 @@ async fn resolve_peer(
             if let tl::enums::Chat::Channel(channel) = chat {
                 if channel.id == bare {
                     if let Some(access_hash) = channel.access_hash {
-                        return Ok(tl::enums::InputPeer::Channel(
-                            tl::types::InputPeerChannel {
-                                channel_id: bare,
-                                access_hash,
-                            },
-                        ));
-                    }
-                }
-            }
-        }
-        // Advance the offset from the last message, or stop.
-        match messages.last() {
-            Some(tl::enums::Message::Message(m)) => {
-                offset_date = m.date;
-                offset_id = m.id;
-                offset_peer = match &m.peer_id {
-                    tl::enums::Peer::Channel(p) => {
-                        let hash = chats.iter().find_map(|c| match c {
-                            tl::enums::Chat::Channel(ch) if ch.id == p.channel_id => {
-                                ch.access_hash
-                            }
-                            _ => None,
-                        });
-                        match hash {
-                            Some(access_hash) => tl::enums::InputPeer::Channel(
+                        if access_hash != 0 {
+                            return Ok(tl::enums::InputPeer::Channel(
                                 tl::types::InputPeerChannel {
-                                    channel_id: p.channel_id,
+                                    channel_id: bare,
                                     access_hash,
                                 },
-                            ),
-                            None => return Err("ERROR:CHANNEL_NOT_FOUND".to_string()),
+                            ));
                         }
                     }
-                    _ => tl::enums::InputPeer::Empty,
-                };
-                if count.is_some_and(|c| c <= 100) || messages.len() < 100 {
-                    break;
                 }
             }
-            _ => break,
         }
+        if dialog_list.len() < 100 {
+            break;
+        }
+        exclude_pinned = true;
+        let Some(tl::enums::Dialog::Dialog(last)) = dialog_list.last()
+        else {
+            break;
+        };
+        if let Some(top) = messages.iter().find_map(|m| match m {
+            tl::enums::Message::Message(msg)
+                if msg.id == last.top_message =>
+            {
+                Some(msg)
+            }
+            _ => None,
+        }) {
+            offset_date = top.date;
+            offset_id = top.id;
+        }
+        offset_peer = match &last.peer {
+            tl::enums::Peer::Channel(peer) => {
+                let hash = chats.iter().find_map(|c| match c {
+                    tl::enums::Chat::Channel(ch)
+                        if ch.id == peer.channel_id =>
+                    {
+                        ch.access_hash
+                    }
+                    _ => None,
+                });
+                match hash {
+                    Some(access_hash) => {
+                        tl::enums::InputPeer::Channel(
+                            tl::types::InputPeerChannel {
+                                channel_id: peer.channel_id,
+                                access_hash,
+                            },
+                        )
+                    }
+                    None => break,
+                }
+            }
+            tl::enums::Peer::User(peer) => {
+                let hash = users.iter().find_map(|u| match u {
+                    tl::enums::User::User(user)
+                        if user.id == peer.user_id =>
+                    {
+                        user.access_hash
+                    }
+                    _ => None,
+                });
+                match hash {
+                    Some(access_hash) => tl::enums::InputPeer::User(
+                        tl::types::InputPeerUser {
+                            user_id: peer.user_id,
+                            access_hash,
+                        },
+                    ),
+                    None => break,
+                }
+            }
+            tl::enums::Peer::Chat(peer) => {
+                tl::enums::InputPeer::Chat(tl::types::InputPeerChat {
+                    chat_id: peer.chat_id,
+                })
+            }
+        };
     }
     Err("ERROR:CHANNEL_NOT_FOUND".to_string())
 }

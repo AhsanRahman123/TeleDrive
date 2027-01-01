@@ -1449,16 +1449,16 @@ class TdLibTelegramClient(
             } catch (fallback: FastUploadFallbackException) {
                 SafeLog.w(TAG, "FAST_UPLOAD fallback: ${fallback.message}")
                 // Marker flips to Normal with the plain reason
-                // before TDLib restarts from byte zero.
+                // before TDLib restarts from byte zero. vc287:
+                // keep the native ERROR code; vc286 cut it at
+                // the first colon and every native decline
+                // rendered the generic "fast lane did not run".
                 emit(
                     TelegramUploadEvent.Route(
                         FastUploadProof.routeNormal(
-                            fallback.message
-                                ?.removePrefix("fast-upload fallback: ")
-                                ?.substringBefore(":")
-                                ?.trim()
-                                .orEmpty()
-                                .ifEmpty { "enable-failed" }
+                            FastUploadProof.fallbackRouteCode(
+                                fallback.reason
+                            )
                         )
                     )
                 )

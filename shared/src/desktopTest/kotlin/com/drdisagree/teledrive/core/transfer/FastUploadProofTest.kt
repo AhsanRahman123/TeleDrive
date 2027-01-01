@@ -374,6 +374,56 @@ class UploadEvidenceVc283Test {
         }
     }
 
+    // vc287: native ERROR codes keep their name in the marker.
+    @Test
+    fun `native fallback keeps its specific reason`() {
+        assertEquals(
+            "native-channel-not-found",
+            FastUploadProof.fallbackRouteCode(
+                "ERROR:CHANNEL_NOT_FOUND"
+            )
+        )
+        assertEquals(
+            "native-lane-init",
+            FastUploadProof.fallbackRouteCode(
+                "ERROR:LANE_INIT:AUTH_KEY_UNREGISTERED"
+            )
+        )
+        assertEquals(
+            "native-part",
+            FastUploadProof.fallbackRouteCode(
+                "ERROR:PART_12:FLOOD_WAIT_30"
+            )
+        )
+        assertEquals(
+            "proxy-on",
+            FastUploadProof.fallbackRouteCode("proxy-on")
+        )
+        assertEquals(
+            "enable-failed",
+            FastUploadProof.fallbackRouteCode("")
+        )
+        for (outcome in listOf(
+            "ERROR:CHANNEL_NOT_FOUND",
+            "ERROR:NO_MEDIA_ONLY_ENDPOINT",
+            "ERROR:NO_AUTH_KEY",
+            "ERROR:LANE_CONNECT:io",
+            "ERROR:GET_DIALOGS:FLOOD_WAIT_5",
+            "ERROR:PART_TIMEOUT"
+        )) {
+            val label = FastUploadProof.routeLabel(
+                FastUploadProof.routeNormal(
+                    FastUploadProof.fallbackRouteCode(outcome)
+                )
+            )!!
+            assertTrue("$outcome -> $label", label.startsWith("Normal upload"))
+            assertFalse(
+                "$outcome generic",
+                label.contains("fast lane did not run")
+            )
+        }
+    }
+
     @Test
     fun `split decision names its blocker`() {
         assertEquals(

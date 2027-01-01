@@ -328,7 +328,8 @@ object FastUploadProof {
         "needs-password" -> "second login needs your 2FA password"
         "account_unknown", "account-unknown" ->
             "could not confirm the account just now"
-        "account-mismatch" -> "second login was for another account"
+        "account-mismatch", "account_mismatch" ->
+            "second login was for another account"
         "session-unready" -> "second login session is not ready"
         "enable-failed", "qr-failed" ->
             "second login setup did not finish"
@@ -337,7 +338,74 @@ object FastUploadProof {
         "revoked" -> "second login was revoked"
         "unauthenticated" -> "second login is signed out"
         "open-failed" -> "second login could not open"
+        // vc287: native engine declines, named one by one.
+        // vc286 collapsed every native "ERROR:<code>" to the
+        // code "ERROR", so the marker read the generic
+        // "fast lane did not run" and hid the real cause.
+        "native-channel-not-found" ->
+            "fast lane could not find this drive channel"
+        "native-unsupported-chat-id" ->
+            "fast lane does not support this chat"
+        "native-get-dialogs", "native-get-dialogs-timeout",
+        "native-dialogs-not-modified" ->
+            "fast lane could not list chats to find the channel"
+        "native-get-config", "native-get-config-timeout" ->
+            "fast lane could not get Telegram server settings"
+        "native-no-media-only-endpoint" ->
+            "no fast upload server was offered for this account"
+        "native-no-auth-key", "native-session",
+        "native-bad-session-blob" ->
+            "second login session is damaged, set it up again"
+        "native-lane-connect", "native-lane-connect-timeout",
+        "native-no-live-lanes" ->
+            "fast lane could not connect to the upload server"
+        "native-lane-init", "native-lane-init-timeout" ->
+            "upload server refused the fast lane sign-in"
+        "native-lane-step", "native-lane-panicked",
+        "native-lane-connect-panicked" ->
+            "fast lane connection broke"
+        "native-part", "native-part-rejected",
+        "native-part-timeout", "native-parts-incomplete" ->
+            "upload server did not accept the file parts"
+        "native-flood-wait-exhausted", "native-flood-wait-too-long" ->
+            "Telegram asked the fast lane to wait too long"
+        "native-send-media", "native-send-media-timeout",
+        "native-send-media-no-message-id" ->
+            "fast lane could not finish sending the file"
+        "native-stat", "native-open", "native-read",
+        "native-read-part" -> "fast lane could not read the file"
+        "native-cancelled" -> "fast lane was cancelled"
+        "native-timeout" -> "fast lane timed out"
+        "native-not-open", "native-jvm", "native-callback",
+        "native-runtime" -> "fast upload engine did not start"
+        "native-no-user", "native-migrate-loop",
+        "native-password-check", "native-password-hash-invalid" ->
+            "second login check did not finish"
         else -> "fast lane did not run"
+    }
+
+    /**
+     * vc287: route code for a fast-lane fallback reason.
+     * Native outcomes arrive as "ERROR:<CODE>[:detail]" and
+     * must keep their code ("native-channel-not-found"),
+     * never collapse to "ERROR" (vc286 masking bug: every
+     * native decline rendered the generic label). Kotlin
+     * decline codes pass through unchanged.
+     */
+    fun fallbackRouteCode(reason: String): String {
+        val trimmed = reason.trim()
+        if (!trimmed.startsWith("ERROR:")) {
+            return trimmed.ifEmpty { "enable-failed" }
+        }
+        val raw = trimmed.removePrefix("ERROR:")
+            .substringBefore(":")
+            .trim()
+        // PART_<index> and trailing _<digits> are detail, not
+        // distinct causes.
+        val base = raw.replace(Regex("^PART_\\d+$"), "PART")
+            .replace(Regex("_\\d+$"), "")
+        if (base.isEmpty()) return "enable-failed"
+        return "native-" + base.lowercase().replace("_", "-")
     }
 
     /** Marker text for row/island/notification, null = no marker. */

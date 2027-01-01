@@ -55,7 +55,7 @@ class Vc286PipelinedUploadSourceTest {
 
     @Test
     fun endpointSpreadAndActualLanes() {
-        assertTrue(lib.contains("media_endpoints[lane % media_endpoints.len()]"))
+        assertTrue(lib.contains("endpoints[(lane + attempt) % endpoints.len()]"))
         assertTrue(lib.contains("lanes_used: lanes_acked"))
         assertFalse(lib.contains("lanes_used: lanes,"))
         assertTrue(lib.contains("format_lane_stats"))
@@ -119,9 +119,9 @@ class Vc286PipelinedUploadSourceTest {
     }
 
     @Test
-    fun versionIsVc286() {
+    fun versionIsVc287() {
         val gradle = source("android/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 286"))
-        assertTrue(gradle.contains("1.5.0-vc286"))
+        assertTrue(gradle.contains("versionCode = 287"))
+        assertTrue(gradle.contains("1.5.0-vc287"))
     }
 }
