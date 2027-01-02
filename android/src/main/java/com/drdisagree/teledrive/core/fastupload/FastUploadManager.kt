@@ -792,10 +792,11 @@ class FastUploadManager(
             }
             var liveRoute: Triple<Int, Int, Int>? = null
             var liveKind = ""
-            // vc293 checker D1: a flood route must not stay
-            // persisted after bytes move again, or row/strip
-            // show a past wait as current and hide speed.
-            var floodRouteActive = false
+            // vc293 checker D1xD2: flood label follows waiting
+            // state, never ack (partial-lane acks would erase
+            // the token sub-second; stale label after resume
+            // would hide row speed).
+            val floodLabel = FastUploadProof.FloodLabelState()
             // vc293 api_id class only (sample vs own, explicit
             // both ways; null = credentials unknown), the
             // value itself never logged or shown.
@@ -816,20 +817,7 @@ class FastUploadManager(
                     partIndex: Int,
                     totalParts: Int
                 ) {
-                    if (floodRouteActive) {
-                        floodRouteActive = false
-                        liveRoute?.let { (alive, window, cap) ->
-                            progressChannel.trySend(
-                                TelegramUploadEvent.Route(
-                                    FastUploadProof.routeFastLive(
-                                        alive, window, cap, liveKind,
-                                        cappedFrom = requestedLanes,
-                                        apiClass = apiClass
-                                    )
-                                )
-                            )
-                        }
-                    }
+                    floodLabel.onAck()
                     progressChannel.trySend(
                         TelegramUploadEvent.Progress(ackedBytes, totalBytes)
                     )
@@ -896,16 +884,24 @@ class FastUploadManager(
                     // Only when every lane waits does the row
                     // show the flood-wait state; otherwise the
                     // marker names the waiting lane count.
+                    val floodActive = floodLabel.onWait(
+                        seconds, premium, waitingLanes
+                    )
                     liveRoute?.let { (alive, window, cap) ->
-                        if (seconds > 0) floodRouteActive = true
                         progressChannel.trySend(
                             TelegramUploadEvent.Route(
                                 FastUploadProof.routeFastLive(
                                     alive, window, cap, liveKind,
                                     cappedFrom = requestedLanes,
-                                    waitingLanes = waitingLanes,
-                                    floodSeconds = seconds,
-                                    floodPremium = premium,
+                                    waitingLanes =
+                                        floodLabel.waiting,
+                                    floodSeconds = if (floodActive) {
+                                        floodLabel.seconds
+                                    } else {
+                                        0
+                                    },
+                                    floodPremium =
+                                        floodLabel.premium,
                                     apiClass = apiClass
                                 )
                             )

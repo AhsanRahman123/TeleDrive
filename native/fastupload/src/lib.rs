@@ -65,8 +65,11 @@ pub const MAX_LANES_PREMIUM: usize = 8;
 
 /// (lanes, window per connection, in-flight cap) for a request.
 /// User setting respected within the official cap.
-pub fn pacing(requested: usize, premium: bool, remaining_parts: usize) -> (usize, usize, usize) {
-    let cap = if premium { MAX_LANES_PREMIUM } else { MAX_LANES_FREE };
+pub fn pacing(requested: usize, _premium: bool, remaining_parts: usize) -> (usize, usize, usize) {
+    // vc293 Telegraph parity: 8 upload connections x window 2
+    // = 16 in flight on a free account (seen FileUploadOperation
+    // uploadConnectionsCount=8, maxRequestsCount=16, 512 KiB).
+    let cap = MAX_LANES_PREMIUM;
     let lanes = sanitize_lanes(requested as i32).min(cap).min(remaining_parts);
     let window = if lanes == 0 { WINDOW_PER_CONNECTION } else {
         (MAX_IN_FLIGHT / lanes).clamp(1, WINDOW_PER_CONNECTION)
@@ -3335,8 +3338,9 @@ mod tests {
     #[test]
     #[test]
     fn pacing_caps_free_and_premium() {
-        // vc289 shape: 8 requested free -> 4 lanes, 16 in flight.
-        assert_eq!(pacing(8, false, 251), (4, 4, 16));
+        // vc293 Telegraph shape: 8 requested free -> 8 lanes
+        // x window 2, 16 in flight.
+        assert_eq!(pacing(8, false, 251), (8, 2, 16));
         assert_eq!(pacing(8, true, 251), (8, 2, 16));
         assert_eq!(pacing(4, false, 251), (4, 4, 16));
         assert_eq!(pacing(2, false, 251), (2, 4, 8));

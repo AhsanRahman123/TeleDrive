@@ -31,8 +31,14 @@ object FastUploadProof {
      * and hit repeated FLOOD_WAIT whole-file freezes.
      * Setting respected within the cap.
      */
+    // vc293 Telegraph parity (seen in patched Telegraph
+    // FileUploadOperation): 8 upload connections, 16 parts
+    // in flight (window 2), 512 KiB parts, continuous on
+    // Pranto's free account. vc289 tested 8x4=32, vc290-292
+    // 4x4=16; 8x2=16 was never tested. Connection count is
+    // a client choice; in-flight budget stays 16.
     fun cappedLanes(requested: Int, isPremium: Boolean): Int =
-        sanitizeLanes(requested).coerceAtMost(if (isPremium) 8 else 4)
+        sanitizeLanes(requested).coerceAtMost(8)
 
     /**
      * Why fast upload must not run right now, or null when it may.
@@ -594,6 +600,44 @@ object FastUploadProof {
      * truncation on island and row (vc292 video). Flood
      * marker stands alone; otherwise stage then marker.
      */
+    /**
+     * vc293 checker D1xD2: flood label state. An ack from a
+     * non-waiting lane must never clear the token while any
+     * lane still waits (partial flood); the label clears
+     * only when waiting reaches zero (native resume signal
+     * onWait(0, left)). Retained token re-emits with the
+     * updated waiting count as lanes resume one by one.
+     */
+    class FloodLabelState {
+        var seconds: Long = 0
+            private set
+        var premium: Boolean = false
+            private set
+        var waiting: Int = 0
+            private set
+        val active: Boolean get() = seconds > 0 && waiting > 0
+
+        /** Returns true = emit flood route, false = resumed. */
+        fun onWait(
+            waitSeconds: Long,
+            isPremium: Boolean,
+            waitingLanes: Int
+        ): Boolean {
+            if (waitSeconds > 0) {
+                seconds = waitSeconds
+                premium = isPremium
+                waiting = waitingLanes.coerceAtLeast(1)
+                return true
+            }
+            waiting = waitingLanes.coerceAtLeast(0)
+            if (waiting == 0) seconds = 0
+            return active
+        }
+
+        /** Acks never clear the label while lanes wait. */
+        fun onAck(): Boolean = active
+    }
+
     fun composeStageRoute(
         stageLabel: String?,
         routeLabel: String?

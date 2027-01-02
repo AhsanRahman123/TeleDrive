@@ -66,10 +66,9 @@ class Vc293FloodLabelSourceTest {
 
     @Test
     fun staleFloodRouteClearedOnAck() {
-        assertTrue(manager.contains("floodRouteActive"))
-        val ack = manager.substringAfter("override fun onAcked")
-        assertTrue(ack.contains("floodRouteActive = false"))
-        assertTrue(ack.contains("TelegramUploadEvent.Route"))
+        assertTrue(manager.contains("FloodLabelState"))
+        assertTrue(manager.contains("floodLabel.onWait"))
+        assertTrue(manager.contains("floodLabel.onAck()"))
     }
 
     @Test

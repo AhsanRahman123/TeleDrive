@@ -257,7 +257,7 @@ class FastUploadProofTest {
 
     @Test
     fun `vc290 pacing cap and waiting marker`() {
-        assertEquals(4, FastUploadProof.cappedLanes(8, false))
+        assertEquals(8, FastUploadProof.cappedLanes(8, false))
         assertEquals(8, FastUploadProof.cappedLanes(8, true))
         assertEquals(2, FastUploadProof.cappedLanes(2, false))
         assertEquals(4, FastUploadProof.cappedLanes(4, false))
@@ -392,6 +392,29 @@ class FastUploadProofTest {
         assertTrue("api id" !in unknown)
         assertTrue(FastUploadProof.apiIdIsSample(17349))
         assertTrue(!FastUploadProof.apiIdIsSample(1234567))
+    }
+
+    @Test
+    fun `vc293 flood label sequence partial then resume`() {
+        // Checker D1xD2 sequence: partial flood, other-lane
+        // ack must keep token; resume to zero clears it.
+        val state = FastUploadProof.FloodLabelState()
+        assertTrue(state.onWait(15, false, 1))
+        assertTrue(state.active)
+        assertTrue(state.onAck())
+        assertTrue(state.active)
+        assertEquals(15L, state.seconds)
+        assertEquals(1, state.waiting)
+        // One lane resumes, another still waits: token kept.
+        assertTrue(state.onWait(15, true, 2))
+        assertTrue(state.onWait(0, false, 1))
+        assertTrue(state.active)
+        assertEquals(15L, state.seconds)
+        assertTrue(state.premium)
+        // Last lane resumes: label clears, row speed returns.
+        assertTrue(!state.onWait(0, false, 0))
+        assertTrue(!state.active)
+        assertEquals(0L, state.seconds)
     }
 
     @Test
