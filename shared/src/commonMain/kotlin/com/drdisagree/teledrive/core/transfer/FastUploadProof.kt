@@ -557,13 +557,13 @@ object FastUploadProof {
                 lanes == null ->
                     "Fast upload$tempSuffix$floodSuffix$sampleSuffix"
                 window == null || (window <= 1 && inFlight == null) ->
-                    "Fast upload$tempSuffix$floodSuffix" +
+                    "Fast upload$tempSuffix$floodSuffix$sampleSuffix" +
                         " \u00b7 $lanes lanes$kindSuffix" +
-                        capSuffix + waitSuffix + sampleSuffix
-                else -> "Fast upload$tempSuffix$floodSuffix" +
+                        capSuffix + waitSuffix
+                else -> "Fast upload$tempSuffix$floodSuffix$sampleSuffix" +
                     " \u00b7 $lanes lanes \u00b7 " +
                     "${inFlight ?: lanes * window} in flight" +
-                    kindSuffix + capSuffix + waitSuffix + sampleSuffix
+                    kindSuffix + capSuffix + waitSuffix
             }
         }
         route.startsWith("NORMAL:") ->

@@ -341,7 +341,7 @@ class FastUploadProofTest {
         )!!
         assertTrue("FLOOD_WAIT_15" in plain)
         assertTrue("FLOOD_PREMIUM" !in plain)
-        assertTrue(plain.endsWith("sample api id"))
+        assertTrue(plain.indexOf("sample api id") < plain.indexOf("lanes"))
         assertTrue(FastUploadProof.apiIdIsSample(17349))
         assertTrue(!FastUploadProof.apiIdIsSample(1234567))
     }
