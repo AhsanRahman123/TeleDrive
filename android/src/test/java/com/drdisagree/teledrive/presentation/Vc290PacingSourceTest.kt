@@ -50,7 +50,7 @@ class Vc290PacingSourceTest {
     @Test
     fun versionIsVc290() {
         val gradle = source("android/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 293"))
-        assertTrue(gradle.contains("1.5.0-vc293"))
+        assertTrue(gradle.contains("versionCode = 294"))
+        assertTrue(gradle.contains("1.5.0-vc294"))
     }
 }

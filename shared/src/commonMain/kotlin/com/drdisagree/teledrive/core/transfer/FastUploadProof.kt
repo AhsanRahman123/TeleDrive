@@ -314,6 +314,7 @@ object FastUploadProof {
     // ---------------------------------------------------------------
 
     const val ROUTE_ENABLING: String = "ENABLING"
+    const val ROUTE_MAIN_SESSION: String = "MAIN_SESSION"
 
     fun routeFast(lanes: Int): String = "FAST:${sanitizeLanes(lanes)}"
 
@@ -510,6 +511,8 @@ object FastUploadProof {
     /** Marker text for row/island/notification, null = no marker. */
     fun routeLabel(route: String?): String? = when {
         route == null -> null
+        route == ROUTE_MAIN_SESSION ->
+            "Main session upload \u00b7 vc294"
         route == ROUTE_ENABLING ->
             "Fast upload \u2014 setting up second login\u2026"
         route.startsWith("FAST:") -> {

@@ -1393,81 +1393,12 @@ class TdLibTelegramClient(
         caption: String,
         thumbnailPath: String?
     ): Flow<TelegramUploadEvent> = flow {
-        // vc283: fast lane first when enabled/eligible; any
-        // pre-sendMedia decline falls back to the untouched TDLib
-        // direct-send path below. Internal uploads never fast-lane.
-        val manager = fastUploadManager
-        var fastEvents: Flow<TelegramUploadEvent>? = null
-        if (manager != null) {
-            val host = FastUploadManager.Host(
-                confirmQr = { link -> confirmQrCodeAuthentication(link) },
-                currentUserId = {
-                    runCatching { getCurrentUser().id }.getOrNull()
-                },
-                getDocument = { c, m -> getDocument(c, m) },
-                isPremium = {
-                    runCatching { getCurrentUser().isPremium }
-                        .getOrDefault(false)
-                }
-            )
-            // vc284: engagement named before bytes. Setup emits
-            // ENABLING route + stage per QR attempt; the verdict
-            // emits FAST:<lanes> or NORMAL:<plain code>, which
-            // the executor persists on the row.
-            when (val result = manager.tryUpload(
-                host, chatId, localPath, fileName, mimeType, caption,
-                onEnabling = { attempt ->
-                    emit(
-                        TelegramUploadEvent.Route(
-                            FastUploadProof.ROUTE_ENABLING
-                        )
-                    )
-                    emit(
-                        TelegramUploadEvent.Waiting(
-                            UploadWaitReason.EnablingFastUpload(attempt)
-                        )
-                    )
-                }
-            )) {
-                is FastUploadManager.Result.Fast -> {
-                    // vc286: no FAST marker here. It is emitted
-                    // by the manager only after lane sockets are
-                    // live, naming the actual live lane count;
-                    // a decline before that flips to Normal.
-                    fastEvents = result.events
-                }
-                is FastUploadManager.Result.UseTdlib -> {
-                    SafeLog.w(TAG, "FAST_UPLOAD tdlib path: ${result.reason}")
-                    emit(
-                        TelegramUploadEvent.Route(
-                            FastUploadProof.routeNormal(result.reason)
-                        )
-                    )
-                }
-            }
-        }
-        if (fastEvents != null) {
-            try {
-                fastEvents.collect { emit(it) }
-                return@flow
-            } catch (fallback: FastUploadFallbackException) {
-                SafeLog.w(TAG, "FAST_UPLOAD fallback: ${fallback.message}")
-                // Marker flips to Normal with the plain reason
-                // before TDLib restarts from byte zero. vc287:
-                // keep the native ERROR code; vc286 cut it at
-                // the first colon and every native decline
-                // rendered the generic "fast lane did not run".
-                emit(
-                    TelegramUploadEvent.Route(
-                        FastUploadProof.routeNormal(
-                            FastUploadProof.fallbackRouteCode(
-                                fallback.reason
-                            )
-                        )
-                    )
-                )
-            }
-        }
+        // vc294 main-session upload: second-login lanes hit
+        // FLOOD_PREMIUM_WAIT bursts at every shape (vc289-293);
+        // TeleDrive/Telegram/Telegraph upload continuous on main
+        // session. Route on main TDLib session, TeleDrive parity
+        // (identical params/version/sendMessage). Lanes not engaged.
+        emit(TelegramUploadEvent.Route(FastUploadProof.ROUTE_MAIN_SESSION))
         uploadDocumentImpl(
             chatId, localPath, fileName, mimeType, caption,
             thumbnailPath, internal = false
