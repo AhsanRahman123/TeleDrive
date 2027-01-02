@@ -1077,10 +1077,16 @@ async fn upload_async(
                 last_error = "ERROR:TEMP_KEY_CONNECT_TIMEOUT".to_string();
                 break;
             }
+            // p_q_inner_data_temp_dc: media class is negative dc.
+            let temp_dc = if endpoint_kind == EndpointKind::MediaOnly {
+                -auth_dc
+            } else {
+                auth_dc
+            };
             match create_bound_temp_auth_key(
                 *endpoint,
                 auth_key,
-                auth_dc,
+                temp_dc,
                 api_id,
                 &device_model,
                 &system_version,
@@ -1352,7 +1358,11 @@ async fn upload_async(
         lanes_used: lanes_acked,
         window_per_connection,
         endpoint_count: media_endpoints.len(),
-        endpoint_kind: endpoint_kind.temp_str(),
+        endpoint_kind: if queue_empty {
+            endpoint_kind.as_str()
+        } else {
+            endpoint_kind.temp_str()
+        },
         lane_stats,
         flood_waits: flood_waits.load(Ordering::SeqCst) as u32,
     })
@@ -1964,7 +1974,7 @@ async fn create_bound_temp_auth_key(
     app_version: &str,
     budget: Duration,
 ) -> Result<[u8; 256], String> {
-    let third = budget / 3;
+    let third = budget / 4;
     let plain = tokio::time::timeout(
         third,
         Sender::connect(
@@ -1992,7 +2002,7 @@ async fn create_bound_temp_auth_key(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let expires_at = (now + TEMP_KEY_EXPIRES_IN as i64) as i32;
+    let expires_at = (now + TEMP_KEY_EXPIRES_IN as i64 - 120) as i32;
     // Valid client msg_id (mod 4 == 0), forced so the bind
     // envelope carries the exact request msg_id docs require.
     let nanos = SystemTime::now()

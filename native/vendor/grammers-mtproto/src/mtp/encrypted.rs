@@ -1266,16 +1266,23 @@ impl Mtp for Encrypted {
             }
         }
 
-        self.try_request_salts(buffer);
-        if self.salt_request_msg_id.is_some() {
-            // Don't add anything else to the container while we still need new salts.
-            return None;
+        // vc291 local patch: a forced msg_id (bindTempAuthKey) must
+        // reach the user request itself. Service messages serialized
+        // first would consume it, so defer salts/ack for this push;
+        // they flush on the next push.
+        let forced_pending = self.forced_next_msg_id.is_some();
+        if !forced_pending {
+            self.try_request_salts(buffer);
+            if self.salt_request_msg_id.is_some() {
+                // Don't add anything else to the container while we still need new salts.
+                return None;
+            }
         }
 
         // If we need to acknowledge messages, this notification goes in with the rest of requests
         // so that we can also include it. It has priority over user requests because these should
         // be sent out as soon as possible.
-        if !self.pending_ack.is_empty() {
+        if !forced_pending && !self.pending_ack.is_empty() {
             // TODO avoid to_bytes here, serialize it in-place
             let body = tl::enums::MsgsAck::Ack(tl::types::MsgsAck {
                 msg_ids: mem::take(&mut self.pending_ack),
@@ -1402,6 +1409,28 @@ mod tests {
 
         // Only one message should remain.
         ensure_buffer_is_message(&buffer[MESSAGE_PREFIX_LEN..], REQUEST, 1);
+    }
+
+
+    #[test]
+    fn vc291_forced_msg_id_reaches_user_request_first() {
+        // Fresh temp-key connection shape: one nonzero DH salt, so
+        // push would normally serialize get_future_salts first and
+        // consume the forced id meant for bindTempAuthKey.
+        let mut buffer = DequeBuffer::with_capacity(0, 0);
+        let mut mtproto = Encrypted::build()
+            .first_salt(0x1234_5678_9abc_def0)
+            .compression_threshold(None)
+            .finish(auth_key());
+        mtproto.pending_ack.push(42);
+        let forced: i64 = 0x0000_0001_0000_0000;
+        mtproto.set_forced_next_msg_id(forced);
+        let id = mtproto.push(&mut buffer, REQUEST);
+        assert_eq!(id, Some(MsgId(forced)));
+        mtproto.finalize_plain(&mut buffer);
+        let buffer = &buffer[MESSAGE_PREFIX_LEN..];
+        assert_eq!(&buffer[0..8], &forced.to_le_bytes());
+        ensure_buffer_is_message(buffer, REQUEST, 1);
     }
 
     #[test]

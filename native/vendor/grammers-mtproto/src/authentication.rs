@@ -817,7 +817,7 @@ mod tests {
         assert_eq!(request.to_bytes(), step1_request);
         let response = tl::enums::ResPq::from_bytes(&step1_response).unwrap();
 
-        let (request, data) = do_step2(data, response, &step2_random)?;
+        let (request, data) = do_step2(data, response, &step2_random, None)?;
         assert_eq!(request.to_bytes(), step2_request);
         let response = tl::enums::ServerDhParams::from_bytes(&step2_response).unwrap();
 
