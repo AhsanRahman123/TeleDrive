@@ -552,6 +552,12 @@ static TEMP_KEY_CACHE: OnceLock<Mutex<Option<(i64, i32, [u8; 256], i64)>>> =
 fn temp_key_cache() -> &'static Mutex<Option<(i64, i32, [u8; 256], i64)>> {
     TEMP_KEY_CACHE.get_or_init(|| Mutex::new(None))
 }
+// vc295 checker D2: a rejected cached temp key must not poison
+// every later upload; clear on lane-connect failure so the
+// next upload rebinds fresh.
+fn clear_temp_key_cache() {
+    *temp_key_cache().lock().unwrap() = None;
+}
 
 pub struct Engine {
     runtime: tokio::runtime::Runtime,
@@ -1295,6 +1301,8 @@ async fn upload_async(
             }
         }
         if live_lanes.is_empty() {
+            // vc295 D2: dead cached temp key self-heals next upload.
+            clear_temp_key_cache();
             return Err(lane_error
                 .lock()
                 .unwrap()
@@ -2696,7 +2704,7 @@ mod jni_bridge {
         env: JNIEnv,
         _class: JClass,
     ) -> jni::sys::jstring {
-        env.new_string("fastupload-0.4.0 grammers-0.12+enqueue lanes=1,2,4,8 window=4 pacing=8conn-16inflight flood-per-lane temp-key-bound")
+        env.new_string("fastupload-0.4.0 grammers-0.12+enqueue lanes=1,2,4,8 window=4 pacing=8conn-16inflight flood-per-lane temp-key-bound vc295-telegraph-route perf_cat tz_offset")
             .map(|s| s.into_raw())
             .unwrap_or(std::ptr::null_mut())
     }
