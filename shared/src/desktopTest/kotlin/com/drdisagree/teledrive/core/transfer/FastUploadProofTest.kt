@@ -295,6 +295,27 @@ class FastUploadProofTest {
     }
 
     @Test
+    fun `vc291 temp key marker and decline`() {
+        assertEquals(
+            "Fast upload \u00b7 4 lanes \u00b7 16 in flight " +
+                "\u00b7 main server \u00b7 temp key \u00b7 capped " +
+                "from 8 (free account)",
+            FastUploadProof.routeLabel(
+                FastUploadProof.routeFastLive(
+                    4, 4, 16, "main-temp", cappedFrom = 8
+                )
+            )
+        )
+        assertEquals(
+            "Normal upload \u2014 fast lane could not set up " +
+                "its temp key (vc291)",
+            FastUploadProof.routeLabel(
+                FastUploadProof.routeNormal("native-temp-key-bind")
+            )
+        )
+    }
+
+    @Test
     fun `guardian fresh random id on identity mismatch`() {
         val stored = FastUploadProof.ResumeIdentity(
             sizeBytes = 100, mtimeMs = 5, fileName = "a.bin",

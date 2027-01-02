@@ -19,6 +19,8 @@ grammers-tl-types = "0.12"
 grammers-session = { version = "0.12", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 md-5 = "0.10"
+grammers-crypto = "0.12"
+sha1 = "0.11"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
@@ -38,3 +40,4 @@ panic = "unwind"
 # see native/vendor/grammers-mtsender/Cargo.toml for the exact diff.
 [patch.crates-io]
 grammers-mtsender = { path = "../vendor/grammers-mtsender" }
+grammers-mtproto = { path = "../vendor/grammers-mtproto" }

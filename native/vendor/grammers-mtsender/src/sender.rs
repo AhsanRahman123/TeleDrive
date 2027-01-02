@@ -552,6 +552,28 @@ impl<T: Transport> Sender<T, mtp::Encrypted> {
     pub fn auth_key(&self) -> [u8; 256] {
         self.state.mtp.auth_key()
     }
+
+    /// vc291 local patch: session id of this connection.
+    pub fn session_id(&self) -> i64 {
+        self.state.mtp.session_id()
+    }
+
+    /// vc291 local patch: force next msg_id once (bind envelope).
+    pub fn set_forced_next_msg_id(&mut self, msg_id: i64) {
+        self.state.mtp.set_forced_next_msg_id(msg_id);
+    }
+
+    /// vc291 local patch: invoke a hand-serialized TL body
+    /// (auth.bindTempAuthKey has no generated type in tl-types
+    /// 0.12), returning raw response body bytes.
+    pub async fn invoke_body(&mut self, body: Vec<u8>) -> Result<Vec<u8>, InvocationError> {
+        if body.len() > MAX_REQUEST_SIZE {
+            return Err(InvocationError::Dropped("request body is too large"));
+        }
+        let (tx, rx) = oneshot::channel();
+        self.enqueue_body(body, tx);
+        self.step_until_receive(rx).await
+    }
 }
 
 /// Helper function to [`Sender::connect`] a plain transport and [`generate_auth_key`] on it.
@@ -584,6 +606,29 @@ pub async fn generate_auth_key<T: Transport>(
     let auth = authentication::create_key(data, response)?;
     info!("authorization key generated successfully");
 
+    Ok(Sender {
+        stream: sender.stream,
+        addr: sender.addr,
+        state: sender.state.into_encrypted(auth),
+        requests: sender.requests,
+        next_ping: Instant::now() + PING_DELAY,
+    })
+}
+
+/// vc291 local patch: generate a TEMPORARY auth key on a plain
+/// sender (p_q_inner_data_temp_dc, official PFS shape).
+pub async fn generate_temp_auth_key<T: Transport>(
+    mut sender: Sender<T, mtp::Plain>,
+    dc: i32,
+    expires_in: i32,
+) -> Result<Sender<T, mtp::Encrypted>, InvocationError> {
+    let (request, data) = authentication::step1()?;
+    let response = sender.invoke(&request).await?;
+    let (request, data) = authentication::step2_temp_dc(data, response, dc, expires_in)?;
+    let response = sender.invoke(&request).await?;
+    let (request, data) = authentication::step3(data, response)?;
+    let response = sender.invoke(&request).await?;
+    let auth = authentication::create_key(data, response)?;
     Ok(Sender {
         stream: sender.stream,
         addr: sender.addr,

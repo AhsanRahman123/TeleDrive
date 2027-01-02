@@ -329,7 +329,11 @@ object FastUploadProof {
         // the lanes really used; absent on older routes.
         val kind = endpointKind.takeIf {
             it == "main" || it == "media" || it == "thisdc" ||
-                it == "session" || it == "hostname"
+                it == "session" || it == "hostname" ||
+                // vc291: bound temp key lanes, named truthfully.
+                it == "main-temp" || it == "media-temp" ||
+                it == "thisdc-temp" || it == "session-temp" ||
+                it == "hostname-temp"
         }
         // vc290 suffixes: ";cap8" = setting 8 capped by the
         // free-account official limit; ";wait2" = 2 lanes in
@@ -413,6 +417,12 @@ object FastUploadProof {
             "fast lane could not connect to the upload server"
         "native-lane-init", "native-lane-init-timeout" ->
             "upload server refused the fast lane sign-in"
+        // vc291: temp key generation/bind declines, named.
+        "native-temp-key-connect", "native-temp-key-connect-timeout",
+        "native-temp-key-gen", "native-temp-key-gen-timeout",
+        "native-temp-key-bind", "native-temp-key-bind-timeout",
+        "native-temp-key-init", "native-temp-key-init-timeout" ->
+            "fast lane could not set up its temp key (vc291)"
         "native-lane-step", "native-lane-panicked",
         "native-lane-connect-panicked" ->
             "fast lane connection broke"
@@ -490,6 +500,12 @@ object FastUploadProof {
                 "thisdc" -> " \u00b7 server DC"
                 "session" -> " \u00b7 session server"
                 "hostname" -> " \u00b7 named server"
+                // vc291 temp key lanes (official PFS shape).
+                "main-temp" -> " \u00b7 main server \u00b7 temp key"
+                "media-temp" -> " \u00b7 media server \u00b7 temp key"
+                "thisdc-temp" -> " \u00b7 server DC \u00b7 temp key"
+                "session-temp" -> " \u00b7 session server \u00b7 temp key"
+                "hostname-temp" -> " \u00b7 named server \u00b7 temp key"
                 else -> ""
             }
             val cappedFrom = Regex(";cap(\\d+)").find(body)

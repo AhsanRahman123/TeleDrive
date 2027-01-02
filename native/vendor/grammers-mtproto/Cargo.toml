@@ -1,0 +1,25 @@
+# vc291: vendored grammers-mtproto 0.12.0 (MIT OR Apache-2.0) with
+# local patches only: authentication::step2_temp_dc (temp auth key DH,
+# p_q_inner_data_temp_dc), Encrypted session_id accessor +
+# forced next msg_id (bindTempAuthKey envelope must carry the exact
+# request msg_id). Everything else byte-identical to crates.io 0.12.0.
+[package]
+name = "grammers-mtproto"
+version = "0.12.0"
+authors = ["Lonami Exo <totufals@hotmail.com>"]
+license = "MIT OR Apache-2.0"
+description = "An implementation of the Mobile Transport Protocol."
+homepage = "https://codeberg.org/Lonami/grammers"
+documentation = "https://docs.rs/grammers-mtproto"
+repository = "https://codeberg.org/Lonami/grammers"
+edition = "2024"
+
+[dependencies]
+crc32fast = "1.5.4"
+flate2 = "1.1.11"
+getrandom = "0.4.3"
+grammers-crypto = "0.12.0"
+grammers-tl-types = { version = "0.12.0", features = ["tl-mtproto"] }
+num-bigint = "0.5"
+sha1 = "0.11.0"
+tracing = "0.1.44"

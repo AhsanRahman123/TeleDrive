@@ -40,7 +40,8 @@ use grammers_client::sender::{ConnectionParams, NoRetries, SenderPool};
 use grammers_client::session::types::{DcOption, PeerId, PeerInfo, UpdateState, UpdatesState};
 use grammers_client::session::{BoxFuture, Session, SessionData};
 use grammers_client::{Client, InvocationError};
-use grammers_mtsender::{connect_with_auth, ServerAddr};
+use grammers_mtsender::{connect_with_auth, generate_temp_auth_key, Sender, ServerAddr};
+use sha1::{Digest as _, Sha1};
 use grammers_tl_types as tl;
 use md5::{Digest, Md5};
 
@@ -1057,6 +1058,49 @@ async fn upload_async(
     // requested count. A lane that dies here is counted and
     // logged in lane_stats, not silently absorbed.
     let queue_empty = remaining_parts == 0;
+    // vc291: one bound temp auth key shared by every lane
+    // (official PFS shape). Created before any lane socket, trying
+    // endpoints in rotation inside the engagement budget; failure
+    // declines named, never silent permanent-key lanes.
+    let temp_auth_key: [u8; 256] = if queue_empty {
+        auth_key
+    } else {
+        let mut created: Option<[u8; 256]> = None;
+        let mut last_error = "ERROR:TEMP_KEY_CONNECT".to_string();
+        for endpoint in &media_endpoints {
+            if cancel.load(Ordering::SeqCst) {
+                return Err("ERROR:CANCELLED".to_string());
+            }
+            let remaining =
+                engagement_deadline.saturating_duration_since(Instant::now());
+            if remaining < Duration::from_secs(10) {
+                last_error = "ERROR:TEMP_KEY_CONNECT_TIMEOUT".to_string();
+                break;
+            }
+            match create_bound_temp_auth_key(
+                *endpoint,
+                auth_key,
+                auth_dc,
+                api_id,
+                &device_model,
+                &system_version,
+                &app_version,
+                remaining.min(Duration::from_secs(60)),
+            )
+            .await
+            {
+                Ok(key) => {
+                    created = Some(key);
+                    break;
+                }
+                Err(msg) => last_error = msg,
+            }
+        }
+        match created {
+            Some(key) => key,
+            None => return Err(last_error),
+        }
+    };
     let mut live_lanes: Vec<(usize, LaneSender, LaneStats)> = Vec::new();
     let mut dead_stats: Vec<LaneStats> = Vec::new();
     if !queue_empty {
@@ -1099,7 +1143,7 @@ async fn upload_async(
                     stats.endpoint = endpoint;
                     match connect_lane_budget(
                         endpoint,
-                        auth_key,
+                        temp_auth_key,
                         api_id,
                         &device_model,
                         &system_version,
@@ -1163,7 +1207,7 @@ async fn upload_async(
             requested_lanes,
             window_per_connection,
             in_flight.min(live_lanes.len() * window_per_connection),
-            endpoint_kind.as_str(),
+            endpoint_kind.temp_str(),
         );
     }
 
@@ -1193,7 +1237,7 @@ async fn upload_async(
             system_version: system_version.clone(),
             app_version: app_version.clone(),
             endpoints: media_endpoints.clone(),
-            auth_key,
+            temp_auth_key,
             api_id,
             file_id,
             size,
@@ -1308,7 +1352,7 @@ async fn upload_async(
         lanes_used: lanes_acked,
         window_per_connection,
         endpoint_count: media_endpoints.len(),
-        endpoint_kind: endpoint_kind.as_str(),
+        endpoint_kind: endpoint_kind.temp_str(),
         lane_stats,
         flood_waits: flood_waits.load(Ordering::SeqCst) as u32,
     })
@@ -1402,7 +1446,9 @@ struct LaneCtx {
     system_version: String,
     app_version: String,
     endpoints: Vec<SocketAddr>,
-    auth_key: [u8; 256],
+    /// vc291: bound temp auth key shared by every lane
+    /// (official PFS shape), never the permanent key.
+    temp_auth_key: [u8; 256],
     api_id: i32,
     file_id: i64,
     size: u64,
@@ -1715,7 +1761,7 @@ async fn run_lane(
                 let endpoint = ctx.endpoints[endpoint_cursor];
                 match connect_lane(
                     endpoint,
-                    ctx.auth_key,
+                    ctx.temp_auth_key,
                     ctx.api_id,
                     &ctx.device_model,
                     &ctx.system_version,
@@ -1789,6 +1835,223 @@ fn enqueue_part(sender: &mut LaneSender, ctx: &LaneCtx, part: &mut Inflight) {
             part.rx = Some(rx);
         }
     }
+}
+
+
+// --------------------------------------------------------------------
+// vc291 temp auth key (official PFS shape, seen in tgnet Defines.h
+// PFS_ENABLED + Datacenter authKeyTemp shared by upload connections,
+// core.telegram.org/api/pfs): ONE temporary key for the DC main
+// class, generated with p_q_inner_data_temp_dc, bound to the
+// second-login permanent key with auth.bindTempAuthKey, shared by
+// every upload lane with distinct session ids. vc289/vc290 lanes
+// used the permanent key directly and hit identical ~18.5MB
+// FLOOD_WAIT bursts at 8 and 4 lanes; official Android (temp key)
+// and default TDLib (use_pfs=false, permanent) split exactly on
+// this line. Per-lane temp keys are NOT official shape.
+// --------------------------------------------------------------------
+
+pub const TEMP_KEY_EXPIRES_IN: i32 = 24 * 60 * 60;
+
+pub fn auth_key_id_of(key: &[u8; 256]) -> i64 {
+    let sha = Sha1::digest(key);
+    i64::from_le_bytes(sha[12..20].try_into().unwrap())
+}
+
+/// MTProto v1 KDF (bind envelope only), x=0 client side.
+fn keys_v1(auth_key: &[u8; 256], msg_key: &[u8; 16]) -> ([u8; 32], [u8; 32]) {
+    let sha = |parts: &[&[u8]]| -> [u8; 20] {
+        let mut h = Sha1::new();
+        for part in parts {
+            h.update(part);
+        }
+        h.finalize().into()
+    };
+    let a = sha(&[msg_key, &auth_key[0..32]]);
+    let b = sha(&[&auth_key[32..48], msg_key, &auth_key[48..64]]);
+    let c = sha(&[&auth_key[64..96], msg_key]);
+    let d = sha(&[msg_key, &auth_key[96..128]]);
+    let mut key = [0u8; 32];
+    key[0..8].copy_from_slice(&a[0..8]);
+    key[8..20].copy_from_slice(&b[8..20]);
+    key[20..32].copy_from_slice(&c[4..16]);
+    let mut iv = [0u8; 32];
+    iv[0..12].copy_from_slice(&a[8..20]);
+    iv[12..20].copy_from_slice(&b[0..8]);
+    iv[20..24].copy_from_slice(&c[16..20]);
+    iv[24..32].copy_from_slice(&d[0..8]);
+    (key, iv)
+}
+
+/// bind_auth_key_inner#75a3f765 encrypted with MTProto v1 under the
+/// permanent key (core.telegram.org/method/auth.bindTempAuthKey):
+/// random:int128 + msg_id + seqno 0 + msg_len 40 + inner, msg_key =
+/// substr(sha1(plaintext),4,16) before padding, AES-IGE, result =
+/// perm_auth_key_id + msg_key + encrypted_data.
+#[allow(clippy::too_many_arguments)]
+pub fn bind_encrypted_message(
+    perm_key: &[u8; 256],
+    msg_id: i64,
+    nonce: i64,
+    temp_auth_key_id: i64,
+    perm_auth_key_id: i64,
+    temp_session_id: i64,
+    expires_at: i32,
+    random_prefix: [u8; 16],
+    padding: &[u8],
+) -> Vec<u8> {
+    let mut inner = Vec::with_capacity(40);
+    inner.extend_from_slice(&0x75a3f765u32.to_le_bytes());
+    inner.extend_from_slice(&nonce.to_le_bytes());
+    inner.extend_from_slice(&temp_auth_key_id.to_le_bytes());
+    inner.extend_from_slice(&perm_auth_key_id.to_le_bytes());
+    inner.extend_from_slice(&temp_session_id.to_le_bytes());
+    inner.extend_from_slice(&expires_at.to_le_bytes());
+    debug_assert_eq!(inner.len(), 40);
+    let mut plain = Vec::new();
+    plain.extend_from_slice(&random_prefix);
+    plain.extend_from_slice(&msg_id.to_le_bytes());
+    plain.extend_from_slice(&0i32.to_le_bytes());
+    plain.extend_from_slice(&40i32.to_le_bytes());
+    plain.extend_from_slice(&inner);
+    let msg_key: [u8; 16] = Sha1::digest(&plain)[4..20].try_into().unwrap();
+    let pad_len = (16 - plain.len() % 16) % 16;
+    for i in 0..pad_len {
+        plain.push(padding.get(i).copied().unwrap_or(0));
+    }
+    let (key, iv) = keys_v1(perm_key, &msg_key);
+    grammers_crypto::aes::ige_encrypt(&mut plain, &key, &iv);
+    let mut out = Vec::new();
+    out.extend_from_slice(&perm_auth_key_id.to_le_bytes());
+    out.extend_from_slice(&msg_key);
+    out.extend_from_slice(&plain);
+    out
+}
+
+fn tl_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    if bytes.len() < 254 {
+        out.push(bytes.len() as u8);
+    } else {
+        out.push(254);
+        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes()[..3]);
+    }
+    out.extend_from_slice(bytes);
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+}
+
+fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut buf = [0u8; N];
+    if let Ok(mut f) = File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut buf);
+    }
+    buf
+}
+
+/// Generate + bind the one temp key for this upload on a dedicated
+/// connection (dropped after initConnection rewrite), returning the
+/// temp key every lane then shares. Decline is named, never a
+/// silent permanent-key fallback: the phone test must distinguish.
+#[allow(clippy::too_many_arguments)]
+async fn create_bound_temp_auth_key(
+    endpoint: SocketAddr,
+    perm_key: [u8; 256],
+    auth_dc: i32,
+    api_id: i32,
+    device_model: &str,
+    system_version: &str,
+    app_version: &str,
+    budget: Duration,
+) -> Result<[u8; 256], String> {
+    let third = budget / 3;
+    let plain = tokio::time::timeout(
+        third,
+        Sender::connect(
+            grammers_mtproto_transport(),
+            grammers_mtproto::mtp::Plain::new(),
+            ServerAddr::Tcp { address: endpoint },
+        ),
+    )
+    .await
+    .map_err(|_| "ERROR:TEMP_KEY_CONNECT_TIMEOUT".to_string())?
+    .map_err(|e| format!("ERROR:TEMP_KEY_CONNECT:{e}"))?;
+    let mut sender = tokio::time::timeout(
+        third,
+        generate_temp_auth_key(plain, auth_dc, TEMP_KEY_EXPIRES_IN),
+    )
+    .await
+    .map_err(|_| "ERROR:TEMP_KEY_GEN_TIMEOUT".to_string())?
+    .map_err(|e| format!("ERROR:TEMP_KEY_GEN:{}", rpc_name(&e)))?;
+    let temp_auth_key = sender.auth_key();
+    let temp_session_id = sender.session_id();
+    let perm_auth_key_id = auth_key_id_of(&perm_key);
+    let temp_auth_key_id = auth_key_id_of(&temp_auth_key);
+    let nonce = random_i64();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let expires_at = (now + TEMP_KEY_EXPIRES_IN as i64) as i32;
+    // Valid client msg_id (mod 4 == 0), forced so the bind
+    // envelope carries the exact request msg_id docs require.
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as i64)
+        .unwrap_or(0);
+    let msg_id = (now << 32) | (nanos & !3);
+    let encrypted = bind_encrypted_message(
+        &perm_key,
+        msg_id,
+        nonce,
+        temp_auth_key_id,
+        perm_auth_key_id,
+        temp_session_id,
+        expires_at,
+        random_bytes::<16>(),
+        &random_bytes::<16>(),
+    );
+    // auth.bindTempAuthKey#cdd42a05 perm_auth_key_id:long
+    // nonce:long expires_at:int encrypted_message:bytes = Bool
+    let mut body = Vec::new();
+    body.extend_from_slice(&0xcdd42a05u32.to_le_bytes());
+    body.extend_from_slice(&perm_auth_key_id.to_le_bytes());
+    body.extend_from_slice(&nonce.to_le_bytes());
+    body.extend_from_slice(&expires_at.to_le_bytes());
+    tl_bytes(&mut body, &encrypted);
+    sender.set_forced_next_msg_id(msg_id);
+    let response = tokio::time::timeout(third, sender.invoke_body(body))
+        .await
+        .map_err(|_| "ERROR:TEMP_KEY_BIND_TIMEOUT".to_string())?
+        .map_err(|e| format!("ERROR:TEMP_KEY_BIND:{}", rpc_name(&e)))?;
+    let ctor = response
+        .get(..4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .unwrap_or(0);
+    if ctor != 0x997275b5 {
+        return Err(format!("ERROR:TEMP_KEY_BIND:bool{ctor:08x}"));
+    }
+    // Docs: rewrite client info with initConnection after binding.
+    let init = tl::functions::InvokeWithLayer {
+        layer: tl::LAYER,
+        query: tl::functions::InitConnection {
+            api_id,
+            device_model: device_model.into(),
+            system_version: system_version.into(),
+            app_version: app_version.into(),
+            system_lang_code: "en".into(),
+            lang_pack: "".into(),
+            lang_code: "en".into(),
+            proxy: None,
+            params: None,
+            query: tl::functions::help::GetConfig {},
+        },
+    };
+    tokio::time::timeout(third, sender.invoke(&init))
+        .await
+        .map_err(|_| "ERROR:TEMP_KEY_INIT_TIMEOUT".to_string())?
+        .map_err(|e| format!("ERROR:TEMP_KEY_INIT:{}", rpc_name(&e)))?;
+    Ok(temp_auth_key)
 }
 
 /// Connect + initConnection(getConfig) for one lane socket.
@@ -2320,7 +2583,7 @@ mod jni_bridge {
         env: JNIEnv,
         _class: JClass,
     ) -> jni::sys::jstring {
-        env.new_string("fastupload-0.3.0 grammers-0.12+enqueue pacing=4free-8premium-16inflight flood-per-lane")
+        env.new_string("fastupload-0.4.0 grammers-0.12+enqueue lanes=1,2,4,8 window=4 pacing=4free-8premium-16inflight flood-per-lane temp-key-bound")
             .map(|s| s.into_raw())
             .unwrap_or(std::ptr::null_mut())
     }
@@ -2517,6 +2780,18 @@ pub enum EndpointKind {
 }
 
 impl EndpointKind {
+    /// vc291: lanes run on the bound temp key; marker/DONE name
+    /// it truthfully beside the endpoint tier.
+    pub fn temp_str(&self) -> &'static str {
+        match self {
+            EndpointKind::MediaOnly => "media-temp",
+            EndpointKind::Main => "main-temp",
+            EndpointKind::ThisDc => "thisdc-temp",
+            EndpointKind::Session => "session-temp",
+            EndpointKind::Hostname => "hostname-temp",
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             EndpointKind::MediaOnly => "media",
@@ -3066,5 +3341,60 @@ mod tests {
         assert_eq!(parsed.acked, acked);
         assert!(parse_resume(&json, size + 1).is_none());
         assert!(parse_resume("{}", size).is_none());
+    }
+
+    #[test]
+    fn vc291_bind_envelope_round_trip() {
+        // vc291: bind_auth_key_inner encrypted MTProto v1 under the
+        // permanent key must decrypt back to the exact fields, with
+        // perm id + msg_key prefix and 16-byte alignment.
+        let perm_key: [u8; 256] = std::array::from_fn(|i| (i * 7 + 3) as u8);
+        let perm_id = auth_key_id_of(&perm_key);
+        let msg_id = 0x1234_5678_9abc_def0i64;
+        let out = bind_encrypted_message(
+            &perm_key,
+            msg_id,
+            424242,
+            -987654321,
+            perm_id,
+            555000111,
+            1_800_000_000,
+            [9u8; 16],
+            &[5u8; 16],
+        );
+        assert_eq!(i64::from_le_bytes(out[0..8].try_into().unwrap()), perm_id);
+        let msg_key: [u8; 16] = out[8..24].try_into().unwrap();
+        let mut plain = out[24..].to_vec();
+        assert_eq!(plain.len() % 16, 0);
+        let (key, iv) = keys_v1(&perm_key, &msg_key);
+        grammers_crypto::aes::ige_decrypt(&mut plain, &key, &iv);
+        // msg_key = substr(sha1(unpadded plaintext),4,16); unpadded
+        // length = 16 random + 8 msg_id + 4 seqno + 4 len + 40 inner.
+        let expect: [u8; 16] = Sha1::digest(&plain[..72])[4..20].try_into().unwrap();
+        assert_eq!(msg_key, expect);
+        assert_eq!(i64::from_le_bytes(plain[16..24].try_into().unwrap()), msg_id);
+        assert_eq!(i32::from_le_bytes(plain[24..28].try_into().unwrap()), 0);
+        assert_eq!(i32::from_le_bytes(plain[28..32].try_into().unwrap()), 40);
+        let inner = &plain[32..72];
+        assert_eq!(
+            u32::from_le_bytes(inner[0..4].try_into().unwrap()),
+            0x75a3f765
+        );
+        assert_eq!(i64::from_le_bytes(inner[4..12].try_into().unwrap()), 424242);
+        assert_eq!(
+            i64::from_le_bytes(inner[12..20].try_into().unwrap()),
+            -987654321
+        );
+        assert_eq!(i64::from_le_bytes(inner[20..28].try_into().unwrap()), perm_id);
+        assert_eq!(
+            i64::from_le_bytes(inner[28..36].try_into().unwrap()),
+            555000111
+        );
+        assert_eq!(
+            i32::from_le_bytes(inner[36..40].try_into().unwrap()),
+            1_800_000_000
+        );
+        assert_eq!(EndpointKind::Main.temp_str(), "main-temp");
+        assert_eq!(TEMP_KEY_EXPIRES_IN, 86400);
     }
 }
