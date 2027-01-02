@@ -13,6 +13,12 @@ object FastUploadProof {
     /** Honest Devices-list name declared in initConnection. */
     const val DEVICE_MODEL: String = "Pranto Drive Upload"
 
+    // vc292: documented sample api_id shipped in Telegram's
+    // open-source code, server-limited. Class only, never log
+    // the user's actual id/hash.
+    const val SAMPLE_API_ID: Int = 17349
+    fun apiIdIsSample(apiId: Int): Boolean = apiId == SAMPLE_API_ID
+
     val LANE_CHOICES: List<Int> = listOf(1, 2, 4, 8)
 
     fun sanitizeLanes(lanes: Int): Int =
@@ -320,7 +326,10 @@ object FastUploadProof {
         inFlightCap: Int = lanesAlive * windowPerConnection,
         endpointKind: String = "",
         cappedFrom: Int = 0,
-        waitingLanes: Int = 0
+        waitingLanes: Int = 0,
+        floodSeconds: Long = 0,
+        floodPremium: Boolean = false,
+        apiSample: Boolean = false
     ): String {
         val alive = lanesAlive.coerceAtLeast(1)
         val window = windowPerConnection.coerceAtLeast(1)
@@ -341,6 +350,14 @@ object FastUploadProof {
         val suffix = buildString {
             if (cappedFrom > alive) append(";cap$cappedFrom")
             if (waitingLanes > 0) append(";wait$waitingLanes")
+            // vc292 exact flood error: ;fw15 = FLOOD_WAIT_15,
+            // ;fpw15 = FLOOD_PREMIUM_WAIT_15 (different
+            // documented mechanisms, never collapsed).
+            if (floodSeconds > 0) append(
+                if (floodPremium) ";fpw$floodSeconds"
+                else ";fw$floodSeconds"
+            )
+            if (apiSample) append(";sampleapi")
         }
         return "FAST:${alive}w${window}i$inFlight" +
             (if (kind != null) ":$kind" else "") + suffix
@@ -501,11 +518,11 @@ object FastUploadProof {
                 "session" -> " \u00b7 session server"
                 "hostname" -> " \u00b7 named server"
                 // vc291 temp key lanes (official PFS shape).
-                "main-temp" -> " \u00b7 main server \u00b7 temp key"
-                "media-temp" -> " \u00b7 media server \u00b7 temp key"
-                "thisdc-temp" -> " \u00b7 server DC \u00b7 temp key"
-                "session-temp" -> " \u00b7 session server \u00b7 temp key"
-                "hostname-temp" -> " \u00b7 named server \u00b7 temp key"
+                "main-temp" -> " \u00b7 main server"
+                "media-temp" -> " \u00b7 media server"
+                "thisdc-temp" -> " \u00b7 server DC"
+                "session-temp" -> " \u00b7 session server"
+                "hostname-temp" -> " \u00b7 named server"
                 else -> ""
             }
             val cappedFrom = Regex(";cap(\\d+)").find(body)
@@ -518,14 +535,35 @@ object FastUploadProof {
             val waitSuffix = if (waiting > 0) {
                 " \u00b7 $waiting lane${if (waiting == 1) "" else "s"} waiting"
             } else ""
+            // vc292: temp key + exact flood error first, so
+            // truncation can never hide them (vc291 marker).
+            val tempSuffix = if (
+                body.substringAfter(":", "").substringBefore(";")
+                    .endsWith("-temp")
+            ) " \u00b7 temp key" else ""
+            val floodPremiumSec = Regex(";fpw(\\d+)").find(body)
+                ?.groupValues?.get(1)?.toLongOrNull()
+            val floodSec = Regex(";fw(\\d+)").find(body)
+                ?.groupValues?.get(1)?.toLongOrNull()
+            val floodSuffix = when {
+                floodPremiumSec != null ->
+                    " \u00b7 FLOOD_PREMIUM_WAIT_$floodPremiumSec"
+                floodSec != null -> " \u00b7 FLOOD_WAIT_$floodSec"
+                else -> ""
+            }
+            val sampleSuffix = if (";sampleapi" in body)
+                " \u00b7 sample api id" else ""
             when {
-                lanes == null -> "Fast upload"
+                lanes == null ->
+                    "Fast upload$tempSuffix$floodSuffix$sampleSuffix"
                 window == null || (window <= 1 && inFlight == null) ->
-                    "Fast upload \u00b7 $lanes lanes$kindSuffix" +
-                        capSuffix + waitSuffix
-                else -> "Fast upload \u00b7 $lanes lanes \u00b7 " +
+                    "Fast upload$tempSuffix$floodSuffix" +
+                        " \u00b7 $lanes lanes$kindSuffix" +
+                        capSuffix + waitSuffix + sampleSuffix
+                else -> "Fast upload$tempSuffix$floodSuffix" +
+                    " \u00b7 $lanes lanes \u00b7 " +
                     "${inFlight ?: lanes * window} in flight" +
-                    kindSuffix + capSuffix + waitSuffix
+                    kindSuffix + capSuffix + waitSuffix + sampleSuffix
             }
         }
         route.startsWith("NORMAL:") ->

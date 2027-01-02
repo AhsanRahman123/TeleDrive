@@ -297,9 +297,10 @@ class FastUploadProofTest {
     @Test
     fun `vc291 temp key marker and decline`() {
         assertEquals(
-            "Fast upload \u00b7 4 lanes \u00b7 16 in flight " +
-                "\u00b7 main server \u00b7 temp key \u00b7 capped " +
-                "from 8 (free account)",
+            // vc292: temp key first, truncation-proof.
+            "Fast upload \u00b7 temp key \u00b7 4 lanes " +
+                "\u00b7 16 in flight \u00b7 main server " +
+                "\u00b7 capped from 8 (free account)",
             FastUploadProof.routeLabel(
                 FastUploadProof.routeFastLive(
                     4, 4, 16, "main-temp", cappedFrom = 8
@@ -313,6 +314,36 @@ class FastUploadProofTest {
                 FastUploadProof.routeNormal("native-temp-key-bind")
             )
         )
+    }
+
+    @Test
+    fun `vc292 exact flood error and sample api class`() {
+        assertEquals(
+            "Fast upload \u00b7 temp key " +
+                "\u00b7 FLOOD_PREMIUM_WAIT_15 \u00b7 4 lanes " +
+                "\u00b7 16 in flight \u00b7 main server " +
+                "\u00b7 capped from 8 (free account) " +
+                "\u00b7 4 lanes waiting",
+            FastUploadProof.routeLabel(
+                FastUploadProof.routeFastLive(
+                    4, 4, 16, "main-temp", cappedFrom = 8,
+                    waitingLanes = 4, floodSeconds = 15,
+                    floodPremium = true
+                )
+            )
+        )
+        val plain = FastUploadProof.routeLabel(
+            FastUploadProof.routeFastLive(
+                4, 4, 16, "main-temp",
+                floodSeconds = 15, floodPremium = false,
+                apiSample = true
+            )
+        )!!
+        assertTrue("FLOOD_WAIT_15" in plain)
+        assertTrue("FLOOD_PREMIUM" !in plain)
+        assertTrue(plain.endsWith("sample api id"))
+        assertTrue(FastUploadProof.apiIdIsSample(17349))
+        assertTrue(!FastUploadProof.apiIdIsSample(1234567))
     }
 
     @Test
