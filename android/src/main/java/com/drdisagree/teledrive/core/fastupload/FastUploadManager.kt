@@ -370,8 +370,8 @@ class FastUploadManager(
                 null,
                 credentials.apiId,
                 credentials.apiHash,
-                FastUploadProof.DEVICE_MODEL,
-                "Android ${Build.VERSION.RELEASE}",
+                deviceModel(),
+                systemVersion(),
                 appVersion()
             )
         } ?: run {
@@ -392,7 +392,7 @@ class FastUploadManager(
             return EnableOutcome.Failed("enable-failed")
         }
         engineTracker.markOpen(currentUserId)
-        SafeLog.w(TAG, "FAST_UPLOAD enabling second login (device=${FastUploadProof.DEVICE_MODEL})")
+        SafeLog.w(TAG, "FAST_UPLOAD enabling second login (device=${deviceModel()})")
         // vc284 QR machine: confirm every new token value
         // (rotation re-confirms), one false confirm retries
         // with a fresh token instead of wiping, only repeated
@@ -1074,8 +1074,8 @@ class FastUploadManager(
                     blob,
                     credentials.apiId,
                     credentials.apiHash,
-                    FastUploadProof.DEVICE_MODEL,
-                    "Android ${Build.VERSION.RELEASE}",
+                    deviceModel(),
+                    systemVersion(),
                     appVersion()
                 )
             }
@@ -1122,6 +1122,30 @@ class FastUploadManager(
         }
         return generation
     }
+
+    /**
+     * vc293 truthful identity parity: official Android
+     * declares the real manufacturer+model and "SDK <int>"
+     * (research-pc-identity.md). We declared an invented
+     * device name and "Android <release>", matching neither
+     * official shape. Declare the real phone, truthfully;
+     * no PC/desktop impersonation. Fallback keeps the old
+     * honest app name if Build fields are blank.
+     */
+    private fun deviceModel(): String {
+        val manufacturer = Build.MANUFACTURER.orEmpty().trim()
+        val model = Build.MODEL.orEmpty().trim()
+        return when {
+            model.isEmpty() -> FastUploadProof.DEVICE_MODEL
+            manufacturer.isEmpty() ||
+                model.startsWith(manufacturer, ignoreCase = true) ->
+                model
+            else -> "$manufacturer $model"
+        }
+    }
+
+    private fun systemVersion(): String =
+        "SDK ${Build.VERSION.SDK_INT}"
 
     private fun appVersion(): String = runCatching {
         appContext.packageManager
