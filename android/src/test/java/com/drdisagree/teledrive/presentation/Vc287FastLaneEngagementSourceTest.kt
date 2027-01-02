@@ -46,8 +46,8 @@ class Vc287FastLaneEngagementSourceTest {
     fun nativeErrorCodeSurvivesToMarker() {
         assertTrue(proof.contains("fun fallbackRouteCode"))
         assertTrue(proof.contains("\"native-\" +"))
-        assertTrue(client.contains("fallbackRouteCode("))
-        assertTrue(client.contains("fallback.reason"))
+        assertTrue(client.contains("ROUTE_MAIN_SESSION"))
+        assertFalse(client.contains("manager.tryUpload"))
         assertFalse(
             client.contains(
                 "removePrefix(\"fast-upload fallback: \")"
