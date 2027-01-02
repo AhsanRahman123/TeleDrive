@@ -263,8 +263,7 @@ class FastUploadProofTest {
         assertEquals(4, FastUploadProof.cappedLanes(4, false))
         assertEquals(
             "Fast upload \u00b7 4 lanes \u00b7 16 in flight " +
-                "\u00b7 main server \u00b7 capped from 8 " +
-                "(free account)",
+                "\u00b7 main server \u00b7 capped from 8",
             FastUploadProof.routeLabel(
                 FastUploadProof.routeFastLive(
                     4, 4, 16, "main", cappedFrom = 8
@@ -274,7 +273,7 @@ class FastUploadProofTest {
         assertEquals(
             "Fast upload \u00b7 4 lanes \u00b7 16 in flight " +
                 "\u00b7 main server \u00b7 capped from 8 " +
-                "(free account) \u00b7 1 lane waiting",
+                "\u00b7 1 lane waiting",
             FastUploadProof.routeLabel(
                 FastUploadProof.routeFastLive(
                     4, 4, 16, "main", cappedFrom = 8,
