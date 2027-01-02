@@ -11,12 +11,12 @@ class Vc294MainSessionSourceTest {
     }
     @Test fun mainSessionRouteAndLanesNotEngaged() {
         val c = read("android/src/main/java/com/drdisagree/teledrive/core/telegram/TdLibTelegramClient.kt")
-        assertTrue(c.contains("ROUTE_MAIN_SESSION"))
-        assertFalse(c.contains("manager.tryUpload"))
+        assertTrue(c.contains("manager.tryUpload")) // vc295 lanes re-engaged
+        assertFalse(c.contains("ROUTE_MAIN_SESSION"))
         val proof = read("shared/src/commonMain/kotlin/com/drdisagree/teledrive/core/transfer/FastUploadProof.kt")
         assertTrue(proof.contains("Main session upload"))
         val gradle = read("android/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 294"))
-        assertTrue(gradle.contains("1.5.0-vc294"))
+        assertTrue(gradle.contains("versionCode = 295"))
+        assertTrue(gradle.contains("1.5.0-vc295"))
     }
 }

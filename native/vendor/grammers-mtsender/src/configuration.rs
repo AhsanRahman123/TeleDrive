@@ -42,6 +42,9 @@ pub struct ConnectionParams {
     /// a [language pack link](https://core.telegram.org/api/links#language-pack-links).
     pub lang_code: String,
 
+    /// vc295: encoded initConnection params (tz|perf|installer|package|data).
+    pub init_params: String,
+
     /// URL of the proxy to use. Requires the `proxy` feature to be enabled.
     ///
     /// The scheme must be `socks5`. Username and password are optional, e.g.:
@@ -149,6 +152,7 @@ impl Default for ConnectionParams {
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             system_lang_code,
             lang_code,
+            init_params: String::new(),
             use_ipv6: false,
             #[cfg(feature = "proxy")]
             proxy_url: None,
@@ -206,4 +210,36 @@ impl Default for AutoSleep {
             io_errors_as_flood_of: Some(Duration::from_secs(1)),
         }
     }
+}
+
+/// vc295: encoded tz|perf|installer|package|data -> JSONValue params.
+pub fn init_params_value(encoded: &str) -> Option<grammers_tl_types::enums::Jsonvalue> {
+    use grammers_tl_types as tl;
+    let parts: Vec<&str> = encoded.split('|').collect();
+    if parts.len() < 5 { return None; }
+    let mut value = Vec::new();
+    let mut push_str = |key: &str, v: &str| {
+        if !v.is_empty() {
+            value.push(tl::enums::JsonobjectValue::JsonObjectValue(
+                tl::types::JsonObjectValue {
+                    key: key.into(),
+                    value: tl::enums::Jsonvalue::JsonString(
+                        tl::types::JsonString { value: v.into() }),
+                }));
+        }
+    };
+    push_str("data", parts[4]);
+    push_str("installer", parts[2]);
+    push_str("package_id", parts[3]);
+    for (key, raw) in [("tz_offset", parts[0]), ("perf_cat", parts[1])] {
+        if let Ok(n) = raw.parse::<f64>() {
+            value.push(tl::enums::JsonobjectValue::JsonObjectValue(
+                tl::types::JsonObjectValue {
+                    key: key.into(),
+                    value: tl::enums::Jsonvalue::JsonNumber(
+                        tl::types::JsonNumber { value: n }),
+                }));
+        }
+    }
+    Some(tl::enums::Jsonvalue::JsonObject(tl::types::JsonObject { value }))
 }

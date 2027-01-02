@@ -503,6 +503,56 @@ pub trait ProgressSink: Send + Sync {
     ) {}
 }
 
+
+// vc295 Telegraph initConnection params parity (deep REA seen):
+// JSON object keys data/installer/package_id (non-empty only),
+// tz_offset number, perf_cat number; flags bit1 via Some(params).
+pub fn init_params_value(encoded: &str) -> Option<tl::enums::Jsonvalue> {
+    let parts: Vec<&str> = encoded.split('|').collect();
+    if parts.len() < 5 { return None; }
+    let mut value = Vec::new();
+    let mut push_str = |key: &str, v: &str| {
+        if !v.is_empty() {
+            value.push(tl::enums::JsonobjectValue::JsonObjectValue(
+                tl::types::JsonObjectValue {
+                    key: key.into(),
+                    value: tl::enums::Jsonvalue::JsonString(
+                        tl::types::JsonString { value: v.into() }),
+                }));
+        }
+    };
+    push_str("data", parts[4]);
+    push_str("installer", parts[2]);
+    push_str("package_id", parts[3]);
+    if let Ok(tz) = parts[0].parse::<f64>() {
+        value.push(tl::enums::JsonobjectValue::JsonObjectValue(
+            tl::types::JsonObjectValue {
+                key: "tz_offset".into(),
+                value: tl::enums::Jsonvalue::JsonNumber(
+                    tl::types::JsonNumber { value: tz }),
+            }));
+    }
+    if let Ok(perf) = parts[1].parse::<f64>() {
+        value.push(tl::enums::JsonobjectValue::JsonObjectValue(
+            tl::types::JsonObjectValue {
+                key: "perf_cat".into(),
+                value: tl::enums::Jsonvalue::JsonNumber(
+                    tl::types::JsonNumber { value: perf }),
+            }));
+    }
+    Some(tl::enums::Jsonvalue::JsonObject(
+        tl::types::JsonObject { value }))
+}
+
+// vc295: Telegraph temp keys are long-lived/shared, not fresh
+// per upload. Cache bound temp key in-process keyed by perm
+// auth key id + dc, reuse while >1h validity remains.
+static TEMP_KEY_CACHE: OnceLock<Mutex<Option<(i64, i32, [u8; 256], i64)>>> =
+    OnceLock::new();
+fn temp_key_cache() -> &'static Mutex<Option<(i64, i32, [u8; 256], i64)>> {
+    TEMP_KEY_CACHE.get_or_init(|| Mutex::new(None))
+}
+
 pub struct Engine {
     runtime: tokio::runtime::Runtime,
     session: Arc<BlobSession>,
@@ -513,6 +563,7 @@ pub struct Engine {
     device_model: String,
     system_version: String,
     app_version: String,
+    init_params: String,
     cancel: Arc<AtomicBool>,
 }
 
@@ -534,6 +585,7 @@ impl Engine {
         device_model: String,
         system_version: String,
         app_version: String,
+        init_params: String,
     ) -> Result<Arc<Engine>, String> {
         let data = match session_bytes {
             Some(bytes) if !bytes.is_empty() => {
@@ -548,6 +600,7 @@ impl Engine {
             app_version: app_version.clone(),
             system_lang_code: "en".into(),
             lang_code: "en".into(),
+            init_params: init_params.clone(),
             // NoRetries: flood waits must surface to our per-part
             // handler with evidence, not sleep silently in the pool.
             retry_policy: Box::new(NoRetries),
@@ -585,6 +638,7 @@ impl Engine {
             device_model,
             system_version,
             app_version,
+            init_params,
             cancel: Arc::new(AtomicBool::new(false)),
         });
         // Replacing the engine must not leak the old sender pool:
@@ -867,6 +921,7 @@ impl Engine {
         let device_model = self.device_model.clone();
         let system_version = self.system_version.clone();
         let app_version = self.app_version.clone();
+        let init_params = self.init_params.clone();
         self.block_on(async move {
             upload_async(
                 client,
@@ -875,6 +930,7 @@ impl Engine {
                 device_model,
                 system_version,
                 app_version,
+            init_params,
                 request,
                 sink,
                 engine_cancel,
@@ -892,6 +948,7 @@ async fn upload_async(
     device_model: String,
     system_version: String,
     app_version: String,
+    init_params: String,
     request: UploadRequest,
     sink: Arc<dyn ProgressSink>,
     cancel: Arc<AtomicBool>,
@@ -1067,8 +1124,27 @@ async fn upload_async(
     // (official PFS shape). Created before any lane socket, trying
     // endpoints in rotation inside the engagement budget; failure
     // declines named, never silent permanent-key lanes.
+    let cached_temp: Option<[u8; 256]> = {
+        let now_s = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let guard = temp_key_cache().lock().unwrap();
+        match *guard {
+            Some((perm_id, dc, key, expires))
+                if perm_id == auth_key_id_of(&auth_key)
+                    && dc == auth_dc
+                    && expires - now_s > 3600 =>
+            {
+                Some(key)
+            }
+            _ => None,
+        }
+    };
     let temp_auth_key: [u8; 256] = if queue_empty {
         auth_key
+    } else if let Some(key) = cached_temp {
+        key
     } else {
         let mut created: Option<[u8; 256]> = None;
         let mut last_error = "ERROR:TEMP_KEY_CONNECT".to_string();
@@ -1096,6 +1172,7 @@ async fn upload_async(
                 &device_model,
                 &system_version,
                 &app_version,
+            &init_params,
                 remaining.min(Duration::from_secs(60)),
             )
             .await
@@ -1108,7 +1185,19 @@ async fn upload_async(
             }
         }
         match created {
-            Some(key) => key,
+            Some(key) => {
+                let now_s = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                *temp_key_cache().lock().unwrap() = Some((
+                    auth_key_id_of(&auth_key),
+                    auth_dc,
+                    key,
+                    now_s + TEMP_KEY_EXPIRES_IN as i64 - 120,
+                ));
+                key
+            }
             None => return Err(last_error),
         }
     };
@@ -1127,6 +1216,7 @@ async fn upload_async(
             let device_model = device_model.clone();
             let system_version = system_version.clone();
             let app_version = app_version.clone();
+            let init_params = init_params.clone();
             connect_tasks.push(tokio::spawn(async move {
                 let connect_started = Instant::now();
                 let first = endpoints[lane % endpoints.len()];
@@ -1159,6 +1249,7 @@ async fn upload_async(
                         &device_model,
                         &system_version,
                         &app_version,
+            &init_params,
                         remaining.min(Duration::from_secs(40)),
                     )
                     .await
@@ -1247,6 +1338,7 @@ async fn upload_async(
             device_model: device_model.clone(),
             system_version: system_version.clone(),
             app_version: app_version.clone(),
+            init_params: init_params.clone(),
             endpoints: media_endpoints.clone(),
             temp_auth_key,
             api_id,
@@ -1460,6 +1552,7 @@ struct LaneCtx {
     device_model: String,
     system_version: String,
     app_version: String,
+    init_params: String,
     endpoints: Vec<SocketAddr>,
     /// vc291: bound temp auth key shared by every lane
     /// (official PFS shape), never the permanent key.
@@ -1781,6 +1874,7 @@ async fn run_lane(
                     &ctx.device_model,
                     &ctx.system_version,
                     &ctx.app_version,
+                    &ctx.init_params,
                 )
                 .await
                 {
@@ -1827,21 +1921,17 @@ async fn run_lane(
 fn enqueue_part(sender: &mut LaneSender, ctx: &LaneCtx, part: &mut Inflight) {
     part.sent_at = Instant::now();
     let result = if ctx.big {
-        sender.enqueue(&tl::functions::InvokeWithoutUpdates {
-            query: tl::functions::upload::SaveBigFilePart {
-                file_id: ctx.file_id,
-                file_part: part.index as i32,
-                file_total_parts: ctx.total_parts as i32,
-                bytes: part.bytes.clone(),
-            },
+        sender.enqueue(&tl::functions::upload::SaveBigFilePart {
+            file_id: ctx.file_id,
+            file_part: part.index as i32,
+            file_total_parts: ctx.total_parts as i32,
+            bytes: part.bytes.clone(),
         })
     } else {
-        sender.enqueue(&tl::functions::InvokeWithoutUpdates {
-            query: tl::functions::upload::SaveFilePart {
-                file_id: ctx.file_id,
-                file_part: part.index as i32,
-                bytes: part.bytes.clone(),
-            },
+        sender.enqueue(&tl::functions::upload::SaveFilePart {
+            file_id: ctx.file_id,
+            file_part: part.index as i32,
+            bytes: part.bytes.clone(),
         })
     };
     match result {
@@ -1981,6 +2071,7 @@ async fn create_bound_temp_auth_key(
     device_model: &str,
     system_version: &str,
     app_version: &str,
+    init_params: &str,
     budget: Duration,
 ) -> Result<[u8; 256], String> {
     let third = budget / 4;
@@ -2059,10 +2150,10 @@ async fn create_bound_temp_auth_key(
             system_version: system_version.into(),
             app_version: app_version.into(),
             system_lang_code: "en".into(),
-            lang_pack: "".into(),
+            lang_pack: "android".into(),
             lang_code: "en".into(),
             proxy: None,
-            params: None,
+            params: init_params_value(init_params),
             query: tl::functions::help::GetConfig {},
         },
     };
@@ -2081,6 +2172,7 @@ async fn connect_lane(
     device_model: &str,
     system_version: &str,
     app_version: &str,
+    init_params: &str,
 ) -> Result<LaneSender, String> {
     connect_lane_budget(
         endpoint,
@@ -2089,6 +2181,7 @@ async fn connect_lane(
         device_model,
         system_version,
         app_version,
+        init_params,
         LANE_CONNECT_TIMEOUT * 2,
     )
     .await
@@ -2104,6 +2197,7 @@ async fn connect_lane_budget(
     device_model: &str,
     system_version: &str,
     app_version: &str,
+    init_params: &str,
     budget: Duration,
 ) -> Result<LaneSender, String> {
     let half = budget / 2;
@@ -2126,10 +2220,10 @@ async fn connect_lane_budget(
             system_version: system_version.into(),
             app_version: app_version.into(),
             system_lang_code: "en".into(),
-            lang_pack: "".into(),
+            lang_pack: "android".into(),
             lang_code: "en".into(),
             proxy: None,
-            params: None,
+            params: init_params_value(init_params),
             query: tl::functions::help::GetConfig {},
         },
     };
@@ -2617,6 +2711,7 @@ mod jni_bridge {
         device_model: JString,
         system_version: JString,
         app_version: JString,
+        init_params: JString,
     ) -> jni::sys::jbyteArray {
         let bytes = if session.is_null() {
             None
@@ -2630,6 +2725,7 @@ mod jni_bridge {
             to_string(&mut env, &device_model),
             to_string(&mut env, &system_version),
             to_string(&mut env, &app_version),
+            to_string(&mut env, &init_params),
         ) {
             Ok(engine) => env
                 .byte_array_from_slice(&engine.session_bytes())

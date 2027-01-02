@@ -56,7 +56,8 @@ object FastUploadNative {
         apiHash: String,
         deviceModel: String,
         systemVersion: String,
-        appVersion: String
+        appVersion: String,
+        initParams: String
     ): ByteArray?
 
     external fun nativeSessionBytes(): ByteArray?

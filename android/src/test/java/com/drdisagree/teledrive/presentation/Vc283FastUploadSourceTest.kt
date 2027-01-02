@@ -96,8 +96,8 @@ class Vc283FastUploadSourceTest {
     @Test
     fun version284() {
         val gradle = source("android/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 294"))
-        assertTrue(gradle.contains("1.5.0-vc294"))
+        assertTrue(gradle.contains("versionCode = 295"))
+        assertTrue(gradle.contains("1.5.0-vc295"))
     }
 
     @Test

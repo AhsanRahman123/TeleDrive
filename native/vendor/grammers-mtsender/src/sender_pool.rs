@@ -439,10 +439,10 @@ impl SenderPoolRunner {
                 system_version: self.connection_params.system_version.clone(),
                 app_version: self.connection_params.app_version.clone(),
                 system_lang_code: self.connection_params.system_lang_code.clone(),
-                lang_pack: "".into(),
+                lang_pack: "android".into(),
                 lang_code: self.connection_params.lang_code.clone(),
                 proxy: None,
-                params: None,
+                params: crate::configuration::init_params_value(&self.connection_params.init_params),
                 query: tl::functions::help::GetConfig {},
             },
         };

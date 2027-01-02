@@ -372,7 +372,8 @@ class FastUploadManager(
                 credentials.apiHash,
                 declaredDeviceModel(),
                 systemVersion(),
-                appVersion()
+                appVersion(),
+                initParams()
             )
         } ?: run {
             _loginState.value = FastUploadLoginState.Failed(
@@ -722,9 +723,9 @@ class FastUploadManager(
             if (prefsNow.proxyEnabled) {
                 throw FastUploadFallbackException("proxy-on")
             }
-            val requestedLanes = FastUploadProof.sanitizeLanes(
-                prefsNow.fastUploadLanes
-            )
+            // vc295 Telegraph premium route: 8 upload connections
+            // regardless of saved pref (premium patch parity).
+            val requestedLanes = 8
             val isPremium = runCatching { host.isPremium() }
                 .getOrDefault(false)
             val lanes = FastUploadProof.cappedLanes(
@@ -1091,7 +1092,8 @@ class FastUploadManager(
                     credentials.apiHash,
                     declaredDeviceModel(),
                     systemVersion(),
-                    appVersion()
+                    appVersion(),
+                    initParams()
                 )
             }
             if (opened == null) {
@@ -1163,9 +1165,43 @@ class FastUploadManager(
         "SDK ${Build.VERSION.SDK_INT}"
 
     private fun appVersion(): String = runCatching {
-        appContext.packageManager
-            .getPackageInfo(appContext.packageName, 0).versionName
-    }.getOrNull() ?: "vc285"
+        val info = appContext.packageManager
+            .getPackageInfo(appContext.packageName, 0)
+        "${info.versionName} (${info.longVersionCode})"
+    }.getOrNull() ?: "vc295"
+
+
+    // vc295 Telegraph initConnection params parity: keys in
+    // construction order data/installer/package_id (non-empty
+    // only), tz_offset number, perf_cat number. Encoded for
+    // native as tz|perf|installer|package|data; data is the
+    // SHA-256 hex of our own signing certificate.
+    private fun initParams(): String = runCatching {
+        val tz = (java.util.TimeZone.getDefault().rawOffset +
+            java.util.TimeZone.getDefault().dstSavings) / 1000
+        val perf = when {
+            Runtime.getRuntime().availableProcessors() >= 8 -> 3
+            Runtime.getRuntime().availableProcessors() >= 4 -> 2
+            else -> 1
+        }
+        val installer = runCatching {
+            appContext.packageManager
+                .getInstallSourceInfo(appContext.packageName)
+                .installingPackageName
+        }.getOrNull().orEmpty()
+        val cert = runCatching {
+            val info = appContext.packageManager.getPackageInfo(
+                appContext.packageName,
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            )
+            val sig = info.signingInfo?.apkContentsSigners
+                ?.firstOrNull()?.toByteArray()
+            if (sig == null) "" else java.security.MessageDigest
+                .getInstance("SHA-256").digest(sig)
+                .joinToString("") { "%02x".format(it) }
+        }.getOrDefault("")
+        "$tz|$perf|$installer|${appContext.packageName}|$cert"
+    }.getOrDefault("0|2||${appContext.packageName}|")
 
     private fun newRandomId(): Long {
         val random = SecureRandom()
