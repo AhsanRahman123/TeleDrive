@@ -51,7 +51,7 @@ class Vc288EndpointFallbackSourceTest {
 
     @Test
     fun endpointKindNamedInMarkerAndDone() {
-        assertTrue(lib.contains("endpoint_kind.as_str()"))
+        assertTrue(lib.contains("endpoint_kind.temp_str()"))
         assertTrue(proof.contains("endpointKind"))
         assertTrue(proof.contains("\"main server\"") ||
             proof.contains("main server"))
