@@ -785,11 +785,10 @@ fun summarizeTransfers(
     }?.uploadRoute
         ?.takeIf { it != FastUploadProof.ROUTE_ENABLING }
         ?.let { FastUploadProof.routeLabel(it) }
-    val stageLabelWithRoute = when {
-        routeLabel == null -> stageLabel
-        stageLabel == null -> routeLabel
-        else -> "$stageLabel \u00b7 $routeLabel"
-    }
+    // vc293: flood marker leads, never buried behind the
+    // long wait phrase where truncation hid it (vc292).
+    val stageLabelWithRoute = FastUploadProof
+        .composeStageRoute(stageLabel, routeLabel)
 
     return TransferBubbleSummary(
         hasUnfinishedWork = unfinished.isNotEmpty() ||

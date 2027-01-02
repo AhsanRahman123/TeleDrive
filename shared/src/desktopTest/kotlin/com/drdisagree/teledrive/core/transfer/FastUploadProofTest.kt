@@ -317,31 +317,79 @@ class FastUploadProofTest {
     }
 
     @Test
-    fun `vc292 exact flood error and sample api class`() {
+    fun `vc293 flood token first on every composed surface`() {
+        // vc292 video: island/row prepended the long plain
+        // wait phrase, truncation hid the exact token. The
+        // marker now leads with it and composition drops the
+        // redundant phrase during flood.
+        val premium = FastUploadProof.routeLabel(
+            FastUploadProof.routeFastLive(
+                4, 4, 16, "main-temp", cappedFrom = 8,
+                waitingLanes = 4, floodSeconds = 15,
+                floodPremium = true, apiClass = "own"
+            )
+        )!!
         assertEquals(
-            "Fast upload \u00b7 temp key " +
-                "\u00b7 FLOOD_PREMIUM_WAIT_15 \u00b7 4 lanes " +
-                "\u00b7 16 in flight \u00b7 main server " +
+            "FLOOD_PREMIUM_WAIT_15 \u00b7 own api id " +
+                "\u00b7 Fast upload \u00b7 temp key " +
+                "\u00b7 4 lanes \u00b7 16 in flight " +
+                "\u00b7 main server " +
                 "\u00b7 capped from 8 (free account) " +
                 "\u00b7 4 lanes waiting",
-            FastUploadProof.routeLabel(
-                FastUploadProof.routeFastLive(
-                    4, 4, 16, "main-temp", cappedFrom = 8,
-                    waitingLanes = 4, floodSeconds = 15,
-                    floodPremium = true
-                )
-            )
+            premium
         )
+        // Island composition (stage phrase + marker).
+        val island = FastUploadProof.composeStageRoute(
+            "Telegram asked us to wait \u2014 then this file sends",
+            premium
+        )!!
+        assertTrue(island.startsWith("FLOOD_PREMIUM_WAIT_15"))
+        assertTrue("own api id" in island.take(40))
+        // Row composition (wait base + marker).
+        val row = FastUploadProof.composeStageRoute(
+            "Waiting \u2014 Telegram asked us to wait", premium
+        )!!
+        assertTrue(row.startsWith("FLOOD_PREMIUM_WAIT_15"))
+        // Plain flood + sample class, token first.
         val plain = FastUploadProof.routeLabel(
             FastUploadProof.routeFastLive(
                 4, 4, 16, "main-temp",
                 floodSeconds = 15, floodPremium = false,
-                apiSample = true
+                apiClass = "sample"
             )
         )!!
-        assertTrue("FLOOD_WAIT_15" in plain)
+        assertTrue(plain.startsWith("FLOOD_WAIT_15"))
         assertTrue("FLOOD_PREMIUM" !in plain)
-        assertTrue(plain.indexOf("sample api id") < plain.indexOf("lanes"))
+        assertTrue("sample api id" in plain.take(40))
+        // Non-flood: stage then marker, api class explicit.
+        val moving = FastUploadProof.routeLabel(
+            FastUploadProof.routeFastLive(
+                4, 4, 16, "main-temp", apiClass = "own"
+            )
+        )!!
+        assertEquals(
+            "Fast upload \u00b7 temp key \u00b7 own api id " +
+                "\u00b7 4 lanes \u00b7 16 in flight " +
+                "\u00b7 main server",
+            moving
+        )
+        assertEquals(
+            "Preparing \u00b7 $moving",
+            FastUploadProof.composeStageRoute("Preparing", moving)
+        )
+        assertEquals(
+            moving,
+            FastUploadProof.composeStageRoute(null, moving)
+        )
+        assertEquals(
+            "Preparing",
+            FastUploadProof.composeStageRoute("Preparing", null)
+        )
+        // Unknown api class stays silent, never guessed.
+        val unknown = FastUploadProof.routeLabel(
+            FastUploadProof.routeFastLive(4, 4, 16, "main-temp")
+        )!!
+        assertTrue("api id" !in unknown)
         assertTrue(FastUploadProof.apiIdIsSample(17349))
         assertTrue(!FastUploadProof.apiIdIsSample(1234567))
     }

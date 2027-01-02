@@ -1332,11 +1332,11 @@ private fun transferRate(transfer: TransferTask): String {
                 com.drdisagree.teledrive.core.transfer
                     .FastUploadProof.ROUTE_ENABLING
         }
-    return when {
-        route == null -> base
-        base.isEmpty() -> route
-        else -> "$base \u00b7 $route"
-    }
+    // vc293: flood marker leads on the row too; the plain
+    // wait base would push the exact token off-screen.
+    return com.drdisagree.teledrive.core.transfer
+        .FastUploadProof
+        .composeStageRoute(base.ifEmpty { null }, route) ?: ""
 }
 
 @Composable

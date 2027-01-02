@@ -792,13 +792,19 @@ class FastUploadManager(
             }
             var liveRoute: Triple<Int, Int, Int>? = null
             var liveKind = ""
-            // vc292 api_id class only (sample vs own), the
+            // vc293 api_id class only (sample vs own, explicit
+            // both ways; null = credentials unknown), the
             // value itself never logged or shown.
-            val apiSample = settingsRepository
-                .getTelegramCredentials()?.apiId
-                ?.let { FastUploadProof.apiIdIsSample(it) } ?: false
+            val apiClass = settingsRepository
+                .getTelegramCredentials()?.apiId?.let {
+                    if (FastUploadProof.apiIdIsSample(it)) {
+                        "sample"
+                    } else {
+                        "own"
+                    }
+                }
             SafeLog.w(TAG, "FAST_UPLOAD apiIdClass=" +
-                if (apiSample) "sample" else "own-or-other")
+                (apiClass ?: "unknown"))
             val callback = object : FastUploadNative.Progress {
                 override fun onAcked(
                     ackedBytes: Long,
@@ -850,7 +856,7 @@ class FastUploadManager(
                                 inFlightCap,
                                 endpointKind,
                                 cappedFrom = requestedLanes,
-                                apiSample = apiSample
+                                apiClass = apiClass
                             )
                         )
                     )
@@ -881,7 +887,7 @@ class FastUploadManager(
                                     waitingLanes = waitingLanes,
                                     floodSeconds = seconds,
                                     floodPremium = premium,
-                                    apiSample = apiSample
+                                    apiClass = apiClass
                                 )
                             )
                         )

@@ -97,10 +97,15 @@ fun transferNotificationContent(
             if (eta != null) append(" · ${formatEta(eta)} left")
         }
     }
-    val titleWithRoute = if (routeLabel == null) {
-        title
-    } else {
-        "$title \u00b7 $routeLabel"
+    // vc293: during flood the route marker leads with the
+    // exact FLOOD token; drop the plain wait phrase from the
+    // title so truncation cannot hide the token (vc292).
+    val titleWithRoute = when {
+        routeLabel == null -> title
+        routeLabel.startsWith("FLOOD_") &&
+            waitingReason != null && speedBytesPerSecond <= 0L ->
+            "$verb $percent% \u00b7 $routeLabel"
+        else -> "$title \u00b7 $routeLabel"
     }
     val detail = buildString {
         append("${formatBytes(doneBytes)} of ${formatBytes(totalBytes)}")

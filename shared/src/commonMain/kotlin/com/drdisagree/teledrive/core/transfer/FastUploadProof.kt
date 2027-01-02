@@ -329,7 +329,7 @@ object FastUploadProof {
         waitingLanes: Int = 0,
         floodSeconds: Long = 0,
         floodPremium: Boolean = false,
-        apiSample: Boolean = false
+        apiClass: String? = null
     ): String {
         val alive = lanesAlive.coerceAtLeast(1)
         val window = windowPerConnection.coerceAtLeast(1)
@@ -357,7 +357,13 @@ object FastUploadProof {
                 if (floodPremium) ";fpw$floodSeconds"
                 else ";fw$floodSeconds"
             )
-            if (apiSample) append(";sampleapi")
+            // vc293: api class explicit both ways; absence
+            // (older routes / unknown) stays silent, never
+            // guessed. Class only, value never shown.
+            when (apiClass) {
+                "sample" -> append(";sampleapi")
+                "own" -> append(";ownapi")
+            }
         }
         return "FAST:${alive}w${window}i$inFlight" +
             (if (kind != null) ":$kind" else "") + suffix
@@ -535,8 +541,11 @@ object FastUploadProof {
             val waitSuffix = if (waiting > 0) {
                 " \u00b7 $waiting lane${if (waiting == 1) "" else "s"} waiting"
             } else ""
-            // vc292: temp key + exact flood error first, so
-            // truncation can never hide them (vc291 marker).
+            // vc293: exact flood error FIRST in the label.
+            // vc292 put it after "Fast upload - temp key" and
+            // every surface prepended its own long wait phrase,
+            // so phone-width truncation hid it on island, row
+            // and notification in Pranto's vc292 video.
             val tempSuffix = if (
                 body.substringAfter(":", "").substringBefore(";")
                     .endsWith("-temp")
@@ -545,23 +554,28 @@ object FastUploadProof {
                 ?.groupValues?.get(1)?.toLongOrNull()
             val floodSec = Regex(";fw(\\d+)").find(body)
                 ?.groupValues?.get(1)?.toLongOrNull()
-            val floodSuffix = when {
+            val floodToken = when {
                 floodPremiumSec != null ->
-                    " \u00b7 FLOOD_PREMIUM_WAIT_$floodPremiumSec"
-                floodSec != null -> " \u00b7 FLOOD_WAIT_$floodSec"
+                    "FLOOD_PREMIUM_WAIT_$floodPremiumSec"
+                floodSec != null -> "FLOOD_WAIT_$floodSec"
+                else -> null
+            }
+            val apiSuffix = when {
+                ";sampleapi" in body -> " \u00b7 sample api id"
+                ";ownapi" in body -> " \u00b7 own api id"
                 else -> ""
             }
-            val sampleSuffix = if (";sampleapi" in body)
-                " \u00b7 sample api id" else ""
+            val head = if (floodToken != null) {
+                "$floodToken$apiSuffix \u00b7 Fast upload$tempSuffix"
+            } else {
+                "Fast upload$tempSuffix$apiSuffix"
+            }
             when {
-                lanes == null ->
-                    "Fast upload$tempSuffix$floodSuffix$sampleSuffix"
+                lanes == null -> head
                 window == null || (window <= 1 && inFlight == null) ->
-                    "Fast upload$tempSuffix$floodSuffix$sampleSuffix" +
-                        " \u00b7 $lanes lanes$kindSuffix" +
+                    head + " \u00b7 $lanes lanes$kindSuffix" +
                         capSuffix + waitSuffix
-                else -> "Fast upload$tempSuffix$floodSuffix$sampleSuffix" +
-                    " \u00b7 $lanes lanes \u00b7 " +
+                else -> head + " \u00b7 $lanes lanes \u00b7 " +
                     "${inFlight ?: lanes * window} in flight" +
                     kindSuffix + capSuffix + waitSuffix
             }
@@ -570,6 +584,24 @@ object FastUploadProof {
             "Normal upload \u2014 " +
                 routeReason(route.removePrefix("NORMAL:"))
         else -> null
+    }
+
+    /**
+     * vc293: compose a surface's stage/base text with the
+     * route marker. During a flood wait the marker already
+     * leads with the exact FLOOD token; prepending the long
+     * plain wait phrase pushed that token past phone-width
+     * truncation on island and row (vc292 video). Flood
+     * marker stands alone; otherwise stage then marker.
+     */
+    fun composeStageRoute(
+        stageLabel: String?,
+        routeLabel: String?
+    ): String? = when {
+        routeLabel == null -> stageLabel
+        routeLabel.startsWith("FLOOD_") -> routeLabel
+        stageLabel.isNullOrEmpty() -> routeLabel
+        else -> "$stageLabel \u00b7 $routeLabel"
     }
 
     /**

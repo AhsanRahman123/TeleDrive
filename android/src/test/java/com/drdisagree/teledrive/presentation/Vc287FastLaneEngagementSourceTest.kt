@@ -111,7 +111,7 @@ class Vc287FastLaneEngagementSourceTest {
     @Test
     fun versionIsVc288() {
         val gradle = source("android/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 292"))
-        assertTrue(gradle.contains("1.5.0-vc292"))
+        assertTrue(gradle.contains("versionCode = 293"))
+        assertTrue(gradle.contains("1.5.0-vc293"))
     }
 }
