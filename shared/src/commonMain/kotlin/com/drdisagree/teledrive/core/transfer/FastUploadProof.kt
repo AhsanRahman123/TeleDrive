@@ -543,7 +543,7 @@ object FastUploadProof {
                 ?.groupValues?.get(1)?.toIntOrNull() ?: 0
             val capSuffix = if (cappedFrom != null && lanes != null &&
                 cappedFrom > lanes
-            ) " \u00b7 capped from $cappedFrom (free account)" else ""
+            ) " \u00b7 capped from $cappedFrom" else ""
             val waitSuffix = if (waiting > 0) {
                 " \u00b7 $waiting lane${if (waiting == 1) "" else "s"} waiting"
             } else ""

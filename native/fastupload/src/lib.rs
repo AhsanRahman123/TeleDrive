@@ -1813,7 +1813,11 @@ async fn run_lane(
     // Dropping inflight requeues every unacked claimed part via
     // ClaimedPart::drop for surviving lanes.
     if counted_waiting {
-        ctx.waiting_lanes.fetch_sub(1, Ordering::SeqCst);
+        // vc293 checker: lane death while paused must signal
+        // waiting-left like pause expiry, else the flood
+        // label stays stale for the rest of the upload.
+        let left = ctx.waiting_lanes.fetch_sub(1, Ordering::SeqCst) - 1;
+        ctx.sink.on_wait(0, false, left, ctx.total_lanes);
     }
     drop(inflight);
     drop(delayed);
@@ -2598,7 +2602,7 @@ mod jni_bridge {
         env: JNIEnv,
         _class: JClass,
     ) -> jni::sys::jstring {
-        env.new_string("fastupload-0.4.0 grammers-0.12+enqueue lanes=1,2,4,8 window=4 pacing=4free-8premium-16inflight flood-per-lane temp-key-bound")
+        env.new_string("fastupload-0.4.0 grammers-0.12+enqueue lanes=1,2,4,8 window=4 pacing=8conn-16inflight flood-per-lane temp-key-bound")
             .map(|s| s.into_raw())
             .unwrap_or(std::ptr::null_mut())
     }

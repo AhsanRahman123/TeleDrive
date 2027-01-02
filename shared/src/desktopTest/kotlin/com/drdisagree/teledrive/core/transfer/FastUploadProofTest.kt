@@ -300,7 +300,7 @@ class FastUploadProofTest {
             // vc292: temp key first, truncation-proof.
             "Fast upload \u00b7 temp key \u00b7 4 lanes " +
                 "\u00b7 16 in flight \u00b7 main server " +
-                "\u00b7 capped from 8 (free account)",
+                "\u00b7 capped from 8",
             FastUploadProof.routeLabel(
                 FastUploadProof.routeFastLive(
                     4, 4, 16, "main-temp", cappedFrom = 8
@@ -334,7 +334,7 @@ class FastUploadProofTest {
                 "\u00b7 Fast upload \u00b7 temp key " +
                 "\u00b7 4 lanes \u00b7 16 in flight " +
                 "\u00b7 main server " +
-                "\u00b7 capped from 8 (free account) " +
+                "\u00b7 capped from 8 " +
                 "\u00b7 4 lanes waiting",
             premium
         )

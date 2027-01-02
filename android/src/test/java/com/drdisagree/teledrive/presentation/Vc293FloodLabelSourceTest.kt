@@ -72,6 +72,13 @@ class Vc293FloodLabelSourceTest {
     }
 
     @Test
+    fun laneDeathSignalsWaitingLeft() {
+        val lib = source("native/fastupload/src/lib.rs")
+        assertTrue(lib.contains("lane death while paused"))
+        assertTrue(lib.contains("on_wait(0, false, left"))
+    }
+
+    @Test
     fun truthfulIdentityNoPcImpersonation() {
         assertTrue(manager.contains("Build.MANUFACTURER"))
         assertTrue(manager.contains("Build.MODEL"))
