@@ -102,8 +102,9 @@ fun transferNotificationContent(
     // title so truncation cannot hide the token (vc292).
     val titleWithRoute = when {
         routeLabel == null -> title
-        routeLabel.startsWith("FLOOD_") &&
-            waitingReason != null && speedBytesPerSecond <= 0L ->
+        // Partial-lane flood too (checker D2): token leads
+        // regardless of speed or waiting reason.
+        routeLabel.startsWith("FLOOD_") ->
             "$verb $percent% \u00b7 $routeLabel"
         else -> "$title \u00b7 $routeLabel"
     }

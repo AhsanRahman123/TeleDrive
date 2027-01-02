@@ -1607,6 +1607,10 @@ internal fun islandTransferWords(
     if (summary.uploadingActive > 0 || up > 0) {
         append(
             when {
+                // vc293 checker D2: partial-lane flood keeps
+                // speed > 0; exact token still leads.
+                summary.stageLabel?.startsWith("FLOOD_") == true ->
+                    summary.stageLabel
                 summary.anyFinishing -> "Finishing upload…"
                 summary.anyStalled && up > 0 ->
                     "No movement · ${islandSpeed(up)} avg"
@@ -1672,6 +1676,8 @@ internal fun islandTransferPillWords(
     val up = summary.uploadingSpeedBytesPerSecond
     val down = summary.downloadingSpeedBytesPerSecond
     val base = when {
+        summary.stageLabel?.startsWith("FLOOD_") == true ->
+            summary.stageLabel
         summary.anyFinishing -> "Finishing"
         summary.anyStalled && up > 0 ->
             "No movement · ${islandSpeed(up)} avg"

@@ -370,7 +370,7 @@ class FastUploadManager(
                 null,
                 credentials.apiId,
                 credentials.apiHash,
-                deviceModel(),
+                declaredDeviceModel(),
                 systemVersion(),
                 appVersion()
             )
@@ -392,7 +392,7 @@ class FastUploadManager(
             return EnableOutcome.Failed("enable-failed")
         }
         engineTracker.markOpen(currentUserId)
-        SafeLog.w(TAG, "FAST_UPLOAD enabling second login (device=${deviceModel()})")
+        SafeLog.w(TAG, "FAST_UPLOAD enabling second login (device=${declaredDeviceModel()})")
         // vc284 QR machine: confirm every new token value
         // (rotation re-confirms), one false confirm retries
         // with a fresh token instead of wiping, only repeated
@@ -792,6 +792,10 @@ class FastUploadManager(
             }
             var liveRoute: Triple<Int, Int, Int>? = null
             var liveKind = ""
+            // vc293 checker D1: a flood route must not stay
+            // persisted after bytes move again, or row/strip
+            // show a past wait as current and hide speed.
+            var floodRouteActive = false
             // vc293 api_id class only (sample vs own, explicit
             // both ways; null = credentials unknown), the
             // value itself never logged or shown.
@@ -812,6 +816,20 @@ class FastUploadManager(
                     partIndex: Int,
                     totalParts: Int
                 ) {
+                    if (floodRouteActive) {
+                        floodRouteActive = false
+                        liveRoute?.let { (alive, window, cap) ->
+                            progressChannel.trySend(
+                                TelegramUploadEvent.Route(
+                                    FastUploadProof.routeFastLive(
+                                        alive, window, cap, liveKind,
+                                        cappedFrom = requestedLanes,
+                                        apiClass = apiClass
+                                    )
+                                )
+                            )
+                        }
+                    }
                     progressChannel.trySend(
                         TelegramUploadEvent.Progress(ackedBytes, totalBytes)
                     )
@@ -879,6 +897,7 @@ class FastUploadManager(
                     // show the flood-wait state; otherwise the
                     // marker names the waiting lane count.
                     liveRoute?.let { (alive, window, cap) ->
+                        if (seconds > 0) floodRouteActive = true
                         progressChannel.trySend(
                             TelegramUploadEvent.Route(
                                 FastUploadProof.routeFastLive(
@@ -1074,7 +1093,7 @@ class FastUploadManager(
                     blob,
                     credentials.apiId,
                     credentials.apiHash,
-                    deviceModel(),
+                    declaredDeviceModel(),
                     systemVersion(),
                     appVersion()
                 )
@@ -1132,7 +1151,7 @@ class FastUploadManager(
      * no PC/desktop impersonation. Fallback keeps the old
      * honest app name if Build fields are blank.
      */
-    private fun deviceModel(): String {
+    fun declaredDeviceModel(): String {
         val manufacturer = Build.MANUFACTURER.orEmpty().trim()
         val model = Build.MODEL.orEmpty().trim()
         return when {

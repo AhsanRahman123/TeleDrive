@@ -37,7 +37,11 @@ class AndroidFastUploadController(
     override val state: StateFlow<FastUploadLoginState> =
         manager.loginState
 
-    private val _detail = MutableStateFlow(FastUploadLoginDetail())
+    private val _detail = MutableStateFlow(
+        FastUploadLoginDetail(
+            deviceName = manager.declaredDeviceModel()
+        )
+    )
     override val detail: StateFlow<FastUploadLoginDetail> =
         _detail.asStateFlow()
 
