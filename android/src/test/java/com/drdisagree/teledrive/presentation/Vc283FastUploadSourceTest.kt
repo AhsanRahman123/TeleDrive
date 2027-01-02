@@ -73,7 +73,7 @@ class Vc283FastUploadSourceTest {
         assertTrue(rust.contains("media_only"))
         assertTrue(rust.contains("select_upload_endpoints"))
         assertFalse(rust.contains("ERROR:NO_MEDIA_ONLY_ENDPOINT"))
-        assertTrue(rust.contains("InvokeWithoutUpdates"))
+        assertFalse(rust.contains("InvokeWithoutUpdates")) // vc295 plain parts
         assertTrue(rust.contains("SaveBigFilePart"))
         assertTrue(rust.contains("ExportLoginToken"))
         assertTrue(rust.contains("random_id"))
