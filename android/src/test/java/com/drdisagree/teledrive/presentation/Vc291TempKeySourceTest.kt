@@ -46,7 +46,7 @@ class Vc291TempKeySourceTest {
     @Test
     fun versionIsVc291() {
         val gradle = source("android/build.gradle.kts")
-        assertTrue(gradle.contains("versionCode = 291"))
-        assertTrue(gradle.contains("1.5.0-vc291"))
+        assertTrue(gradle.contains("versionCode = 292"))
+        assertTrue(gradle.contains("1.5.0-vc292"))
     }
 }
