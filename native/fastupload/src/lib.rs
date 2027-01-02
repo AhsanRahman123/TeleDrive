@@ -986,7 +986,7 @@ async fn upload_async(
     {
         // Last tier: hostname ip_address values, DNS-resolved
         // inside the engagement budget.
-        for (host, port, dc) in selection.hostname_candidates.clone() {
+        for (host, port, dc, media_only) in selection.hostname_candidates.clone() {
             let remaining = engagement_deadline
                 .saturating_duration_since(Instant::now());
             if remaining < Duration::from_secs(3) {
@@ -1006,6 +1006,7 @@ async fn upload_async(
                 if !selection.endpoints.is_empty() {
                     selection.kind = EndpointKind::Hostname;
                     selection.auth_dc = dc;
+                    selection.media_only = media_only;
                     break;
                 }
             }
@@ -1020,6 +1021,7 @@ async fn upload_async(
     let media_endpoints = selection.endpoints.clone();
     let endpoint_kind = selection.kind;
     let auth_dc = selection.auth_dc;
+    let endpoint_media_only = selection.media_only;
     let media_endpoint = media_endpoints[0];
     // Auth-key DC correctness: lanes connect to endpoints of
     // auth_dc only, with that DC's own auth key.
@@ -1078,7 +1080,7 @@ async fn upload_async(
                 break;
             }
             // p_q_inner_data_temp_dc: media class is negative dc.
-            let temp_dc = if endpoint_kind == EndpointKind::MediaOnly {
+            let temp_dc = if endpoint_media_only {
                 -auth_dc
             } else {
                 auth_dc
@@ -2860,8 +2862,12 @@ pub struct EndpointSelection {
     /// DC whose auth key the lanes must use; endpoints are
     /// always that DC's (session tier: proven home pair).
     pub auth_dc: i32,
+    /// Server class of the winning tier: media-only endpoints
+    /// need negative dc in p_q_inner_data_temp_dc (vc291),
+    /// whatever the tier label says.
+    pub media_only: bool,
     pub diag: EndpointDiag,
-    pub hostname_candidates: Vec<(String, u16, i32)>,
+    pub hostname_candidates: Vec<(String, u16, i32, bool)>,
 }
 
 fn parse_option_addr(o: &tl::types::DcOption) -> Option<SocketAddr> {
@@ -2966,7 +2972,7 @@ pub fn select_upload_endpoints_v2(
         }
         out
     };
-    let mut hostname_candidates: Vec<(String, u16, i32)> = Vec::new();
+    let mut hostname_candidates: Vec<(String, u16, i32, bool)> = Vec::new();
     let mut host_dcs = vec![home_dc];
     if this_dc != home_dc && auth_this_dc {
         host_dcs.push(this_dc);
@@ -2979,7 +2985,7 @@ pub fn select_upload_endpoints_v2(
                 if parse_option_addr(o).is_none()
                     && is_hostname(&o.ip_address)
                 {
-                    let cand = (o.ip_address.clone(), o.port as u16, dc);
+                    let cand = (o.ip_address.clone(), o.port as u16, dc, want_media);
                     if !hostname_candidates.contains(&cand) {
                         hostname_candidates.push(cand);
                     }
@@ -2987,23 +2993,24 @@ pub fn select_upload_endpoints_v2(
             }
         }
     }
-    let mut tiers: Vec<(Vec<SocketAddr>, EndpointKind, i32)> = vec![
-        (tier(home_dc, false), EndpointKind::Main, home_dc),
-        (tier(home_dc, true), EndpointKind::MediaOnly, home_dc),
+    let mut tiers: Vec<(Vec<SocketAddr>, EndpointKind, i32, bool)> = vec![
+        (tier(home_dc, false), EndpointKind::Main, home_dc, false),
+        (tier(home_dc, true), EndpointKind::MediaOnly, home_dc, true),
     ];
     if this_dc != home_dc && auth_this_dc {
-        tiers.push((tier(this_dc, false), EndpointKind::ThisDc, this_dc));
-        tiers.push((tier(this_dc, true), EndpointKind::ThisDc, this_dc));
+        tiers.push((tier(this_dc, false), EndpointKind::ThisDc, this_dc, false));
+        tiers.push((tier(this_dc, true), EndpointKind::ThisDc, this_dc, true));
     }
     if let Some(addr) = session_addr {
-        tiers.push((vec![addr], EndpointKind::Session, home_dc));
+        tiers.push((vec![addr], EndpointKind::Session, home_dc, false));
     }
-    for (endpoints, kind, auth_dc) in tiers {
+    for (endpoints, kind, auth_dc, media_only) in tiers {
         if !endpoints.is_empty() {
             return EndpointSelection {
                 endpoints,
                 kind,
                 auth_dc,
+                media_only,
                 diag,
                 hostname_candidates,
             };
@@ -3013,6 +3020,7 @@ pub fn select_upload_endpoints_v2(
         endpoints: Vec::new(),
         kind: EndpointKind::Main,
         auth_dc: home_dc,
+        media_only: false,
         diag,
         hostname_candidates,
     }
@@ -3174,6 +3182,27 @@ mod tests {
         let sel = select_upload_endpoints_v2(&refs, 5, 5, None, false);
         assert_eq!(sel.kind, EndpointKind::Main);
         assert_eq!(sel.endpoints[0].to_string(), "[2001:db8::9]:443");
+    }
+
+    #[test]
+    fn vc291_media_class_flag_follows_winning_tier() {
+        // this_dc media-only tier: kind ThisDc, class media.
+        let opts = vec![dc_option(2, "149.154.167.51", true)];
+        let refs: Vec<&tl::types::DcOption> = opts.iter().collect();
+        let sel = select_upload_endpoints_v2(&refs, 5, 2, None, true);
+        assert_eq!(sel.kind, EndpointKind::ThisDc);
+        assert!(sel.media_only);
+        // Hostname media candidate carries its class.
+        let opts = vec![dc_option(5, "dc5.example.invalid", true)];
+        let refs: Vec<&tl::types::DcOption> = opts.iter().collect();
+        let sel = select_upload_endpoints_v2(&refs, 5, 5, None, false);
+        assert_eq!(sel.hostname_candidates.len(), 1);
+        assert!(sel.hostname_candidates[0].3);
+        // Main tier stays main class.
+        let opts = vec![dc_option(5, "91.108.56.100", false)];
+        let refs: Vec<&tl::types::DcOption> = opts.iter().collect();
+        let sel = select_upload_endpoints_v2(&refs, 5, 5, None, false);
+        assert!(!sel.media_only);
     }
 
     #[test]
